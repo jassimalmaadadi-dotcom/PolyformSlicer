@@ -1,0 +1,4 @@
+.build/
+.build-simulator/
+.build-device/
+verification/*.dylib

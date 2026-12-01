@@ -1,0 +1,612 @@
+import CryptoKit
+import Foundation
+import UIKit
+import XCTest
+@testable import Studio
+
+private actor BlockingSyntheticUpload {
+    private var continuation: CheckedContinuation<String, Error>?
+    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var started = false
+    func upload() async throws -> String {
+        started = true; startWaiter?.resume(); startWaiter = nil
+        return try await withCheckedThrowingContinuation { continuation = $0 }
+    }
+    func didStart() -> Bool { started }
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { startWaiter = $0 }
+    }
+    func finish() { continuation?.resume(returning: "native-fixture.gcode.3mf"); continuation = nil }
+}
+
+/// Local (LAN-only + Developer Mode) printing: the command allow-list, the
+/// print command's fields, Bambu's tray numbering and the job record's rules.
+/// No network and no printer.
+@MainActor final class StudioLANPrintTests: XCTestCase {
+    private let serial = "31BTEST000001"
+
+    func testOnlyThePrintAndHotendCommandsCanBeSent() throws {
+        let allowed = try JSONSerialization.data(withJSONObject: ["print": ["command": "project_file", "sequence_id": "30001"]])
+        let frame = try StudioMQTTCodec.printerCommand(serial: serial, json: allowed)
+        XCTAssertEqual(frame.first, 0x30, "QoS 0 PUBLISH without retain")
+        XCTAssertNotNil(frame.range(of: Data("device/\(serial)/request".utf8)))
+        XCTAssertNoThrow(try StudioMQTTCodec.printerCommand(serial: serial, json: try JSONSerialization.data(
+            withJSONObject: ["print": ["command": "get_auto_nozzle_mapping", "sequence_id": "30002"]])))
+        let rejected: [[String: Any]] = [
+            ["print": ["command": "gcode_line", "sequence_id": "1", "param": "G28"]],
+            ["print": ["command": "stop", "sequence_id": "1"]],
+            ["print": ["command": "project_file"]],
+            ["print": ["command": "project_file", "sequence_id": "x1"]],
+            ["print": ["command": "project_file", "sequence_id": "1"], "system": ["command": "ledctrl"]],
+            ["pushing": ["command": "pushall", "sequence_id": "1"]],
+        ]
+        for value in rejected {
+            XCTAssertThrowsError(try StudioMQTTCodec.printerCommand(serial: serial,
+                json: try JSONSerialization.data(withJSONObject: value)), "\(value)")
+        }
+        XCTAssertThrowsError(try StudioMQTTCodec.printerCommand(serial: "not a serial", json: allowed))
+    }
+
+    func testProjectFileCarriesPlateFileMappingAndOptions() throws {
+        let (folder, package) = try makePackage()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let request = StudioLANPrinter.Request(package: package, taskName: "Benchy", plateIndex: 2,
+            amsMapping: [0, -1], amsMapping2: [["ams_id": 0, "slot_id": 0], ["ams_id": 255, "slot_id": 255]],
+            nozzleMapping: [16], useAMS: true, bedLeveling: 2, flowCalibration: 0, nozzleOffsetCalibration: 2, timelapse: false)
+        let fields = StudioLANPrinter.projectFile(request, file: "native-x.gcode.3mf")
+        XCTAssertEqual(fields["command"] as? String, "project_file")
+        XCTAssertEqual(fields["param"] as? String, "Metadata/plate_2.gcode")
+        XCTAssertEqual(fields["url"] as? String, "ftp:///native-x.gcode.3mf")
+        XCTAssertEqual(fields["subtask_name"] as? String, "Benchy")
+        XCTAssertEqual(fields["ams_mapping"] as? [Int], [0, -1])
+        XCTAssertEqual(fields["ams_mapping2"] as? [[String: Int]], [["ams_id": 0, "slot_id": 0], ["ams_id": 255, "slot_id": 255]])
+        XCTAssertEqual(fields["nozzle_mapping"] as? [Int], [16])
+        XCTAssertEqual(fields["use_ams"] as? Bool, true)
+        XCTAssertEqual(fields["bed_leveling"] as? Bool, false, "As Bambu Studio: the boolean means On; Auto is the integer field")
+        XCTAssertEqual(fields["flow_cali"] as? Bool, false)
+        XCTAssertEqual(fields["vibration_cali"] as? Bool, false)
+        XCTAssertEqual(fields["auto_bed_leveling"] as? Int, 2)
+        XCTAssertEqual(fields["extrude_cali_flag"] as? Int, 0)
+        XCTAssertEqual(fields["extrude_cali_manual_mode"] as? Int, 0)
+        XCTAssertEqual(fields["nozzle_offset_cali"] as? Int, 2)
+        XCTAssertEqual(fields["cfg"] as? String, "0")
+        XCTAssertNil(fields["auto_flow_cali"], "Not a field the printer reads")
+        XCTAssertNil(fields["auto_offset_cali"], "Not a field the printer reads")
+        XCTAssertNil(fields["md5"], "No computed hash; the field-proven frame omits it")
+        XCTAssertNil(fields["sequence_id"], "The device store assigns the sequence ID")
+        let withoutRack = StudioLANPrinter.Request(package: package, taskName: "Benchy", plateIndex: 1, amsMapping: [0],
+            amsMapping2: [["ams_id": 0, "slot_id": 0]], nozzleMapping: nil, useAMS: true, bedLeveling: 1,
+            flowCalibration: 1, nozzleOffsetCalibration: 0, timelapse: true)
+        let on = StudioLANPrinter.projectFile(withoutRack, file: "f.gcode.3mf")
+        XCTAssertNil(on["nozzle_mapping"])
+        XCTAssertEqual(on["bed_leveling"] as? Bool, true, "On sets the boolean")
+        XCTAssertEqual(on["flow_cali"] as? Bool, true)
+        XCTAssertEqual(on["extrude_cali_flag"] as? Int, 1)
+        XCTAssertEqual(on["nozzle_offset_cali"] as? Int, 0)
+    }
+
+    func testBambuTrayNumbersAndProjectWideMapping() {
+        func slot(_ ams: Int, _ tray: Int) -> StudioBridgePrintSlot {
+            StudioBridgePrintSlot(amsID: ams, slotID: tray, material: "PLA", color: "#000000", filamentID: "GFA00", extruder: 2)
+        }
+        XCTAssertEqual(slot(0, 0).trayID, 0)
+        XCTAssertEqual(slot(1, 3).trayID, 7)
+        XCTAssertEqual(slot(128, 0).trayID, 128, "AMS HT maps by its own unit ID, as Bambu's AMS mapping")
+        XCTAssertEqual(slot(129, 0).trayID, 129)
+        XCTAssertEqual(slot(254, 0).trayID, -1)
+        let used = [StudioBridgePrintFilament(index: 1, presetName: "PLA", material: "PLA", filamentID: "GFA00",
+                                              color: "#000000", extruder: 2, slot: slot(128, 0))]
+        let arrays = StudioBridgePrintPlan.mappingArrays(projectFilamentCount: 3, used: used)
+        XCTAssertEqual(arrays.v0, [-1, 128, -1])
+        XCTAssertEqual(arrays.v1, [["ams_id": 255, "slot_id": 255], ["ams_id": 128, "slot_id": 0], ["ams_id": 255, "slot_id": 255]])
+    }
+
+    func testPrintReviewIdentifiesAConnectedP2SWhenThePlateWasSlicedForAnotherPrinter() {
+        let connected = StudioDevicePresentation.exactModelName(code: "N7")
+        XCTAssertEqual(connected, "Bambu Lab P2S")
+        XCTAssertEqual(StudioPrintSheet.modelMismatch(prepared: "Bambu Lab H2C", reported: connected),
+            "This plate is set up for Bambu Lab H2C. The connected printer is Bambu Lab P2S. Choose it in Prepare, then slice again.")
+        XCTAssertNil(StudioPrintSheet.modelMismatch(prepared: "Bambu Lab P2S", reported: connected))
+        XCTAssertNil(StudioPrintSheet.modelMismatch(prepared: "Bambu Lab H2C", reported: nil))
+    }
+
+    func testRecordRecoveryNeverTurnsAnUnknownSendIntoARetry() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lan-print-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let uploading = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .uploading, taskName: "A")
+        let sending = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .sending, taskName: "B", remoteFile: "f")
+        let folder = root.appendingPathComponent("StudioLANPrint")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode([uploading, sending]).write(to: folder.appendingPathComponent("jobs.json"))
+
+        let printer = StudioLANPrinter(storageRoot: root)
+        XCTAssertEqual(printer.jobs.map(\.state), [.failed, .uncertain],
+                       "An upload alone printed nothing; a print command that may have gone out is unknown")
+        XCTAssertEqual(printer.blockingJob?.id, sending.id, "An unknown outcome blocks the next print")
+        XCTAssertTrue(printer.jobs[1].detail?.contains("won't resend") == true)
+
+        printer.acknowledge(uploading.id)  // only unknown jobs need acknowledging
+        XCTAssertFalse(printer.jobs[0].acknowledged)
+        printer.acknowledge(sending.id)
+        XCTAssertNil(printer.blockingJob)
+        XCTAssertEqual(StudioLANPrinter(storageRoot: root).blockingJob?.id, nil, "Acknowledgement is durable")
+    }
+
+    func testJobStatesDescribeWhatHappened() {
+        var job = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .uploading, taskName: "A")
+        XCTAssertTrue(job.blocks); XCTAssertFalse(job.finished)
+        job.state = .sending; XCTAssertTrue(job.blocks)
+        job.state = .sent; XCTAssertTrue(job.blocks, "Acceptance alone must not allow a second print"); XCTAssertTrue(job.finished)
+        job.state = .failed; job.reason = "The printer refused the print: busy."
+        XCTAssertEqual(job.detail, "Nothing was printed. The printer refused the print: busy.")
+        job.state = .uncertain; XCTAssertTrue(job.blocks)
+        job.acknowledged = true; XCTAssertFalse(job.blocks)
+        job.state = .attention; job.reason = "The printer paused the print. Error 0300-8003."
+        XCTAssertFalse(job.blocks); XCTAssertTrue(job.finished)
+        XCTAssertEqual(job.headline, "The printer needs attention")
+        XCTAssertEqual(job.detail, "The printer paused the print. Error 0300-8003.")
+        job.state = .printing; job.reason = nil
+        XCTAssertEqual(job.headline, "Printing")
+    }
+
+    func testPrinterErrorsReadAsBambuShowsThem() {
+        XCTAssertEqual(StudioPrinterSnapshot.errorText(0x0300_8003), "0300-8003")
+        XCTAssertEqual(StudioPrinterSnapshot.errorText(-1), "FFFF-FFFF")
+        XCTAssertEqual(StudioPrinterHMS(attr: 0x0300_0100, code: 0x0001_0007).text, "0300_0100_0001_0007")
+        var snapshot = StudioPrinterSnapshot()
+        XCTAssertNil(snapshot.errorSummary)
+        snapshot.printError = 0x0300_8003
+        snapshot.hms = [StudioPrinterHMS(attr: 0x0C00_0100, code: 0x0002_0001)]
+        XCTAssertEqual(snapshot.errorSummary, "Error 0300-8003, HMS 0C00_0100_0002_0001")
+    }
+
+    // MARK: Start watch: only evidence from after the print command
+
+    private let marker = "native-0f6c2c8e-3d1a-4f7e-9b55-6c1c2b7d9a10"
+    private var ourFile: String { marker + ".gcode.3mf" }
+
+    func testIdleReportsNeverReleaseAnAcceptedPrint() {
+        let session = UUID()
+        var watch = StudioLANStartWatch(marker: marker, taskName: "B",
+                                       baseline: .init(state: "FINISH", gcodeFile: nil, jobName: "A", printError: 0))
+        for state in ["FINISH", "IDLE", "IDLE"] {
+            XCTAssertNil(watch.observe(.init(state: state, gcodeFile: ourFile, jobName: "B", printError: 0),
+                                       session: session, expectedSession: session, isFresh: true))
+        }
+        XCTAssertFalse(watch.sawBusy)
+        let accepted = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .sent, taskName: "B")
+        XCTAssertTrue(accepted.blocks, "Fresh idle alone does not cancel the accepted command")
+    }
+
+    func testOtherSessionsAndStaleReportsCannotSettleStartWatch() {
+        let session = UUID(), other = UUID()
+        var watch = StudioLANStartWatch(marker: marker, taskName: "B",
+                                       baseline: .init(state: "IDLE", gcodeFile: nil, jobName: "A", printError: 0))
+        let preparing = StudioLANStartWatch.Report(state: "PREPARE", gcodeFile: ourFile, jobName: "B", printError: 0)
+        XCTAssertNil(watch.observe(preparing, session: other, expectedSession: session, isFresh: true))
+        XCTAssertNil(watch.observe(preparing, session: session, expectedSession: session, isFresh: false))
+        XCTAssertFalse(watch.sawBusy, "Rejected reports cannot contribute busy-to-idle evidence")
+        XCTAssertEqual(watch.observe(preparing, session: session, expectedSession: session, isFresh: true), .preparing)
+        let idle = StudioLANStartWatch.Report(state: "IDLE", gcodeFile: nil, jobName: "A", printError: 0)
+        XCTAssertNil(watch.observe(idle, session: other, expectedSession: session, isFresh: true))
+        XCTAssertNil(watch.observe(idle, session: nil, expectedSession: session, isFresh: true))
+        XCTAssertNil(watch.observe(idle, session: session, expectedSession: session, isFresh: false))
+        XCTAssertEqual(watch.observe(idle, session: session, expectedSession: session, isFresh: true),
+                       .attention(StudioLANStartWatch.stoppedBeforeStart))
+    }
+
+    func testAcceptedPrintRemainsBlockedAfterRelaunchUntilOwnerChecks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("accepted-print-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let accepted = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .sent, taskName: "B", remoteFile: ourFile)
+        let folder = root.appendingPathComponent("StudioLANPrint")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode([accepted]).write(to: folder.appendingPathComponent("jobs.json"))
+        let printer = StudioLANPrinter(storageRoot: root)
+        XCTAssertEqual(printer.latest?.state, .uncertain)
+        XCTAssertTrue(printer.latest?.commandAccepted == true)
+        XCTAssertTrue(printer.latest?.detail?.contains("accepted the job") == true)
+        XCTAssertFalse(printer.latest?.detail?.contains("answer was lost") == true)
+        XCTAssertEqual(printer.blockingJob?.id, accepted.id)
+        XCTAssertEqual(StudioLANPrinter(storageRoot: root).blockingJob?.id, accepted.id, "Recovery is durable")
+        printer.acknowledge(accepted.id)
+        XCTAssertNil(StudioLANPrinter(storageRoot: root).blockingJob)
+        XCTAssertEqual(printer.latest?.remoteFile, ourFile, "Keep the original record; never create a retry")
+    }
+
+    func testUnconfirmedAcceptedPrintKeepsItsAcceptanceAcrossEncoding() throws {
+        let job = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .uncertain, taskName: "B", commandAccepted: true)
+        let restored = try JSONDecoder().decode(StudioLANPrintJob.self, from: JSONEncoder().encode(job))
+        XCTAssertTrue(restored.blocks)
+        XCTAssertTrue(restored.commandAccepted)
+        XCTAssertEqual(restored.headline, "Print start not confirmed")
+        XCTAssertFalse(restored.detail?.contains("answer was lost") == true)
+    }
+
+    func testUnreadableHistoryBlocksBeforeAnyDirectPrintWorkAndPreservesBytes() async throws {
+        let (root, package) = try makePackage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("StudioLANPrint")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("jobs.json"), original = Data("[broken history".utf8)
+        try original.write(to: file)
+        let printer = StudioLANPrinter(storageRoot: root)
+        XCTAssertNotNil(printer.recordIssue)
+        let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+                                      makeTransport: { fatalError("This test must never create a network transport") }, modelHistory: .fixture(session: UUID()))
+        let request = StudioLANPrinter.Request(package: package, taskName: "B", plateIndex: 1, amsMapping: [0],
+            amsMapping2: [], nozzleMapping: nil, useAMS: true, bedLeveling: 2, flowCalibration: 2,
+            nozzleOffsetCalibration: 2, timelapse: false)
+        do {
+            try await printer.start(request, device: device, created: { _ in XCTFail("Must not create a print") })
+            XCTFail("Unreadable history must block")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, StudioLANPrintError.historyUnavailable.localizedDescription)
+        }
+        XCTAssertTrue(printer.jobs.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: file), original, "Never replace unreadable history with an empty ledger")
+        XCTAssertNotNil(StudioLANPrinter(storageRoot: root).recordIssue)
+    }
+
+    func testLeftoverFinishWithOurFileIsNotPrintingUntilThePrinterMoves() {
+        // The previous job finished; a partial update brings our file name
+        // while the merged gcode_state still holds that FINISH.
+        let baseline = StudioLANStartWatch.Report(state: "FINISH", gcodeFile: "native-old.gcode.3mf", jobName: "Benchy",
+                                                  printError: 0, hms: [])
+        var watch = StudioLANStartWatch(marker: marker, taskName: "Benchy", baseline: baseline)
+        XCTAssertNil(watch.observe(.init(state: "FINISH", gcodeFile: ourFile, jobName: "Benchy", printError: 0)),
+                     "A FINISH left from the last print is not evidence")
+        XCTAssertNil(watch.observe(.init(state: "FINISH", gcodeFile: ourFile, jobName: "Benchy", printError: 0)))
+        XCTAssertEqual(watch.observe(.init(state: "PREPARE", gcodeFile: ourFile, jobName: "Benchy", printError: 0)), .preparing)
+        XCTAssertNil(watch.observe(.init(state: "PREPARE", gcodeFile: ourFile, jobName: "Benchy", printError: 0)), "Shown once")
+        XCTAssertEqual(watch.observe(.init(state: "RUNNING", gcodeFile: ourFile, jobName: "Benchy", printError: 0,
+                                           hms: ["0300_0100_0001_0007"])),
+                       .printing(newHMS: ["0300_0100_0001_0007"]))
+    }
+
+    func testLeftoverFailedWithOurFileIsNotAttentionUntilThePrinterMoves() {
+        let baseline = StudioLANStartWatch.Report(state: "FAILED", gcodeFile: "native-old.gcode.3mf", jobName: "A", printError: 0)
+        var watch = StudioLANStartWatch(marker: marker, taskName: "B", baseline: baseline)
+        XCTAssertNil(watch.observe(.init(state: "FAILED", gcodeFile: ourFile, jobName: "B", printError: 0)))
+        XCTAssertNil(watch.observe(.init(state: "PREPARE", gcodeFile: "native-old.gcode.3mf", jobName: "A", printError: 0)),
+                     "Moved, but not our file yet")
+        XCTAssertEqual(watch.observe(.init(state: "FAILED", gcodeFile: ourFile, jobName: "B", printError: 0)),
+                       .attention("The printer stopped the print."), "A FAILED reported after the move is ours")
+    }
+
+    func testTheSameTaskNameAloneNeverSettlesTheJob() {
+        // The same project printed again; gcode_file isn't reported at all.
+        let baseline = StudioLANStartWatch.Report(state: "FINISH", gcodeFile: nil, jobName: "Benchy", printError: 0)
+        var watch = StudioLANStartWatch(marker: marker, taskName: "Benchy", baseline: baseline)
+        for state in ["FINISH", "RUNNING", "PAUSE"] {
+            XCTAssertNil(watch.observe(.init(state: state, gcodeFile: nil, jobName: "Benchy", printError: 0)), state)
+        }
+        XCTAssertEqual(watch.observe(.init(state: "FAILED", gcodeFile: nil, jobName: "Benchy", printError: 0)),
+                       .attention(StudioLANStartWatch.stoppedBeforeStart), "Busy then idle ends the wait, never printing")
+        // A task name that changed is a hint only.
+        var renamed = StudioLANStartWatch(marker: marker, taskName: "Gear",
+                                          baseline: .init(state: "IDLE", gcodeFile: nil, jobName: "Benchy", printError: 0))
+        XCTAssertEqual(renamed.observe(.init(state: "PREPARE", gcodeFile: nil, jobName: "Gear", printError: 0)), .preparing)
+        XCTAssertNil(renamed.observe(.init(state: "RUNNING", gcodeFile: nil, jobName: "Gear", printError: 0)),
+                     "Printing needs our file in gcode_file")
+    }
+
+    func testCancelWhilePreparingEndsTheWait() {
+        let baseline = StudioLANStartWatch.Report(state: "IDLE", gcodeFile: nil, jobName: nil, printError: 0)
+        // Our file prepares, then the owner cancels and the printer goes back to IDLE.
+        var ours = StudioLANStartWatch(marker: marker, taskName: "B", baseline: baseline)
+        XCTAssertEqual(ours.observe(.init(state: "PREPARE", gcodeFile: ourFile, jobName: "B", printError: 0)), .preparing)
+        XCTAssertEqual(ours.observe(.init(state: "IDLE", gcodeFile: ourFile, jobName: "B", printError: 0)),
+                       .attention(StudioLANStartWatch.stoppedBeforeStart))
+        // Our file never showed in the report; busy then idle still ends it.
+        var unseen = StudioLANStartWatch(marker: marker, taskName: "B", baseline: baseline)
+        XCTAssertNil(unseen.observe(.init(state: "PREPARE", gcodeFile: nil, jobName: "A", printError: 0)))
+        XCTAssertEqual(unseen.observe(.init(state: "IDLE", gcodeFile: nil, jobName: "A", printError: 0)),
+                       .attention(StudioLANStartWatch.stoppedBeforeStart))
+        // Idle-to-idle moves (FINISH left from before, then IDLE) are not a cancel.
+        var leftover = StudioLANStartWatch(marker: marker, taskName: "B",
+                                           baseline: .init(state: "FINISH", gcodeFile: nil, jobName: "A", printError: 0))
+        XCTAssertNil(leftover.observe(.init(state: "IDLE", gcodeFile: nil, jobName: "A", printError: 0)))
+        XCTAssertNil(leftover.observe(.init(state: "IDLE", gcodeFile: ourFile, jobName: "B", printError: 0)))
+        XCTAssertEqual(leftover.observe(.init(state: "RUNNING", gcodeFile: ourFile, jobName: "B", printError: 0)),
+                       .printing(newHMS: []))
+    }
+
+    func testOnlyANewPrintErrorWithOurFileNeedsAttention() {
+        let baseline = StudioLANStartWatch.Report(state: "IDLE", gcodeFile: "native-old.gcode.3mf", jobName: "A",
+                                                  printError: 0x0300_8003, hms: ["0C00_0100_0002_0001"])
+        var watch = StudioLANStartWatch(marker: marker, taskName: "B", baseline: baseline)
+        XCTAssertNil(watch.observe(.init(state: "IDLE", gcodeFile: ourFile, jobName: "B", printError: 0x0300_8003)),
+                     "The previous error is not this print's")
+        XCTAssertNil(watch.observe(.init(state: "IDLE", gcodeFile: "native-old.gcode.3mf", jobName: "A", printError: 0x0500_4001)),
+                     "Not our file")
+        XCTAssertEqual(watch.observe(.init(state: "IDLE", gcodeFile: ourFile, jobName: "B", printError: 0x0500_4001)),
+                       .attention("The printer reported an error."))
+    }
+
+    func testRunningOurFileFromIdleIsPrintingAndAPauseNeedsAttention() {
+        let baseline = StudioLANStartWatch.Report(state: "IDLE", gcodeFile: nil, jobName: nil, printError: 0,
+                                                  hms: ["0C00_0100_0002_0001"])
+        var running = StudioLANStartWatch(marker: marker, taskName: "B", baseline: baseline)
+        XCTAssertEqual(running.observe(.init(state: "running", gcodeFile: "/" + ourFile, jobName: "B", printError: 0,
+                                             hms: ["0C00_0100_0002_0001"])),
+                       .printing(newHMS: []), "Old HMS alerts aren't reported as new")
+        var paused = StudioLANStartWatch(marker: marker, taskName: "B", baseline: baseline)
+        XCTAssertEqual(paused.observe(.init(state: "PAUSE", gcodeFile: ourFile, jobName: "B", printError: 0)),
+                       .attention("The printer paused the print."))
+        var empty = StudioLANStartWatch(marker: "", taskName: "B", baseline: baseline)
+        XCTAssertNil(empty.observe(.init(state: "RUNNING", gcodeFile: ourFile, jobName: "B", printError: 0)),
+                     "No marker, no match")
+    }
+
+    func testWatchReportReadsThePrintersMergedSnapshot() {
+        var snapshot = StudioPrinterSnapshot()
+        snapshot.state = "finish"; snapshot.gcodeFile = ourFile; snapshot.jobName = "Benchy"; snapshot.printError = 7
+        snapshot.hms = [StudioPrinterHMS(attr: 0x0300_0100, code: 0x0001_0007)]
+        XCTAssertEqual(StudioLANStartWatch.Report(snapshot),
+                       .init(state: "FINISH", gcodeFile: ourFile, jobName: "Benchy", printError: 7, hms: ["0300_0100_0001_0007"]))
+        XCTAssertEqual(StudioLANStartWatch.Report(nil), .init())
+    }
+
+    func testOtherLedgerRefusalReadsAsItsReason() {
+        XCTAssertEqual(StudioLANPrintError.otherLedger("A command sent through your computer needs checking first.").errorDescription,
+                       "A command sent through your computer needs checking first.")
+    }
+
+    // MARK: Device backlog (2026-10-20)
+
+    func testCancelUploadIsRefusedOnceThePrintCommandMayHaveGone() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lan-cancel-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sending = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .sending, taskName: "B", remoteFile: "f")
+        let folder = root.appendingPathComponent("StudioLANPrint")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode([sending]).write(to: folder.appendingPathComponent("jobs.json"))
+        let printer = StudioLANPrinter(storageRoot: root)
+        XCTAssertFalse(printer.canCancelUpload(sending.id), "Past .sending nothing can be cancelled")
+        XCTAssertFalse(printer.cancelUpload(sending.id))
+        XCTAssertFalse(printer.cancelUpload(UUID()))
+        XCTAssertTrue(printer.cancelledUploads.isEmpty)
+        XCTAssertNil(printer.startingJob, "A recovered job isn't uploading")
+    }
+
+    func testStartErrorsReadAsSentencesWithCodesAfter() {
+        var snapshot = StudioPrinterSnapshot()
+        snapshot.printError = 0x0300_8003
+        snapshot.hms = [
+            StudioPrinterHMS(attr: 0x0500_0200, code: 0x0003_000A),
+            StudioPrinterHMS(attr: 0x0300_0100, code: 0x0001_0007),
+        ]
+        let text = StudioLANPrinter.readableErrors(snapshot, serial: nil) ?? ""
+        XCTAssertTrue(text.contains("Technical details: Error 0300-8003, HMS 0300_0100_0001_0007."), text)
+        XCTAssertEqual(StudioLANStartWatch.Report(snapshot).hms, ["0300_0100_0001_0007"])
+        XCTAssertNil(StudioLANPrinter.readableErrors(StudioPrinterSnapshot(), serial: nil))
+        XCTAssertNil(StudioLANPrinter.readableNotices(snapshot, codes: [], serial: nil))
+        XCTAssertTrue(StudioLANPrinter.readableNotices(snapshot, codes: ["0300_0100_0001_0007"], serial: nil)?
+            .hasSuffix("Technical details: HMS 0300_0100_0001_0007.") == true)
+    }
+
+    func testSlotPickerSaysWhyASlotCantBeUsed() {
+        let pla = StudioBridgePrintFilament(index: 0, presetName: "PLA", material: "PLA", filamentID: "", color: "#FFFFFF", extruder: 1, slot: nil)
+        func slot(_ material: String, extruder: Int) -> StudioBridgePrintSlot {
+            StudioBridgePrintSlot(amsID: 0, slotID: 0, material: material, color: "#000000", filamentID: "", extruder: extruder)
+        }
+        XCTAssertNil(StudioPrintSheet.slotRefusal(slot("PLA", extruder: 1), for: pla, twoNozzles: true))
+        XCTAssertEqual(StudioPrintSheet.slotRefusal(slot("PETG", extruder: 1), for: pla, twoNozzles: true), "PETG loaded, plate needs PLA")
+        XCTAssertEqual(StudioPrintSheet.slotRefusal(slot("PLA", extruder: 2), for: pla, twoNozzles: true), "Feeds the right nozzle")
+        XCTAssertEqual(StudioPrintSheet.slotRefusal(slot("", extruder: 1), for: pla, twoNozzles: true), "No filament type set")
+    }
+
+    /// The Print sheet's hero title: the project name without extension, hyphens or underscores.
+    func testPrintSheetDisplayName() {
+        XCTAssertEqual(StudioPrintSheet.displayName("painted-two-material-bridge"), "Painted two material bridge")
+        XCTAssertEqual(StudioPrintSheet.displayName("benchy_v2.3mf"), "Benchy v2")
+        XCTAssertEqual(StudioPrintSheet.displayName("Cube.STL"), "Cube")
+        XCTAssertEqual(StudioPrintSheet.displayName("Bracket  --  left.gcode.3mf"), "Bracket left")
+        XCTAssertEqual(StudioPrintSheet.displayName("Untitled project"), "Untitled project")
+        XCTAssertEqual(StudioPrintSheet.displayName("---"), "---", "nothing left: the raw title")
+    }
+
+    /// UX #20: leaving the screen mid-send keeps the printer connection until
+    /// the send is through; coming back cancels the waiting close.
+    func testLeavingTheScreenWaitsForASendBeforeClosingTheConnection() {
+        XCTAssertEqual(StudioPrintSendActivity.closeDecision(sendsInFlight: 0), .closeNow)
+        XCTAssertEqual(StudioPrintSendActivity.closeDecision(sendsInFlight: 1), .closeAfterSend)
+
+        let activity = StudioPrintSendActivity()
+        var closed = 0
+        activity.closeWhenIdle { closed += 1 }
+        XCTAssertEqual(closed, 1, "Nothing in flight: it closes at once")
+
+        let first = UUID(), second = UUID()
+        activity.began(first); activity.began(second)
+        activity.closeWhenIdle { closed += 1 }
+        XCTAssertEqual(closed, 1, "A send in flight keeps the connection")
+        XCTAssertTrue(activity.hasPendingClose)
+        activity.ended(first)
+        XCTAssertEqual(closed, 1, "…until every send is through")
+        activity.ended(second)
+        XCTAssertEqual(closed, 2)
+        XCTAssertFalse(activity.hasPendingClose)
+
+        activity.began(first)
+        activity.closeWhenIdle { closed += 1 }
+        activity.returnedToScreen()
+        activity.ended(first)
+        XCTAssertEqual(closed, 2, "Back on screen: the connection stays")
+    }
+
+    /// When iPadOS ends the background time, an upload stops (and the print
+    /// is never sent); a print command already out is left to the printer's
+    /// answer. Nothing is retried or claimed.
+    func testBackgroundTimeRunningOutNeverRetriesOrClaimsSuccess() {
+        XCTAssertEqual(StudioLANPrinter.sendTimeExpiry(.uploading), .stopUpload)
+        XCTAssertEqual(StudioLANPrinter.sendTimeExpiry(.sending), .awaitAnswer)
+        for state: StudioLANPrintJob.State in [.sent, .printing, .attention, .failed, .uncertain] {
+            XCTAssertEqual(StudioLANPrinter.sendTimeExpiry(state), .nothing)
+        }
+        XCTAssertEqual(StudioLANPrinter.sendTimeExpiry(nil), .nothing)
+        XCTAssertTrue(StudioLANPrinter.backgroundExpiredText.contains("wasn't sent"))
+    }
+
+    func testBackgroundUploadFinalCommandRequiresFreshFullReport() async throws {
+        for scenario in ["noFull", "freshFull", "freshWatch", "sessionEnded", "foregroundWithoutFull"] {
+            let fresh = scenario == "freshFull" || scenario == "freshWatch"
+            let (folder, package) = try makePackage()
+            let transport = AuthorityGraceTransport(), gate = BlockingSyntheticUpload()
+            transport.acknowledges = fresh
+            let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+                endpoints: StudioPrinterMemoryEndpoint(), makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+            let activity = StudioBackgroundActivity(begin: { _, _ in UIBackgroundTaskIdentifier(rawValue: 1) }, end: { _ in })
+            let printer = StudioLANPrinter(storageRoot: folder, backgroundActivity: activity,
+                testUpload: { _, _, _ in try await gate.upload() })
+            XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial,
+                                         accessCode: "fixture", remember: false))
+            transport.fullReport()
+            let deadline = Date().addingTimeInterval(8)
+            while device.phase != .connected && Date() < deadline { await Task.yield() }
+            XCTAssertEqual(device.phase, .connected)
+            await settleDeviceIdentityFixture(device)
+            let request = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1,
+                amsMapping: [], amsMapping2: [], nozzleMapping: [], useAMS: false,
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false)
+            let send = Task { try await printer.start(request, device: device) }
+            await gate.waitUntilStarted()
+            device.sceneEnteredBackground()
+            XCTAssertFalse(device.canSendControlCommands)
+            if fresh {
+                transport.fullReport()
+                let limit = Date().addingTimeInterval(8)
+                while printer.startingJob.map({ !device.canFinishBackgroundPrint($0.id, session: device.existingLocalPrintSession() ?? UUID()) }) ?? true {
+                    if Date() >= limit { XCTFail("Fresh full report not accepted"); break }
+                    await Task.yield()
+                }
+            }
+            if scenario == "sessionEnded" { device.disconnect() }
+            if scenario == "foregroundWithoutFull" { device.enteredForeground() }
+            var closes = 0
+            if scenario == "freshFull" {
+                StudioPrintSendActivity.shared.closeWhenIdle { closes += 1; device.enteredBackground() }
+                XCTAssertEqual(closes, 0)
+            }
+            await gate.finish()
+            try await send.value
+            XCTAssertEqual(transport.commands, fresh ? 1 : 0)
+            if fresh { XCTAssertTrue(printer.jobs.last?.commandAccepted == true) }
+            if scenario == "freshFull" {
+                XCTAssertEqual(closes, 1)
+                XCTAssertFalse(StudioPrintSendActivity.shared.hasPendingClose)
+                XCTAssertFalse(StudioPrintSendActivity.shared.isSending)
+                XCTAssertEqual(device.phase, .suspended)
+            }
+            if scenario == "freshWatch" {
+                transport.fullReport(state: "RUNNING", file: "native-fixture.gcode.3mf")
+                let limit = Date().addingTimeInterval(8)
+                while printer.jobs.last?.state != .printing && Date() < limit {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                XCTAssertEqual(printer.jobs.last?.state, .printing)
+                XCTAssertEqual(transport.commands, 1)
+                XCTAssertFalse(StudioPrintSendActivity.shared.isSending)
+            }
+            XCTAssertFalse(device.canSendControlCommands)
+        }
+    }
+
+    func testMappedH2CBackgroundSendRechecksFrozenInventory() async throws {
+        for scenario in ["unchanged", "changedNozzle", "unqualifiedModel"] {
+            let (folder, package) = try makePackage()
+            let transport = AuthorityGraceTransport(), gate = BlockingSyntheticUpload()
+            transport.acknowledges = true
+            let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+                endpoints: StudioPrinterMemoryEndpoint(), makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+            let activity = StudioBackgroundActivity(begin: { _, _ in UIBackgroundTaskIdentifier(rawValue: 1) }, end: { _ in })
+            let printer = StudioLANPrinter(storageRoot: folder, backgroundActivity: activity,
+                testUpload: { _, _, _ in try await gate.upload() })
+            XCTAssertTrue(device.connect(name: "Fixture H2C", host: "192.168.1.10", serial: serial,
+                                         accessCode: "fixture", remember: false))
+            transport.h2cReport(subscribe: true)
+            let initialDeadline = Date().addingTimeInterval(8)
+            while (try? device.printerSyncInventory(.printer)) == nil && Date() < initialDeadline { await Task.yield() }
+            let reviewedPrinter = try device.printerSyncInventory(.printer)
+            let reviewedAMS = try device.printerSyncInventory(.filaments)
+            let nozzles = try device.reportedNozzlesForMapping()
+            func slots(_ inventory: StudioPrinterSyncInventory) -> [StudioBridgePrintSlot] {
+                inventory.slots.map { .init(amsID: $0.amsID, slotID: $0.trayID, material: $0.material,
+                                             color: $0.color, filamentID: $0.filamentID, extruder: $0.logicalExtruder) }
+            }
+            let slot = try XCTUnwrap(slots(reviewedAMS).first)
+            let filaments = [StudioBridgePrintFilament(index: 0, presetName: "PLA", material: "PLA",
+                filamentID: slot.filamentID, color: slot.color, extruder: 2, slot: slot)]
+            XCTAssertTrue(StudioPrintHotendChoice.slotsMatch(filaments, current: slots(reviewedAMS)))
+            let slice = StudioPrintHotendChoice.Slice(dynamic: false,
+                requirements: [.init(key: 0, extruder: 2, flow: 0, diameter: 0.4)])
+            let reviewed = StudioPrintHotendChoice.Review(slice: slice, inventory: reviewedPrinter, ams: reviewedAMS,
+                replacementTarget: nozzles.replacementTarget, package: package, filaments: filaments, calibration: 0)
+            func currentReview() -> StudioPrintHotendChoice.Review? {
+                guard let inventory = try? device.printerSyncInventory(.printer),
+                      let ams = try? device.printerSyncInventory(.filaments),
+                      let nozzles = try? device.reportedNozzlesForMapping(),
+                      StudioPrintHotendChoice.slotsMatch(filaments, current: slots(ams)),
+                      StudioPrintHotendChoice.unambiguous(inventory.nozzles, replacementTarget: nozzles.replacementTarget) else { return nil }
+                return .init(slice: slice, inventory: inventory, ams: ams, replacementTarget: nozzles.replacementTarget,
+                             package: package, filaments: filaments, calibration: 0)
+            }
+            XCTAssertNil(StudioPrintHotendChoice.reviewProblem(mapping: [0], reviewed: reviewed, current: currentReview()))
+            let fresh = try XCTUnwrap(currentReview())
+            XCTAssertEqual(StudioPrintHotendChoice.restoring([0: 0], from: reviewed, to: fresh, recommendation: [0]), [0])
+            XCTAssertNil(StudioPrintHotendChoice.restoring([0: 1], from: reviewed, to: fresh, recommendation: [0]),
+                         "A right-side toolpath cannot restore a manual left hotend")
+            XCTAssertNil(StudioPrintHotendChoice.restoring([1: 0], from: reviewed, to: fresh, recommendation: [0]))
+            let anotherSetup = StudioPrintHotendChoice.Review(slice: fresh.slice, inventory: fresh.inventory, ams: fresh.ams,
+                replacementTarget: fresh.replacementTarget, package: fresh.package, filaments: fresh.filaments, calibration: 1)
+            XCTAssertNil(StudioPrintHotendChoice.restoring([0: 0], from: reviewed, to: anotherSetup, recommendation: [0]))
+            await settleDeviceIdentityFixture(device)
+            let request = StudioLANPrinter.Request(package: package, taskName: "Mapped H2C", plateIndex: 1,
+                amsMapping: [3], amsMapping2: [["ams_id": 0, "slot_id": 3]], nozzleMapping: [0], useAMS: true,
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false)
+            var reviewChecks = 0
+            let send = Task { try await printer.start(request, device: device, blockedElsewhere: {
+                reviewChecks += 1
+                return StudioPrintHotendChoice.reviewProblem(mapping: [0], reviewed: reviewed, current: currentReview())
+            }) }
+            let uploadDeadline = Date().addingTimeInterval(8)
+            while !(await gate.didStart()) && Date() < uploadDeadline { await Task.yield() }
+            guard await gate.didStart() else {
+                send.cancel()
+                XCTFail("Mapped send did not reach its synthetic upload: " + scenario)
+                return
+            }
+            device.sceneEnteredBackground()
+            XCTAssertNil(currentReview(), "General inventory access is blocked in background")
+            transport.h2cReport(model: scenario == "unqualifiedModel" ? "N10" : "O1C2",
+                                diameter: scenario == "changedNozzle" ? 0.6 : 0.4)
+            let limit = Date().addingTimeInterval(8)
+            while printer.startingJob.map({ !device.canFinishBackgroundPrint($0.id, session: device.existingLocalPrintSession() ?? UUID()) }) ?? true {
+                if Date() >= limit { XCTFail("Background full report was not accepted"); break }
+                await Task.yield()
+            }
+            XCTAssertFalse(device.canSendControlCommands)
+            await gate.finish()
+            try await send.value
+            XCTAssertEqual(reviewChecks, 2, "Preflight and final frozen mapping checks must both run: " + scenario)
+            XCTAssertEqual(transport.commands, scenario == "unchanged" ? 1 : 0, scenario)
+            XCTAssertFalse(device.canSendControlCommands)
+        }
+    }
+
+    private func makePackage() throws -> (URL, StudioPrintPackage) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lan-package-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("plate.gcode.3mf")
+        let bytes = Data("synthetic package".utf8)
+        try bytes.write(to: file)
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let source = String(repeating: "a", count: 40)
+        let receipt: [String: Any] = ["schema_version": 1, "structurally_verified": true, "physical_print_qualified": false,
+            "revision": 7, "source_sha": source, "archive_sha256": hash, "gcode_sha256": String(repeating: "b", count: 64),
+            "path": file.path]
+        return (folder, try StudioPrintPackage(path: file.path, receipt: receipt, expectedRevision: 7, sourceCommit: source))
+    }
+}

@@ -1,0 +1,223 @@
+diff --git a/src/libslic3r/Format/AssimpImport.cpp b/src/libslic3r/Format/AssimpImport.cpp
+--- a/src/libslic3r/Format/AssimpImport.cpp
++++ b/src/libslic3r/Format/AssimpImport.cpp
+@@ -3,6 +3,7 @@
+ #include "../TexturePainting.hpp"
+ #include "ResourcePathUtils.hpp"
+ 
++#include <assimp/DefaultIOSystem.h>
+ #include <assimp/Importer.hpp>
+ #include <assimp/config.h>
+ #include <assimp/material.h>
+@@ -15,14 +16,80 @@
+ 
+ #include <array>
+ #include <cstdint>
++#include <cstring>
+ #include <limits>
+ #include <sstream>
+ #include <string>
++#include <utility>
+ #include <vector>
+ #include "libslic3r/Log.hpp"
+ 
+ namespace Slic3r {
+ namespace {
++
++// The model reader may open external buffers as well as the requested model.
++// Give it the selected folder as its only readable filesystem scope.
++namespace fs = boost::filesystem;
++
++class ModelFolderIOSystem final : public Assimp::DefaultIOSystem {
++public:
++    explicit ModelFolderIOSystem(fs::path folder) : folder_(std::move(folder)) {}
++
++    bool Exists(const char* file) const override
++    {
++        return !resolve(file).empty();
++    }
++
++    Assimp::IOStream* Open(const char* file, const char* mode) override
++    {
++        if (!mode || (std::strcmp(mode, "rb") != 0 && std::strcmp(mode, "r") != 0))
++            return nullptr;
++        const fs::path path = resolve(file);
++        return path.empty() ? nullptr : Assimp::DefaultIOSystem::Open(path.string().c_str(), mode);
++    }
++
++    bool ComparePaths(const char* first, const char* second) const override
++    {
++        const fs::path path = resolve(first);
++        return !path.empty() && path == resolve(second);
++    }
++
++    bool CreateDirectory(const std::string&) override { return false; }
++    bool ChangeDirectory(const std::string&) override { return false; }
++    bool DeleteFile(const std::string&) override { return false; }
++
++private:
++    fs::path resolve(const char* file) const
++    {
++        if (!file)
++            return {};
++        const fs::path path = resource_path::file_inside_model_folder(folder_, fs::path(file));
++        if (!path.empty())
++            return path;
++        // Assimp passes the glTF URI spelling to its IO handler.
++        const std::string decoded = resource_path::percent_decode_copy(file);
++        if (decoded == file || decoded.find('\0') != std::string::npos)
++            return {};
++        return resource_path::file_inside_model_folder(folder_, resource_path::portable_path_copy(fs::path(decoded)));
++    }
++
++    fs::path folder_;
++};
++
++fs::path local_model_texture(const fs::path& folder, const std::string& texture)
++{
++    if (resource_path::file_uri_has_remote_authority(texture))
++        return {};
++    const std::string decoded = resource_path::percent_decode_copy(resource_path::strip_file_uri_prefix_copy(texture));
++    if (decoded.find('\0') != std::string::npos)
++        return {};
++    const fs::path requested = resource_path::portable_path_copy(fs::path(decoded));
++    const fs::path path = resource_path::file_inside_model_folder(folder, requested, true);
++    if (!path.empty())
++        return path;
++    // Preserve the local basename lookup for moved FBX projects.
++    return resource_path::file_inside_model_folder(folder, resource_path::filename_from_portable_path(requested), true);
++}
+ 
+ void clear_textured_mesh(TexturedMesh& out)
+ {
+@@ -258,8 +325,7 @@
+             if (!read_embedded_texture(*embedded_texture, image))
+                 continue;
+         } else {
+-            const boost::filesystem::path resolved = resource_path::resolve_external_resource_path(
+-                base_dir, texture_path.C_Str(), "Assimp texture");
++            const boost::filesystem::path resolved = local_model_texture(base_dir, texture_path.C_Str());
+             if (resolved.empty()) {
+                 BOOST_LOG_TRIVIAL(warning) << "AssimpImport: texture file not found: "
+                                            << texture_path.C_Str();
+@@ -292,11 +358,21 @@
+ {
+     clear_textured_mesh(out);
+ 
++    boost::system::error_code error;
++    const fs::path model = fs::absolute(fs::path(path), error);
++    const fs::path folder = error ? fs::path() : fs::canonical(model.parent_path(), error);
++    const fs::path entry = error ? fs::path() : fs::canonical(model, error);
++    if (folder.empty() || error || resource_path::file_inside_model_folder(folder, entry).empty()) {
++        set_error_message(error_message, "Cannot read the selected model file");
++        return false;
++    }
++
+     Assimp::Importer importer;
++    importer.SetIOHandler(new ModelFolderIOSystem(folder));
+     const unsigned int flags = assimp_import_flags(path);
+     configure_importer(importer, path, flags);
+ 
+-    const aiScene* scene = importer.ReadFile(path, flags);
++    const aiScene* scene = importer.ReadFile(entry.string(), flags);
+     if (!scene || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) || !scene->mRootNode) {
+         const std::string message = scene_failure_summary(path, importer.GetErrorString());
+         BOOST_LOG_TRIVIAL(error) << "AssimpImport: " << message;
+@@ -335,7 +411,7 @@
+         return false;
+     }
+ 
+-    collect_materials(*scene, boost::filesystem::path(path).parent_path(), out);
++    collect_materials(*scene, folder, out);
+ 
+     BOOST_LOG_TRIVIAL(info) << "AssimpImport: loaded " << out.vertices.size()
+                             << " vertices, " << out.indices.size()
+diff --git a/src/libslic3r/Format/ResourcePathUtils.hpp b/src/libslic3r/Format/ResourcePathUtils.hpp
+--- a/src/libslic3r/Format/ResourcePathUtils.hpp
++++ b/src/libslic3r/Format/ResourcePathUtils.hpp
+@@ -234,6 +234,33 @@
+     return resolved;
+ }
+ 
++// The caller must provide the canonical parent folder of the selected model.
++// Canonicalize the resolved entry before opening, including any folder aliases.
++inline boost::filesystem::path file_inside_model_folder(
++    const boost::filesystem::path& folder, const boost::filesystem::path& requested,
++    bool case_insensitive = false)
++{
++    if (folder.empty() || requested.empty() || resource_path::looks_like_windows_absolute_path(requested))
++        return {};
++    const boost::filesystem::path candidate = requested.is_absolute() ? requested : folder / requested;
++    if (std::find(candidate.begin(), candidate.end(), boost::filesystem::path("..")) != candidate.end() ||
++        std::mismatch(folder.begin(), folder.end(), candidate.begin(), candidate.end()).first != folder.end())
++        return {};
++
++    boost::system::error_code error;
++    const boost::filesystem::path existing = case_insensitive
++        ? resource_path::resolve_existing_path_case_insensitive(candidate, "Model resource")
++        : candidate;
++    if (existing.empty())
++        return {};
++    const boost::filesystem::path canonical = boost::filesystem::canonical(existing, error);
++    if (error ||
++        std::mismatch(folder.begin(), folder.end(), canonical.begin(), canonical.end()).first != folder.end() ||
++        !boost::filesystem::is_regular_file(canonical, error))
++        return {};
++    return canonical;
++}
++
+ } // namespace resource_path
+ } // namespace Slic3r
+ 
+diff --git a/src/libslic3r/Format/OBJ.cpp b/src/libslic3r/Format/OBJ.cpp
+--- a/src/libslic3r/Format/OBJ.cpp
++++ b/src/libslic3r/Format/OBJ.cpp
+@@ -46,6 +46,9 @@
+     obj_info.ml_id = data.ml_id;
+ 
+     bool exist_mtl = false;
++    boost::system::error_code model_folder_error;
++    const auto obj_folder = boost::filesystem::canonical(
++        boost::filesystem::absolute(boost::filesystem::path(path)).parent_path(), model_folder_error);
+     if (data.mtllibs.size() > 0) { // read mtl
+         for (auto mtl_name : data.mtllibs) {
+             if (mtl_name.size() == 0){
+@@ -56,11 +59,8 @@
+             if (boost::istarts_with(wide_mtl_name,"./")){
+                 boost::replace_first(wide_mtl_name, "./", "");
+             }
+-            const boost::filesystem::path requested_mtl_path(wide_mtl_name);
+-            const boost::filesystem::path obj_dir = boost::filesystem::path(path).parent_path();
+-            const boost::filesystem::path mtl_path = requested_mtl_path.is_absolute() ?
+-                resource_path::resolve_existing_path_case_insensitive(requested_mtl_path, "load_obj: mtllib") :
+-                resource_path::resolve_existing_relative_path_case_insensitive(obj_dir, requested_mtl_path, "load_obj: mtllib");
++            const auto requested_mtl_path = resource_path::portable_path_copy(boost::filesystem::path(wide_mtl_name));
++            const auto mtl_path = resource_path::file_inside_model_folder(obj_folder, requested_mtl_path, true);
+ 
+             if (!mtl_path.empty()) {
+                 const std::string mtl_path_string = mtl_path.string();
+@@ -338,6 +338,9 @@
+     out.material_texture_map.resize(num_materials, -1);
+ 
+     // Map: texture filename -> index in out.textures
++    boost::system::error_code texture_folder_error;
++    const auto obj_folder = boost::filesystem::canonical(
++        boost::filesystem::absolute(boost::filesystem::path(obj_directory)), texture_folder_error);
+     std::map<std::string, int> png_to_tex_idx;
+ 
+     for (int mi = 0; mi < num_materials; ++mi) {
+@@ -360,12 +363,8 @@
+             continue;
+         }
+ 
+-        // Resolve texture file path.
+-        const boost::filesystem::path requested_tex_path(mtl.map_Kd);
+-        const boost::filesystem::path tex_path = requested_tex_path.is_absolute() ?
+-            resource_path::resolve_existing_path_case_insensitive(requested_tex_path, "obj_to_textured_mesh: map_Kd") :
+-            resource_path::resolve_existing_relative_path_case_insensitive(
+-                boost::filesystem::path(obj_directory), requested_tex_path, "obj_to_textured_mesh: map_Kd");
++        const auto requested_tex_path = resource_path::portable_path_copy(boost::filesystem::path(mtl.map_Kd));
++        const auto tex_path = resource_path::file_inside_model_folder(obj_folder, requested_tex_path, true);
+ 
+         if (tex_path.empty()) {
+             BOOST_LOG_TRIVIAL(warning) << "texture not found: " << requested_tex_path;

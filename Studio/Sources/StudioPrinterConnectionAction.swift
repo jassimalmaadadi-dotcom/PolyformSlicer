@@ -1,0 +1,139 @@
+import Foundation
+
+/// One user action over the existing paired transports. Their independent
+/// identity/freshness and command gates remain owned by their stores.
+@MainActor enum StudioPrinterConnectionAction {
+    /// `needsPrinterSetup` opens the home-network connection form. The Mac
+    /// pairing form is never the answer to this button; it lives only in
+    /// Printer details as the optional away-from-home route.
+    enum Outcome: Equatable { case started, needsPrinterSetup, needsAttention }
+
+    /// What the owner sees, and nothing more (12 Nov 2026: "if its connected it should shwo green
+    /// dot and connected, if not connected for whatever reason then red dot, not connected. if
+    /// somehting is iffy, then yellow dot and when yoiu press it goes to an error page").
+    enum Level: Equatable { case connected, connecting, attention, disconnected }
+    struct Presentation {
+        let connected: Bool
+        let recovering: Bool
+        let mismatched: Bool
+        let summary: String
+        let level: Level
+    }
+    /// Presentation inputs only: none of these labels grant access to an operation.
+    struct State {
+        var devicePhase: StudioDeviceStore.Phase = .disconnected
+        var monitoringFresh = false
+        var monitoringUsesRemoteAccess = false
+        var deviceBusy = false
+        var macTransportFresh = false
+        var macStatusFresh = false
+        var macConnecting = false
+        var macReconnecting = false
+        var macConfigured = false
+        var mismatched = false
+        /// The Mac needs this iPad to pair again (relay 410 or a refused token): yellow, never red.
+        var pairAgain = false
+    }
+
+    static func presentation(device: StudioDeviceStore, controller: StudioControllerStore) -> Presentation {
+        presentation(.init(devicePhase: device.phase, monitoringFresh: device.statusIsFresh,
+                           monitoringUsesRemoteAccess: device.connectionUsesRemoteAccess, deviceBusy: device.isBusy,
+                           macTransportFresh: controller.transportIsFresh, macStatusFresh: controller.statusIsFresh,
+                           macConnecting: controller.phase == .connecting,
+                           macReconnecting: controller.connectionRecovery == .reconnecting,
+                           macConfigured: controller.configuration != nil,
+                           mismatched: controller.printerIdentityMatchesMonitoring == false,
+                           pairAgain: StudioPairAgain.shared.reason != nil))
+    }
+
+    static func presentation(_ state: State) -> Presentation {
+        let mismatch = state.mismatched
+        let monitorConnected = state.devicePhase == .connected || state.devicePhase == .stale
+        let viaMac = state.macTransportFresh && !mismatch && (monitorConnected || state.macStatusFresh)
+        // The monitoring session can itself use the Mac relay. A ready route
+        // label follows that fact; command authority remains with its store.
+        let monitoringConnected = !mismatch && state.devicePhase == .connected
+        let connected = viaMac || monitoringConnected
+        let recovering = !mismatch && (state.deviceBusy || state.macConnecting || state.macReconnecting)
+        // One word and one colour, the same on every route and network. Which route carries the
+        // connection is decided in the background and never shown.
+        let underway = !mismatch && [.connecting, .authenticating, .awaitingStatus, .reconnecting, .stale].contains(state.devicePhase)
+        let level: Level
+        if mismatch || state.pairAgain { level = .attention }
+        else if monitoringConnected { level = .connected }
+        else if recovering || underway { level = .connecting }
+        // The Mac answers, but this iPad's own line to the printer has stopped: not a clean yes.
+        else if viaMac { level = state.devicePhase == .failed ? .attention : .connected }
+        else { level = .disconnected }
+        let summary: String
+        switch level {
+        case .connected: summary = "Connected"
+        case .connecting: summary = "Connecting…"
+        case .attention: summary = "Needs attention"
+        case .disconnected: summary = "Not connected"
+        }
+        return .init(connected: connected, recovering: recovering, mismatched: mismatch, summary: summary, level: level)
+    }
+
+    /// The Mac's link follows the printer's by itself; there is no "Connect Mac" to tap. When the
+    /// printer is connected and a paired Mac has no connection running or being retried, Studio
+    /// starts it (a read-only link: nothing is prepared, authorized or sent again). Never while a
+    /// setup needs attention.
+    static func restoresMacLink(printerConnected: Bool, macPaired: Bool, macHasIntent: Bool,
+                                macPhase: StudioControllerStore.Phase, macRecovery: StudioControllerStore.ConnectionRecovery,
+                                blocked: Bool) -> Bool {
+        printerConnected && macPaired && !macHasIntent && !blocked && macRecovery == .stopped &&
+            macPhase != .connected && macPhase != .connecting
+    }
+    /// Isolated screen tests count every Mac call, so they only get this when they ask for it.
+    static var restoresMacLinkInThisProcess: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["STUDIO_UI_TEST_SESSION"] == nil || environment["STUDIO_UI_TEST_MAC_AUTORESTORE"] == "1"
+    }
+
+    /// One visible printer connection owns both remembered connection intents.
+    /// Disconnect retires sessions, not pairing, credentials or job history.
+    static func hasConnection(device: StudioDeviceStore, controller: StudioControllerStore?) -> Bool {
+        device.hasSession || controller?.connectionObservationID != nil ||
+            controller?.phase == .connected || controller?.phase == .connecting
+    }
+    static func disconnect(device: StudioDeviceStore, controller: StudioControllerStore?) {
+        controller?.disconnect()
+        device.disconnect()
+    }
+
+    /// Field edits may change the target; they always require whole-app idle.
+    /// This gate is separate from reconnecting the same target after real loss.
+    static func connectEditedPrinter(device: StudioDeviceStore, controller: StudioControllerStore?,
+                                     name: String, host: String, serial: String, accessCode: String, remember: Bool) -> Bool {
+        let idle = controller.map { StudioSetupTransaction.isIdle(device: device, controller: $0) }
+            ?? (!device.isBusy && device.canYieldAutomaticRoute && device.automaticRouteChangeAllowed())
+        guard idle else { device.refuseElectiveConnectionChange(); return false }
+        return device.connect(name: name, host: host, serial: serial, accessCode: accessCode, remember: remember)
+    }
+
+    static func reconnect(device: StudioDeviceStore, controller: StudioControllerStore) async -> Outcome {
+        let keepDeviceSession = device.savedReconnectWouldReplaceSession &&
+            !StudioSetupTransaction.isIdle(device: device, controller: controller)
+        if keepDeviceSession { device.refuseElectiveConnectionChange() }
+        guard controller.configuration != nil else {
+            if keepDeviceSession { return .needsAttention }
+            // No Mac pairing: reconnect the saved home-network printer, or ask
+            // for its details. Never send this button to the Mac form.
+            guard device.endpoint != nil, device.savedAccessCodeAvailable else { return .needsPrinterSetup }
+            return device.reconnectSavedConnection() ? .started : .needsPrinterSetup
+        }
+        controller.bindPrinterMonitoring(serial: device.endpoint?.serial)
+        guard controller.printerIdentityMatchesMonitoring != false else { return .needsAttention }
+        // Direct telemetry is optional. A saved controller pairing can connect
+        // from another network without a local printer endpoint or access code.
+        if !keepDeviceSession, device.endpoint != nil && device.savedAccessCodeAvailable { _ = device.reconnectSavedConnection() }
+        // The Mac may have genuinely lost its transport while a printer reply
+        // is still pending. Restore its GET-only connection independently; do
+        // not cancel that printer reply or replay an unresolved request.
+        await controller.reconnectSavedConnection()
+        if keepDeviceSession { return .needsAttention }
+        return controller.phase == .connected || controller.phase == .connecting || controller.connectionRecovery == .reconnecting
+            ? .started : .needsAttention
+    }
+}

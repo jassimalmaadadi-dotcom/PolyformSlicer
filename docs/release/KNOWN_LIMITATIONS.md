@@ -1,0 +1,12 @@
+# Beta limitations
+
+- **Apple distribution.** A successful simulator build establishes app behavior on that simulator. It does not establish a signed physical-device install, upgrade preservation or App Store/TestFlight acceptance. Always back up the existing iPad data before installing a development build.
+- **Files.** Saving a complete copy to the app’s Exports folder and reopening exported bytes were exercised. The embedded Files picker stalled on **Open** in previous iPadOS simulator checks, including in a standalone Apple picker control. External-provider selection and reopening on a physical iPad require acceptance.
+- **Large projects.** Slicing memory depends on geometry, paint and plate complexity. The renderer limits how much independently editable geometry it admits. A refused open should preserve the previous editable project. Performance figures for a single fixture do not predict every project or device.
+- **Windows.** Cross-built executables, package integrity and offline protocol fixtures do not substitute for installation, uninstall, DPAPI and native window/loopback testing on a real Windows 11 x64 machine. This source beta has no Windows installer.
+- **Mac.** A local Apple Development signature is useful for the owner’s development Mac. Customer distribution needs the release identity, notarization, matching nested signatures and a verified release manifest.
+- **Remote access.** The operator must provision a relay and supply its DNS name. Optional push notifications need separate provisioning. Availability of camera, drying, nozzle switching and controls depends on the printer, firmware, connection route and current state.
+- **Native file imports and TLS.** The source beta updates libpng, FreeType and macOS libtiff and backports fixes for the enabled glTF, FBX and STEP paths. Referenced model resources are limited to the model folder. The dependency inventory records these patches and the configured build scope. Review current advisories and the runtime configuration again before distributing binaries. [Dependency inventory](dependencies.json)
+- **Distribution rights and dependencies.** A public binary needs complete source and license review for its exact linked dependencies and included resources. See the third-party inventory and release checklist before attaching archives to a GitHub release.
+
+If an error survives a restart, retain the original project and report the exact step, app build and platform. When a print outcome is uncertain, check the printer before sending another job.

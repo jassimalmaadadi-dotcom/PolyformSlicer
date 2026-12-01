@@ -1,0 +1,231 @@
+diff --git a/src/libslic3r/ClipperZUtils.hpp b/src/libslic3r/ClipperZUtils.hpp
+index e51af0b..0097134 100644
+--- a/src/libslic3r/ClipperZUtils.hpp
++++ b/src/libslic3r/ClipperZUtils.hpp
+@@ -9,6 +9,7 @@
+ #include <vector>
+ 
+ #include <clipper/clipper_z.hpp>
++#include <libslic3r/ExPolygon.hpp>
+ #include <libslic3r/Point.hpp>
+ 
+ namespace Slic3r {
+diff --git a/src/libslic3r/GCode/PostProcessor.cpp b/src/libslic3r/GCode/PostProcessor.cpp
+index 48decfa..915caf5 100644
+--- a/src/libslic3r/GCode/PostProcessor.cpp
++++ b/src/libslic3r/GCode/PostProcessor.cpp
+@@ -144,6 +144,13 @@ static int run_script(const std::string &script, const std::string &gcode, std::
+     return (int)execute_process_winapi(command_line);
+ }
+ 
++#elif defined(E0_IPADOS)
++
++static int run_script(const std::string &, const std::string &, std::string &)
++{
++    throw Slic3r::RuntimeError("External executable post-processing is unavailable in the iPadOS experiment.");
++}
++
+ #else
+     // POSIX
+ 
+diff --git a/src/libslic3r/LocalesUtils.cpp b/src/libslic3r/LocalesUtils.cpp
+index 9124f6e..372b421 100644
+--- a/src/libslic3r/LocalesUtils.cpp
++++ b/src/libslic3r/LocalesUtils.cpp
+@@ -3,6 +3,7 @@
+ #ifdef _WIN32
+     #include <charconv>
+ #endif
++#include <sstream>
+ #include <stdexcept>
+ 
+ #include <fast_float/fast_float.h>
+diff --git a/src/libslic3r/LogSink.cpp b/src/libslic3r/LogSink.cpp
+index 16dbf9e..4945567 100644
+--- a/src/libslic3r/LogSink.cpp
++++ b/src/libslic3r/LogSink.cpp
+@@ -3,7 +3,9 @@
+ #include "libslic3r_version.h"
+ 
+ #include "slic3r/Utils/BBLUtil.hpp"
++#ifndef E0_DISABLE_REMOTE_LOG_KEY
+ #include "slic3r/Utils/Http.hpp"
++#endif
+ 
+ #include <boost/filesystem.hpp>
+ #include <boost/format.hpp>
+@@ -304,6 +306,7 @@ void LogSinkBackend::get_aes_256_cbc(const LogEncOptions& enc_options,
+         key_time = DEFAULT_KEY_TIME_US_1;
+     }
+ 
++#ifndef E0_DISABLE_REMOTE_LOG_KEY
+     static std::string s_uuid = s_generate_uuid();
+     if (!s_uuid.empty() && !enc_options.enc_key_url.empty()) {
+         const std::string& url = (boost::format("%1%?UID=%2%") % enc_options.enc_key_url % s_uuid).str();
+@@ -324,6 +327,7 @@ void LogSinkBackend::get_aes_256_cbc(const LogEncOptions& enc_options,
+             printf("%s, status = %u, error: %s, use default key\n", __FUNCTION__, status, error.c_str());
+         }).perform_sync();
+     };
++#endif // E0_DISABLE_REMOTE_LOG_KEY: E0 logs never fetch a cloud encryption key.
+ }
+ 
+ // note: the enc key info only be updated when it's empty
+diff --git a/src/libslic3r/MacUtils.mm b/src/libslic3r/MacUtils.mm
+index f5fa82f..a4fca59 100644
+--- a/src/libslic3r/MacUtils.mm
++++ b/src/libslic3r/MacUtils.mm
+@@ -5,19 +5,27 @@
+ 
+ bool is_macos_support_boost_add_file_log()
+ {
++#ifdef E0_IPADOS
++    return true; // Local file logging; remote log-key lookup is disabled in E0.
++#else
+     if (@available(macOS 12.0, *)) {
+         return true;
+     } else {
+         return false;
+     }
++#endif
+ }
+ 
+ int is_mac_version_15()
+ {
++#ifdef E0_IPADOS
++    return false;
++#else
+     if (@available(macOS 15.0, *)) {//This code runs on macOS 15 or later.
+         return true;
+     } else {
+         return false;
+     }
++#endif
+ }
+ }; // namespace Slic3r
+diff --git a/src/libslic3r/MeshDiagnostics.hpp b/src/libslic3r/MeshDiagnostics.hpp
+index f6327a3..5765988 100644
+--- a/src/libslic3r/MeshDiagnostics.hpp
++++ b/src/libslic3r/MeshDiagnostics.hpp
+@@ -2,7 +2,7 @@
+ #define slic3r_MeshDiagnostics_hpp_
+ 
+ #include <admesh/stl.h>
+-#include <Point.hpp>
++#include "Point.hpp"
+ 
+ #include <vector>
+ 
+diff --git a/src/libslic3r/Platform.cpp b/src/libslic3r/Platform.cpp
+index ec50bed..4bd3838 100644
+--- a/src/libslic3r/Platform.cpp
++++ b/src/libslic3r/Platform.cpp
+@@ -20,6 +20,10 @@ void detect_platform()
+     BOOST_LOG_TRIVIAL(info) << "Platform: Windows";
+ 	s_platform 		  = Platform::Windows;
+ 	s_platform_flavor = PlatformFlavor::Generic;
++#elif defined(E0_IPADOS)
++    BOOST_LOG_TRIVIAL(info) << "Platform: iOS/iPadOS";
++    s_platform = Platform::IOS;
++    s_platform_flavor = PlatformFlavor::GenericIOS;
+ #elif defined(__APPLE__)
+     BOOST_LOG_TRIVIAL(info) << "Platform: OSX";
+     s_platform        = Platform::OSX;
+@@ -114,6 +118,7 @@ std::string platform_to_string(Platform platform)
+         case Platform::Unknown      : return "Unknown";
+         case Platform::Windows      : return "Windows";
+         case Platform::OSX          : return "OSX";
++        case Platform::IOS          : return "iOS/iPadOS";
+         case Platform::Linux        : return "Linux";
+         case Platform::BSDUnix      : return "BSDUnix";
+     }
+@@ -137,6 +142,7 @@ std::string platform_flavor_to_string(PlatformFlavor pf)
+         case PlatformFlavor::GenericOSX      : return "GenericOSX";
+         case PlatformFlavor::OSXOnX86        : return "OSXOnX86";
+         case PlatformFlavor::OSXOnArm        : return "OSXOnArm";
++        case PlatformFlavor::GenericIOS      : return "GenericIOS";
+     }
+     assert(false);
+     return "";
+diff --git a/src/libslic3r/Platform.hpp b/src/libslic3r/Platform.hpp
+index 6db8ba8..05181c4 100644
+--- a/src/libslic3r/Platform.hpp
++++ b/src/libslic3r/Platform.hpp
+@@ -13,6 +13,7 @@ enum class Platform
+ 	OSX,
+ 	Linux,
+ 	BSDUnix,
++    IOS,
+ };
+ 
+ enum class PlatformFlavor
+@@ -28,6 +29,7 @@ enum class PlatformFlavor
+     GenericOSX,      // For Platform::OSX
+     OSXOnX86,        // For Apple's on Intel X86 CPU
+     OSXOnArm,        // For Apple's on Arm CPU
++    GenericIOS,      // Native iPadOS/iOS experiment, not a macOS target.
+ };
+ 
+ // To be called on program start-up.
+diff --git a/src/libslic3r/utils.cpp b/src/libslic3r/utils.cpp
+index 30b52e6..f6f049f 100644
+--- a/src/libslic3r/utils.cpp
++++ b/src/libslic3r/utils.cpp
+@@ -32,7 +32,11 @@
+ 	#endif
+ 	#ifdef __APPLE__
+ 		#include <mach/mach.h>
++		#ifdef E0_IPADOS
++		#include <mach-o/dyld.h>
++		#else
+ 		#include <libproc.h>
++		#endif
+ 	#endif
+ 	#ifdef __linux__
+ 		#include <sys/stat.h>
+@@ -1182,6 +1186,18 @@ std::string get_process_name(int pid)
+ 	while (auto q = strchr(p + 1, '\\'))
+ 		p = q;
+ 	return decode_path(p);
++#elif defined(E0_IPADOS)
++    // iPadOS does not expose the desktop libproc process-path API. Recovery
++    // identification is limited to this process; unrelated processes are not
++    // inspected in the application sandbox.
++    if (pid != 0 && pid != ::getpid()) return {};
++    uint32_t length = 0;
++    _NSGetExecutablePath(nullptr, &length);
++    if (length == 0) return {};
++    std::vector<char> pathbuf(length);
++    if (_NSGetExecutablePath(pathbuf.data(), &length) != 0) return {};
++    const char* basename = strrchr(pathbuf.data(), '/');
++    return basename ? std::string(basename) : std::string(pathbuf.data());
+ #elif defined __APPLE__
+ 	char pathbuf[PROC_PIDPATHINFO_MAXSIZE] = { 0 };
+ 	if (pid == 0) pid = ::getpid();
+diff --git a/src/slic3r/Utils/ColorSpaceConvert.cpp b/src/slic3r/Utils/ColorSpaceConvert.cpp
+index 176bd29..5173479 100644
+--- a/src/slic3r/Utils/ColorSpaceConvert.cpp
++++ b/src/slic3r/Utils/ColorSpaceConvert.cpp
+@@ -1,8 +1,10 @@
+ #include "ColorSpaceConvert.hpp"
+ 
+ #include <algorithm>
++#ifndef E0_HEADLESS_COLOR_MATH
+ #include <boost/algorithm/string.hpp>
+ #include <wx/colordlg.h>
++#endif
+ #include <cmath>
+ 
+ const static float param_13 = 1.0f / 3.0f;
+@@ -236,6 +238,7 @@ float DeltaE76(float l1, float a1, float b1, float l2, float a2, float b2)
+     return std::sqrt(std::pow((l1 - l2), 2) + std::pow((a1 - a2), 2) + std::pow((b1 - b2), 2));
+ }
+ 
++#ifndef E0_HEADLESS_COLOR_MATH
+ std::string color_to_string(const wxColour &color)
+ {
+     std::string str = std::to_string(color.Red()) + "," + std::to_string(color.Green()) + "," + std::to_string(color.Blue()) + "," + std::to_string(color.Alpha());
+@@ -252,3 +255,4 @@ wxColour string_to_wxColor(const std::string &str)
+     }
+     return color;
+ };
++#endif

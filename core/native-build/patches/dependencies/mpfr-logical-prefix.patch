@@ -1,0 +1,49 @@
+--- a/configure
++++ b/configure
+@@ -3509,7 +3509,7 @@
+ if test "${with_gmp_include+set}" = set; then :
+   withval=$with_gmp_include;
+   if test -d "$withval" ; then
+-                    local_tmp=`realpath "$withval" 2>/dev/null`
++                    local_tmp=`cd "$withval" && pwd -L`
+     if test "$local_tmp" != "" ; then
+        if test -d "$local_tmp" ; then
+            withval="$local_tmp"
+@@ -3535,7 +3535,7 @@
+   withval=$with_gmp_lib;
+ 
+   if test -d "$withval" ; then
+-                    local_tmp=`realpath "$withval" 2>/dev/null`
++                    local_tmp=`cd "$withval" && pwd -L`
+     if test "$local_tmp" != "" ; then
+        if test -d "$local_tmp" ; then
+            withval="$local_tmp"
+@@ -3563,7 +3563,7 @@
+   withval=$with_gmp;
+ 
+   if test -d "$withval" ; then
+-                    local_tmp=`realpath "$withval" 2>/dev/null`
++                    local_tmp=`cd "$withval" && pwd -L`
+     if test "$local_tmp" != "" ; then
+        if test -d "$local_tmp" ; then
+            withval="$local_tmp"
+@@ -3600,7 +3600,7 @@
+   withval=$with_gmp_build;
+ 
+   if test -d "$withval" ; then
+-                    local_tmp=`realpath "$withval" 2>/dev/null`
++                    local_tmp=`cd "$withval" && pwd -L`
+     if test "$local_tmp" != "" ; then
+        if test -d "$local_tmp" ; then
+            withval="$local_tmp"
+--- a/acinclude.m4
++++ b/acinclude.m4
+@@ -580,7 +580,7 @@
+     dnl in case of relative directory.
+     dnl If realpath is not a valid command,
+     dnl an error is produced and we keep the given path.
+-    local_tmp=`realpath $1 2>/dev/null`
++    local_tmp=`cd $1 && pwd -L`
+     if test "$local_tmp" != "" ; then
+        if test -d "$local_tmp" ; then
+            $2="$local_tmp"

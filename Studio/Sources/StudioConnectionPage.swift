@@ -1,0 +1,2075 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Connection: the one page for setting up and fixing the printer connection
+/// (owner's request, 12 Nov 2026: two pages, nothing else).
+///
+/// Automatic pairs with Studio Companion on a Mac: the Mac is found by itself,
+/// the six-digit code goes in on the page's own keypad, and the printer is
+/// saved and connected with no further step. Manual takes the three details of
+/// a printer on this Wi-Fi. App Settings, Device and first setup open this page.
+struct StudioConnectionPage: View {
+    enum Tab: String, CaseIterable, Identifiable {
+        case automatic = "Automatic", manual = "Manual"
+        var id: String { rawValue }
+        /// Automatic, unless a printer was entered by hand and no Mac is paired.
+        static func initial(hasPrinter: Bool, hasMac: Bool) -> Tab { hasPrinter && !hasMac ? .manual : .automatic }
+    }
+
+    @ObservedObject var device: StudioDeviceStore
+    @ObservedObject var controller: StudioControllerStore
+    @State private var tab: Tab
+    @State private var confirmsReset = false
+    @State private var resetMessage: String?
+    /// Bumped by a reset so both tabs start again from what is saved (nothing).
+    @State private var resetCount = 0
+    private let auditState: String?
+    private let hasFirstSetupDismissal: Bool
+    @Environment(\.studioPrinterFleet) private var fleet
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.isPresented) private var isPresented
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var confirmsRemove = false
+    /// First setup's choice of box; kept while switching to Manual and back.
+    @State private var way: StudioConnectionWay?
+    /// A further printer: on this Wi-Fi only, entered by hand. Pairing with the
+    /// Mac, the setup file and Reset connection belong to the first printer.
+    private var further: StudioPrinterFleet.Member? {
+        guard let fleet, let member = fleet.members.first(where: { $0.store === device }), !member.first else { return nil }
+        return member
+    }
+
+    init(device: StudioDeviceStore, controller: StudioControllerStore, start: Tab? = nil, hasFirstSetupDismissal: Bool = false) {
+        self.device = device; self.controller = controller; auditState = nil
+        self.hasFirstSetupDismissal = hasFirstSetupDismissal
+        _tab = State(initialValue: start ?? Tab.initial(hasPrinter: device.endpoint != nil, hasMac: controller.configuration != nil))
+    }
+
+    #if targetEnvironment(simulator)
+    /// Presentation-only fixture ("remote-saved", "remote-recovery", "remote-pairing"):
+    /// memory-only stores, nothing saved, no connection started.
+    init(auditState: String, device: StudioDeviceStore, controller: StudioControllerStore) {
+        self.device = device; self.controller = controller; self.auditState = auditState
+        hasFirstSetupDismissal = false
+        _tab = State(initialValue: .automatic)
+    }
+    #endif
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: StudioSpace.x16) {
+                if let further {
+                    if device.endpoint == nil {
+                        // A new printer: found on this Wi-Fi, then one code.
+                        StudioConnectionAddPrinter(device: device, controller: controller,
+                                                   isListed: { fleet?.holds(serial: $0, besides: further.id) == true })
+                    } else {
+                        StudioConnectionManual(device: device, controller: controller, openAutomatic: {}, further: true,
+                                               isListed: { fleet?.holds(serial: $0, besides: further.id) == true })
+                    }
+                    if device.endpoint != nil {
+                        Button("Remove this printer") { confirmsRemove = true }
+                            .studioFont(.body).foregroundStyle(StudioColor.dangerText)
+                            .frame(maxWidth: .infinity).frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                            .accessibilityIdentifier("connection.remove")
+                    }
+                } else {
+                let simpleStart = !StudioPhoneLaunch.isPhone && device.endpoint == nil && controller.configuration == nil
+                    && tab == .automatic && way == nil && auditState == nil
+                if !simpleStart { setupPicker }
+                Group {
+                    switch tab {
+                    case .automatic:
+                        StudioConnectionAutomatic(device: device, controller: controller, auditState: auditState,
+                                                  way: $way, openManual: { tab = .manual }, hasFirstSetupDismissal: hasFirstSetupDismissal)
+                    case .manual:
+                        StudioConnectionManual(device: device, controller: controller, openAutomatic: { tab = .automatic })
+                    }
+                }
+                .id(resetCount)
+                if simpleStart {
+                    Button("Enter printer details manually") { tab = .manual }
+                        .studioFont(.body).foregroundStyle(StudioColor.accentText)
+                        .frame(minHeight: StudioSize.minimumTarget)
+                        .accessibilityIdentifier("connection.manualFallback")
+                }
+                // One way out when the Wi-Fi, the printer's place or the Mac changes.
+                if StudioConnectionReset.isOffered(device: device, controller: controller) || auditState == "remote-saved" {
+                    Button("Reset connection") { confirmsReset = true }
+                        .studioFont(.body).foregroundStyle(StudioColor.dangerText)
+                        .frame(maxWidth: .infinity).frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                        .accessibilityIdentifier("connection.reset")
+                }
+                }
+            }
+            .padding(.horizontal, StudioSpace.x32).padding(.top, StudioSpace.x8).padding(.bottom, StudioSpace.x24)
+            .frame(maxWidth: 720).frame(maxWidth: .infinity)
+            .modifier(StudioConnectionPhoneViewport())
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(StudioColor.window)
+        .studioNotice(resetMessage, tone: .failure, identifier: "connection.reset.message") { resetMessage = nil }
+        // The page's own thin bar: a message never moves the page.
+        .studioNoticeBar(presented: StudioPhoneLaunch.isPhone ? isPresented : true)
+        .navigationTitle("Connection").navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Reset connection?", isPresented: $confirmsReset, titleVisibility: .visible) {
+            Button("Reset connection", role: .destructive) { reset() }
+        } message: {
+            Text("This " + StudioDeviceWord.name + " forgets the printer and your computer, and you set it up again. Projects and print history stay.")
+        }
+        .confirmationDialog("Remove this printer?", isPresented: $confirmsRemove, titleVisibility: .visible) {
+            Button("Remove printer", role: .destructive) {
+                guard !StudioConnectionSetup.isUITestSession || further != nil, let further else { return }
+                fleet?.remove(further.id); dismiss()
+            }
+        } message: {
+            Text("This " + StudioDeviceWord.name + " forgets this printer and its access code. Your other printers, projects and print history stay.")
+        }
+    }
+
+    @ViewBuilder private var setupPicker: some View {
+        if StudioPhoneLaunch.isPhone && dynamicTypeSize.isAccessibilitySize {
+            Picker("Setup", selection: $tab) {
+                ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.menu).labelsHidden().font(.body)
+            .frame(maxWidth: .infinity, minHeight: StudioSize.minimumTarget, alignment: .leading)
+            .accessibilityIdentifier("connection.tab")
+        } else {
+            Picker("Setup", selection: $tab) {
+                ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented).frame(maxWidth: 340).frame(maxWidth: .infinity)
+            .accessibilityIdentifier("connection.tab")
+        }
+    }
+
+    private func reset() {
+        guard !StudioConnectionSetup.isUITestSession else { return }
+        do {
+            try StudioConnectionReset.perform(device: device, controller: controller)
+            resetMessage = nil; tab = .automatic; way = nil; resetCount += 1
+        } catch {
+            resetMessage = (error as? StudioSetupError) == .busy ? StudioSetupError.busy.localizedDescription
+                : (error as? StudioSetupError) == .recoveryUnreadable ? StudioSetupError.recoveryUnreadable.localizedDescription
+                : "The reset didn’t finish. Unlock the " + StudioDeviceWord.name + " and tap Reset connection again."
+        }
+    }
+}
+
+/// Includes the page's existing padding in the phone's actual scroll viewport.
+/// A diagram's intrinsic width must not widen the heading or the whole page.
+private struct StudioConnectionPhoneViewport: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if StudioPhoneLaunch.isPhone { content.containerRelativeFrame(.horizontal) }
+        else { content }
+    }
+}
+
+/// The Connection page in a sheet of its own: Device, first setup and the camera's setup.
+struct StudioConnectionSheet: View {
+    @ObservedObject var device: StudioDeviceStore
+    @ObservedObject var controller: StudioControllerStore
+    var start: StudioConnectionPage.Tab? = nil
+    @Environment(\.dismiss) private var dismiss
+    /// Decided when the sheet opens: a first setup can be left for later.
+    @State private var firstSetup: Bool
+
+    init(device: StudioDeviceStore, controller: StudioControllerStore, start: StudioConnectionPage.Tab? = nil) {
+        self.device = device; self.controller = controller; self.start = start
+        _firstSetup = State(initialValue: device.endpoint == nil)
+    }
+
+    var body: some View {
+        NavigationStack {
+            StudioConnectionPage(device: device, controller: controller, start: start, hasFirstSetupDismissal: firstSetup)
+                .toolbar {
+                    ToolbarItem(placement: firstSetup ? .cancellationAction : .confirmationAction) {
+                        Button(firstSetup ? "Not now" : "Done") { dismiss() }
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityIdentifier(firstSetup ? "setup.close" : "connection.page.done")
+                    }
+                }
+        }
+        .frame(idealWidth: 720, idealHeight: 760)
+        .presentationSizing(.form.fitted(horizontal: true, vertical: true))
+        .presentationBackground(StudioColor.window)
+        .tint(StudioPalette.accentForeground)
+    }
+}
+
+/// Adding another printer, as few steps as it can be (owner, 13 Nov 2026: "so easy
+/// my mom can do it"): Studio finds the printers on this Wi-Fi, you tap yours and
+/// type the code its screen shows. The three details by hand stay one tap away.
+struct StudioConnectionAddPrinter: View {
+    @ObservedObject var device: StudioDeviceStore
+    @ObservedObject var controller: StudioControllerStore
+    let isListed: (String) -> Bool
+    @StateObject private var finder = StudioPrinterFinder()
+    @State private var chosen: StudioPrinterFinder.Found?
+    @State private var accessCode = ""
+    @State private var byHand = false
+    @State private var attempted = false
+    @State private var message: String?
+    @FocusState private var codeFocused: Bool
+
+    private var printers: [StudioPrinterFinder.Found] { finder.found.filter { !isListed($0.serial) } }
+    private var codeReady: Bool { accessCode.trimmingCharacters(in: .whitespaces).count == 8 }
+
+    var body: some View {
+        if byHand {
+            StudioConnectionManual(device: device, controller: controller, openAutomatic: {}, further: true, isListed: isListed)
+            Button("Find printers on this Wi-Fi") { byHand = false; finder.start() }
+                .studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                .frame(maxWidth: .infinity).frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                .accessibilityIdentifier("printers.add.find")
+        } else {
+            found
+        }
+    }
+
+    private var found: some View {
+        VStack(alignment: .leading, spacing: StudioSpace.x16) {
+            StudioConnectionHeading(title: "Add a printer",
+                                    detail: "Tap your printer, then type the code shown on its screen.")
+            StudioConnectionCard {
+                ForEach(Array(printers.enumerated()), id: \.element.id) { index, printer in
+                    if index > 0 { StudioConnectionDivider() }
+                    row(printer)
+                }
+                searchState
+            }
+            if chosen != nil { codeEntry }
+            Button("Enter the details by hand") { finder.stop(); byHand = true }
+                .studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                .frame(maxWidth: .infinity).frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                .accessibilityIdentifier("printers.add.byHand")
+        }
+        .studioNotice(notice, tone: .failure, identifier: "printers.add.message", action: noticeAction,
+                      dismiss: message != nil ? { message = nil } : nil)
+        .onAppear { finder.start() }
+        .onDisappear { finder.stop(); accessCode = "" }
+        // One printer found: it is the one.
+        .onChange(of: printers) { _, list in
+            if chosen == nil, !finder.searching, list.count == 1 { choose(list[0]) }
+            if let chosen, !list.contains(chosen) { self.chosen = nil }
+        }
+        .onChange(of: finder.searching) { _, searching in
+            if !searching, chosen == nil, printers.count == 1 { choose(printers[0]) }
+        }
+    }
+
+    private var notice: String? { message ?? (attempted ? device.message : nil) }
+    private var noticeAction: StudioNoticeHost.Action? {
+        guard let notice, StudioLocalNetworkSettings.isPermissionMessage(notice) else { return nil }
+        return .init(title: "Open Settings", identifier: "printers.add.openSettings") { StudioLocalNetworkSettings.open() }
+    }
+
+    private func row(_ printer: StudioPrinterFinder.Found) -> some View {
+        let ending = String(printer.serial.suffix(4))
+        let picked = chosen == printer
+        return Button { choose(printer) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "printer").font(.system(size: 20)).foregroundStyle(StudioColor.textSecondary)
+                    .frame(width: 28).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Bambu printer").font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
+                    Text("Serial number ends in " + ending).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                }
+                Spacer(minLength: StudioSpace.x8)
+                if picked {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 20)).foregroundStyle(StudioColor.accentText)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 18).frame(minHeight: 62).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Bambu printer, serial number ends in " + ending)
+        .accessibilityAddTraits(picked ? .isSelected : [])
+        .accessibilityIdentifier("printers.add.found." + ending)
+    }
+
+    @ViewBuilder private var searchState: some View {
+        if finder.searching {
+            if !printers.isEmpty { StudioConnectionDivider() }
+            HStack(spacing: 12) {
+                StudioPrinterSearchSymbol(found: !printers.isEmpty)
+                Text("Looking for printers on this Wi-Fi…").studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+            }
+            .padding(.horizontal, 18).frame(minHeight: 62)
+            .accessibilityElement(children: .combine).accessibilityIdentifier("printers.add.searching")
+        } else if printers.isEmpty {
+            StudioPrinterFinderEmpty(finder: finder, identifier: "printers.add")
+        }
+    }
+
+    @ViewBuilder private var codeEntry: some View {
+        StudioConnectionCard {
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                Text("Access code").font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
+                    .accessibilityHidden(true)
+                TextField("8 characters", text: $accessCode)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
+                    .font(.system(.body, design: .monospaced))
+                    .focused($codeFocused).submitLabel(.go).onSubmit { connect() }
+                    .accessibilityLabel("Access code").accessibilityIdentifier("printers.add.code")
+            }
+            .padding(.horizontal, 18).frame(minHeight: 62)
+        }
+        Text(StudioPrinterSetupHelp.findCode)
+            .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4)
+            .accessibilityIdentifier("printers.add.help")
+        Button(action: connect) {
+            HStack(spacing: StudioSpace.x8) {
+                if device.isBusy { ProgressView().tint(StudioColor.textDisabled) }
+                Text(device.isBusy ? "Connecting…" : "Add printer")
+            }
+        }
+        .buttonStyle(StudioConnectionWideButton(primary: true))
+        .disabled(device.isBusy || !codeReady)
+        .keyboardShortcut(.defaultAction).accessibilityIdentifier("printers.add.connect")
+    }
+
+    private func choose(_ printer: StudioPrinterFinder.Found) {
+        chosen = printer; message = nil
+        codeFocused = true
+    }
+
+    private func connect() {
+        guard !device.isBusy, codeReady, let chosen else { return }
+        message = nil
+        guard !isListed(chosen.serial) else { message = "That printer is already in your list."; return }
+        if StudioPrinterConnectionAction.connectEditedPrinter(device: device, controller: controller, name: "",
+            host: chosen.host, serial: chosen.serial, accessCode: accessCode.trimmingCharacters(in: .whitespaces), remember: true) {
+            attempted = true; codeFocused = false
+        }
+    }
+}
+
+/// What the printer search says when it found nothing: no Wi-Fi, iOS keeping Studio off
+/// the local network (with the way to Settings), or simply no printer. Studio looks again by
+/// itself when it comes back from Settings.
+private struct StudioPrinterFinderEmpty: View {
+    @ObservedObject var finder: StudioPrinterFinder
+    let identifier: String
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(finder.unavailable ? "Connect this " + StudioDeviceWord.name + " to your Wi-Fi first."
+                 : finder.blocked ? "Studio needs to see your Wi-Fi." : "No new printer found.")
+                .font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
+            Text(finder.blocked ? "In Settings, turn on Local Network for Studio. Studio looks again when you come back."
+                 : "Check that the printer is switched on and on the same Wi-Fi as this " + StudioDeviceWord.name + ".")
+                .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 14)
+        .accessibilityElement(children: .combine).accessibilityIdentifier(identifier + ".none")
+        .onChange(of: scenePhase) { _, phase in
+            // Back from Settings (Device may have read the Settings mark first): look again.
+            if phase == .active, finder.blocked { finder.start() }
+        }
+        Rectangle().fill(StudioColor.divider).frame(height: 0.5)
+        if finder.blocked {
+            Button("Open Settings") { StudioLocalNetworkSettings.open() }
+                .font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.accentText)
+                .padding(.horizontal, 18).frame(minHeight: 52)
+                .accessibilityIdentifier(identifier + ".openSettings")
+        } else {
+            Button("Look again") { finder.start() }
+                .font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.accentText)
+                .padding(.horizontal, 18).frame(minHeight: 52)
+                .accessibilityIdentifier(identifier + ".again")
+        }
+    }
+}
+
+// MARK: The two ways (first setup)
+
+/// How the iPad reaches the printer: straight over the home Wi-Fi, or also through the Mac at
+/// home when away. Both use the same direct line at home (one route, owner's rule 11 Nov 2026).
+enum StudioConnectionWay: String, CaseIterable, Identifiable {
+    case home, homeAndAway
+    var id: String { rawValue }
+    var title: String { self == .home ? "Local connection" : "Non-local connection" }
+    /// Which network: the owner's words, 14 Nov 2026 ("at home … (same local network)").
+    var network: String { self == .home ? "On your printer’s Wi-Fi" : "Through your computer on another network" }
+    var detail: String {
+        self == .home ? "Connect directly on the same network as your printer."
+            : "Your computer connects you to the printer when you switch networks."
+    }
+    var needs: String { self == .home ? "Your printer’s access code" : "Your printer’s access code and a Mac or Windows PC on the printer’s network" }
+    var symbol: String { self == .home ? "lock" : "desktopcomputer" }
+}
+
+/// One big box: a picture of the connection, its name, one line, and what it needs.
+private struct StudioConnectionWayCard: View {
+    let way: StudioConnectionWay
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            if StudioPhoneLaunch.isPhone { phoneCard } else { card }
+        }
+            .buttonStyle(StudioConnectionWayPress())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(way.title + ", " + way.network)
+            .accessibilityHint(way.detail + " Needs " + way.needs.lowercased() + ".")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("setup.way." + way.rawValue)
+    }
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 20, style: .continuous) }
+
+    private var phoneCard: some View {
+        HStack(alignment: .top, spacing: StudioSpace.x12) {
+            Image(systemName: way == .home ? "wifi" : "desktopcomputer")
+                .font(.title3).foregroundStyle(StudioColor.accentIcon)
+                .frame(width: 32, height: 32).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: StudioSpace.x4) {
+                Text(way.title).font(.headline).foregroundStyle(StudioColor.textPrimary)
+                Text(way == .home ? way.network : "Also connect from another network through your computer")
+                    .studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                Text(way.needs).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(StudioColor.textSecondary)
+        }
+        .padding(16)
+        .background(StudioColor.surface, in: shape)
+        .overlay(shape.strokeBorder(StudioColor.panelBorder, lineWidth: 0.5))
+        .contentShape(shape)
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            picture
+            words.padding(.top, 16)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, minHeight: 330, alignment: .top)
+        .background(StudioColor.surface, in: shape)
+        .overlay(shape.strokeBorder(StudioColor.panelBorder, lineWidth: 0.5))
+        .contentShape(shape)
+    }
+
+    private var picture: some View {
+        StudioConnectionWayDiagram(way: way)
+            .frame(maxWidth: .infinity).frame(height: 150)
+            .background(StudioColor.window.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            heading
+            Text(way.detail).studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: StudioSpace.x8)
+            Label(way.needs, systemImage: way.symbol).studioFont(.footnote).foregroundStyle(StudioColor.textTertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(way.title).font(.system(.title3, weight: .semibold)).foregroundStyle(StudioColor.textPrimary)
+            Text(way.network).studioFont(.body, weight: .medium).foregroundStyle(StudioColor.accentText)
+        }
+    }
+}
+
+private struct StudioConnectionWayPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.scaleEffect(configuration.isPressed ? 0.98 : 1).opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// The picture in a box: the iPad, the printer and (for away) the Mac, joined by the line between them.
+/// Small separate views (not one nested builder) keep the compiler's work small.
+private struct StudioConnectionWayDiagram: View {
+    let way: StudioConnectionWay
+    var body: some View {
+        Group {
+            if way == .home { StudioWayHomeOnly() } else { StudioWayHomeAndAway() }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct StudioWayHomeOnly: View {
+    var body: some View {
+        StudioWayHomeBox(first: StudioPhoneLaunch.isPhone ? "iphone" : "ipad.landscape", firstName: StudioDeviceWord.name).padding(.horizontal, 18)
+    }
+}
+
+private struct StudioWayHomeAndAway: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 6) {
+                StudioWayNode(symbol: StudioPhoneLaunch.isPhone ? "iphone" : "ipad.landscape", name: StudioDeviceWord.name)
+                Text("Anywhere").studioFont(.caption).foregroundStyle(StudioColor.textTertiary)
+            }
+            .padding(.leading, 14)
+            StudioWayLink(symbol: "globe", dashed: true)
+            StudioWayHomeBox(first: "desktopcomputer", firstName: "Computer").padding(.trailing, 14)
+        }
+    }
+}
+
+/// The home: a soft box with the first device, the Wi-Fi line and the printer.
+private struct StudioWayHomeBox: View {
+    let first: String, firstName: String
+    var body: some View {
+        HStack(spacing: 0) {
+            StudioWayNode(symbol: first, name: firstName)
+            StudioWayLink(symbol: "wifi", dashed: false)
+            StudioWayNode(symbol: "printer.fill", name: "Printer")
+        }
+        .padding(.horizontal, 10).padding(.top, 22).padding(.bottom, 10)
+        .overlay(alignment: .topLeading) {
+            Label("Local network", systemImage: "wifi").studioFont(.caption).foregroundStyle(StudioColor.textTertiary)
+                .padding(.leading, 10).padding(.top, 4)
+        }
+        .background(StudioColor.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(StudioColor.panelBorder, lineWidth: 0.5))
+    }
+}
+
+private struct StudioWayNode: View {
+    let symbol: String, name: String
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol).font(.system(size: 20, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
+                .frame(width: 46, height: 46).background(StudioColor.raised, in: Circle())
+            Text(name).studioFont(.caption).foregroundStyle(StudioColor.textSecondary)
+        }
+        .fixedSize()
+    }
+}
+
+private struct StudioWayLink: View {
+    let symbol: String, dashed: Bool
+    var body: some View {
+        ZStack {
+            StudioWayLine().stroke(StudioColor.accentText.opacity(0.75),
+                                   style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: dashed ? [4, 5] : []))
+                .frame(height: 2)
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(StudioColor.accentText)
+                .frame(width: 24, height: 24).background(StudioColor.surface, in: Circle())
+                .overlay(Circle().strokeBorder(StudioColor.accentText.opacity(0.5), lineWidth: 1))
+        }
+        .frame(minWidth: 34, maxWidth: .infinity).padding(.bottom, 22)
+    }
+}
+
+private struct StudioWayLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path(); path.move(to: CGPoint(x: rect.minX, y: rect.midY)); path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY)); return path
+    }
+}
+
+// MARK: Shared pieces
+
+/// Where the printer keeps what setup needs, as Bambu's own guide names it for each
+/// family (wiki "How to enable LAN Mode": H, X and P2S under Settings › LAN Only,
+/// P1 under Settings › WLAN, A on the third Settings page).
+enum StudioPrinterSetupHelp {
+    static let findCode = "On the printer’s screen, open Settings, then LAN Only (on a P1 it’s under WLAN). Turn on LAN Only Mode and Developer Mode. The access code is on the same page."
+    static let findDetails = "Settings, then LAN Only (on a P1 it’s under WLAN): turn on LAN Only Mode and Developer Mode. The IP address and access code are on that page."
+}
+
+/// The steps both tabs take on the stores. They change nothing by themselves
+/// that the earlier pages did not: the same transaction saves, the same check reconnects.
+@MainActor enum StudioConnectionSetup {
+    /// UI tests use synthetic stores and never touch the production Keychain or network.
+    static var isUITestSession: Bool { ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"] != nil }
+
+    /// Reconnects what is saved. The words to show afterwards, if any.
+    static func check(device: StudioDeviceStore, controller: StudioControllerStore) async -> String? {
+        do {
+            switch try await StudioConnectionSettingsActions.check(device: device, controller: controller) {
+            case .started: return nil
+            case .needsPrinterSetup: return "Add your printer’s details to finish setup."
+            case .needsAttention:
+                return controller.message ?? "Studio couldn’t reach your computer. Make sure Studio Companion is running."
+            }
+        } catch { return error.localizedDescription }
+    }
+}
+
+/// The six digits of a pairing code, whatever keyboard or script they come from.
+enum StudioPairingCodeEntry {
+    static func normalized(_ text: String) -> String {
+        String(text.compactMap { character -> String? in
+            guard character.isNumber, let digit = character.wholeNumberValue, (0...9).contains(digit) else { return nil }
+            return String(digit)
+        }.joined().prefix(6))
+    }
+    static func isComplete(_ code: String) -> Bool { code.count == 6 && code.utf8.allSatisfy { (48...57).contains($0) } }
+}
+
+enum StudioConnectionPresentation {
+    /// The one status of a finished setup: connected or not, the same words the Device
+    /// screen uses, whatever the route. A setup that was not fully saved is not connected.
+    static func headline(blocked: Bool, connection: StudioPrinterConnectionAction.Presentation) -> (title: String, good: Bool) {
+        blocked ? ("Not connected", false) : (connection.summary, connection.level == .connected)
+    }
+    /// What is wrong, in one plain sentence. This page is where the yellow status on the Device
+    /// screen leads, so it is the one place that says it. Nil when nothing needs saying.
+    static func reason(blocked: Bool, connection: StudioPrinterConnectionAction.Presentation,
+                       printerMessage: String?, macMessage: String?, pairAgain: Bool = false) -> String? {
+        guard !blocked else { return nil }      // The unfinished setup says its own piece.
+        // The Mac needs this iPad to pair again (relay 410, refused token): one plain line (I-6).
+        if pairAgain { return StudioMacPairingWords.pairAgain }
+        switch connection.level {
+        case .connected, .connecting: return nil
+        case .attention:
+            if connection.mismatched { return StudioMacPairingWords.otherPrinter }
+            return printerMessage ?? macMessage ?? "Studio lost its line to the printer. Tap Connect to try again."
+        case .disconnected: return printerMessage ?? macMessage
+        }
+    }
+    /// Pairing with the same Mac also finishes a setup that was not fully saved.
+    /// A recovery record that cannot be read needs support, not another pairing.
+    static func canPair(needsSupport: Bool) -> Bool { !needsSupport }
+    /// The steps show until a setup is saved; after that the page shows its one status.
+    static func showsPairingSteps(hasRoute: Bool, needsSupport: Bool) -> Bool {
+        canPair(needsSupport: needsSupport) && !hasRoute
+    }
+}
+
+private struct StudioConnectionCard<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(StudioColor.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(StudioColor.panelBorder, lineWidth: 0.5))
+    }
+}
+
+private struct StudioConnectionDivider: View {
+    var body: some View { Rectangle().fill(StudioColor.divider).frame(height: 0.5) }
+}
+
+private struct StudioConnectionHeading: View {
+    let title: String, detail: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(.title2, weight: .semibold)).foregroundStyle(StudioColor.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            Text(detail).studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct StudioConnectionWideButton: ButtonStyle {
+    var primary = false
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(.body, weight: primary ? .semibold : .medium))
+            .foregroundStyle(!enabled ? StudioColor.textDisabled : primary ? StudioColor.onAccent : StudioColor.textPrimary)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(!enabled ? StudioColor.control : primary
+                        ? (configuration.isPressed ? StudioColor.accentFillPressed : StudioColor.accentFill)
+                        : (configuration.isPressed ? StudioColor.control : StudioColor.raised),
+                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+    }
+}
+
+// MARK: Automatic
+
+struct StudioConnectionAutomatic: View {
+    @ObservedObject var device: StudioDeviceStore
+    @ObservedObject var controller: StudioControllerStore
+    let auditState: String?
+    /// First setup: the box the owner picked (nil: the two boxes are showing).
+    @Binding var way: StudioConnectionWay?
+    let openManual: () -> Void
+    var hasFirstSetupDismissal = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @StateObject private var discovery = StudioComputerDiscovery()
+    @State private var route: StudioRemoteAccess?
+    @State private var selected: StudioDiscoveredComputer?
+    /// The owner tapped Change: no Mac is picked for them after that.
+    @State private var choosesMac = false
+    @State private var code = ""
+    @State private var pairing = false
+    @State private var manualCodeEntry = false
+    @State private var enteredByScan = false
+    @State private var scanToken = UUID()
+    @State private var scanRequest: StudioPairingScanRequest?
+    @State private var acceptedScan: (token: UUID, payload: StudioPairingScanPayload)?
+    /// Paired while Studio was busy with the printer: saved on the next try.
+    @State private var waitingSetup: StudioSetupBundle?
+    @State private var applying = false
+    @State private var message: String?
+    @State private var operation: Task<Void, Never>?
+    @State private var generation = UUID()
+    @FocusState private var keypadFocused: Bool
+    /// First setup finds printers too: tap yours and type its code; a Mac is the other choice.
+    @StateObject private var finder = StudioPrinterFinder()
+    @State private var chosenPrinter: StudioPrinterFinder.Found?
+    @State private var accessCode = ""
+    @State private var connectingPrinter = false
+    /// A printer set up without a Mac, and its owner asked to pair one (for away from home).
+    @State private var pairsMac = false
+    @FocusState private var codeFocused: Bool
+    /// The Mac needs this iPad to pair again (I-6).
+    @ObservedObject private var pairAgain = StudioPairAgain.shared
+    /// The two questions after the Mac has proved its code (I-3).
+    @StateObject private var dialogs = StudioPairingDialogGate()
+    /// I-2's "Pair it instead": a Mac that is set up gives this iPad its printer.
+    @State private var macShortcut = false
+    /// "At home and away" on first setup: the Mac's steps follow once the printer is connected.
+    @State private var awayAfterPrinter = false
+    /// The words of a v3 save that was refused (they replace the general failure line).
+    @State private var saveMessage: String?
+    /// 20 s of looking with nothing found: the detail says what to do on the Mac.
+    @State private var searchSlow = false
+    @State private var searchWatch: Task<Void, Never>?
+    /// The Mac whose code just failed, followed across its next code by its hint.
+    @State private var failedHint: String?
+    @State private var vanishedHint: String?
+    @State private var vanishWatch: Task<Void, Never>?
+    /// A setup waiting for "Connect" was for a Mac the person chose instead of the old one.
+    @State private var waitingAllowsNewMac = false
+    /// Screen tests only: the printer counts as proved without a connection (kept across the tabs).
+    @State private var fixturePrinterProven = StudioConnectionAutomatic.fixtureProven
+    nonisolated(unsafe) private static var fixtureProven = false
+
+    private var needsSupport: Bool { device.setupRecoveryNeedsSupport || controller.setupRecoveryNeedsSupport }
+    /// Nothing set up yet: the two boxes, then the printer on this Wi-Fi (I-1, I-2). Both boxes
+    /// start with the printer; "At home and away" then pairs the Mac.
+    private var findsFirst: Bool {
+        device.endpoint == nil && route == nil && !blocked && !needsSupport && waitingSetup == nil && !macShortcut &&
+            !fixturePrinterProven && !pairing
+    }
+    /// A printer set up on this iPad without a Mac: its one status, like any other setup.
+    private var showsDirectStatus: Bool {
+        device.endpoint != nil && route == nil && !blocked && !pairsMac && selected == nil && waitingSetup == nil
+    }
+    private var showsSteps: Bool {
+        StudioConnectionPresentation.showsPairingSteps(hasRoute: route != nil, needsSupport: needsSupport) ||
+            (pairsMac && StudioConnectionPresentation.canPair(needsSupport: needsSupport))
+    }
+    /// This iPad pairs a Mac again (or a Mac that is set up): the Mac shows a code after one click.
+    private var pairsAgain: Bool { macShortcut || controller.configuration != nil || route != nil || pairAgain.reason != nil }
+    private var codeEnabled: Bool {
+        StudioMacPairingRules.codeEnabled(selected: selected, printerProven: device.canHandOffPrinter || fixturePrinterProven,
+                                          shortcut: macShortcut)
+    }
+    private var usesScanEntry: Bool { selected?.version == 3 && !manualCodeEntry }
+    private var scanReady: Bool {
+        selected?.version == 3 && codeEnabled && !pairing && !applying && !blocked && !needsSupport &&
+            waitingSetup == nil && dialogs.stage == .idle
+    }
+    private var liveScanSessions: [String] { discovery.computers.filter { $0.version == 3 }.map(\.id) }
+    private var pairAgainShown: Bool { pairAgain.reason != nil }
+    private var showsStatus: Bool { route != nil && !showsSteps }
+    private var blocked: Bool { device.setupRecoveryRequired || controller.setupRecoveryRequired }
+    private var recoveryError: StudioSetupError { needsSupport ? .recoveryUnreadable : .recoveryRequired }
+    private var setupNotice: StudioMacPairingNotice {
+        .resolve(message: message, printerMessage: connectingPrinter ? device.message : nil,
+                 discoveryMessage: discovery.message, permissionDenied: discovery.permissionDenied,
+                 availability: discovery.localAvailability, macStep: !findsFirst)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: StudioSpace.x16) {
+            if showsStatus || showsDirectStatus { status } else if findsFirst { find } else { setup }
+            #if targetEnvironment(simulator)
+            if let fixture = StudioPhoneReceivedSetupFixture.current, fixture.owns(device: device, controller: controller) {
+                Text(fixture.saved ? "Setup saved in memory; no transport started." : "Received setup has not been saved.")
+                    .studioFont(.footnote)
+                    .accessibilityIdentifier(fixture.saved ? "phone.received.setup.saved" : "phone.received.setup.unsaved")
+            }
+            #endif
+        }
+        .studioNotice(showsStatus || showsDirectStatus ? nil : setupNotice.text,
+                      tone: .failure, identifier: "pairing.message",
+                      action: setupNotice.opensSettings
+                          ? .init(title: "Open Settings", identifier: "pairing.openSettings") { StudioLocalNetworkSettings.open() } : nil) { message = nil }
+        .studioNotice(showsStatus || showsDirectStatus ? message : nil, tone: .failure, identifier: "remote.message") { message = nil }
+        .task { load() }
+        .sheet(item: $scanRequest, onDismiss: scanDismissed) { request in
+            StudioPairingScannerSheet(selectedSession: request.sessionID,
+                admit: { raw in
+                    StudioPairingScanAdmission.decode(raw, selectedSession: selected?.id, liveV3Sessions: liveScanSessions,
+                        ready: scanReady && scanToken == request.id && scanRequest?.id == request.id)
+                }, accepted: { payload in
+                    guard scanToken == request.id, scanRequest?.id == request.id else { return }
+                    acceptedScan = (request.id, payload); scanRequest = nil
+                }, cancel: { invalidateScan() }, manual: { showManualCode() })
+        }
+        .onChange(of: selected?.id) { _, _ in invalidateScan() }
+        .onChange(of: scanReady) { _, ready in
+            if !ready, scanRequest != nil || acceptedScan != nil { invalidateScan() }
+        }
+        .onDisappear {
+            cancelPairing(); discovery.stop(); finder.stop(); accessCode = ""
+            searchWatch?.cancel(); vanishWatch?.cancel()
+        }
+        .onChange(of: discovery.computers) { _, computers in computersChanged(computers) }
+        // One printer found: it is the one.
+        .onChange(of: finder.searching) { _, searching in
+            if !searching, findsFirst, way != nil, chosenPrinter == nil, finder.found.count == 1 { pick(finder.found[0]) }
+        }
+        // "At home and away": once the printer answers with its code, the Mac's steps follow (I-2).
+        .onChange(of: device.phase) { _, phase in
+            if awayAfterPrinter, phase == .connected, route == nil, !pairsMac { awayAfterPrinter = false; openMacSteps() }
+        }
+        .alert(dialogs.current?.title ?? "", isPresented: Binding(get: { dialogs.current != nil }, set: { _ in }),
+               presenting: dialogs.current) { dialog in
+            Button(dialog.confirm) { dialogs.answer(true) }.accessibilityIdentifier("pairing.dialog.confirm")
+            Button("Cancel", role: .cancel) { dialogs.answer(false) }.accessibilityIdentifier("pairing.dialog.cancel")
+        } message: { dialog in
+            Text(dialog.message)
+        }
+    }
+
+    // MARK: Find (nothing set up yet)
+
+    @ViewBuilder private var find: some View {
+        if way == nil { choices } else { homeFind }
+    }
+
+    /// The two ways, as two big boxes with a picture each (owner, 14 Nov 2026: "if you only
+    /// want to connect locally do this, if you want to connect locally and outside, do that").
+    @ViewBuilder private var choices: some View {
+        StudioConnectionHeading(title: "Choose a connection",
+            detail: "You can add a non-local connection later.")
+        // Side by side; one above the other on an iPhone and at the largest text sizes.
+        let boxes = dynamicTypeSize.isAccessibilitySize || StudioPhoneLaunch.isPhone
+            ? AnyLayout(VStackLayout(spacing: StudioSpace.x16)) : AnyLayout(HStackLayout(alignment: .top, spacing: StudioSpace.x16))
+        boxes {
+            ForEach(StudioConnectionWay.allCases) { option in
+                StudioConnectionWayCard(way: option) { choose(way: option) }
+            }
+        }
+    }
+
+    @ViewBuilder private var homeFind: some View {
+        StudioConnectionHeading(title: "Set up your printer",
+            detail: "Tap your printer, then type the code shown on its screen.")
+        StudioConnectionCard {
+            ForEach(Array(finder.found.enumerated()), id: \.element.id) { index, printer in
+                if index > 0 { StudioConnectionDivider() }
+                printerRow(printer)
+            }
+            if finder.searching {
+                if !finder.found.isEmpty { StudioConnectionDivider() }
+                HStack(spacing: 12) {
+                    StudioPrinterSearchSymbol(found: !finder.found.isEmpty)
+                    Text("Looking for printers on this Wi-Fi…").studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                }
+                .padding(.horizontal, 18).frame(minHeight: 62)
+                .accessibilityElement(children: .combine).accessibilityIdentifier("setup.find.searching")
+            } else if finder.found.isEmpty {
+                StudioPrinterFinderEmpty(finder: finder, identifier: "setup.find")
+            }
+        }
+        if chosenPrinter != nil { printerCode }
+        HStack(spacing: StudioSpace.x24) {
+            Button("Back") { way = nil; chosenPrinter = nil; accessCode = "" }
+                .foregroundStyle(StudioColor.textSecondary)
+                .frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                .accessibilityIdentifier("setup.way.back")
+            HStack(spacing: 4) {
+                Text("Printer not listed? Use").foregroundStyle(StudioColor.textSecondary)
+                Button("Manual", action: openManual).fontWeight(.semibold).foregroundStyle(StudioColor.accentText)
+                    .frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                    .accessibilityIdentifier("setup.local")
+            }
+        }
+        .studioFont(.body).frame(maxWidth: .infinity).frame(minHeight: StudioSize.minimumTarget)
+        // A second iPad: the Mac already holds the printer and its code (I-2 shortcut). Last, so
+        // nothing above it moves when a Mac that is set up appears.
+        if way == .homeAndAway, StudioMacPairingRules.offersShortcut(discovery.computers) {
+            HStack(spacing: 4) {
+                Text(StudioMacPairingWords.shortcut).foregroundStyle(StudioColor.textSecondary)
+                Button(StudioMacPairingWords.shortcutAction) { takeShortcut() }
+                    .fontWeight(.semibold).foregroundStyle(StudioColor.accentText)
+                    .frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                    .accessibilityIdentifier("setup.pairInstead")
+            }
+            .studioFont(.body).frame(maxWidth: .infinity).frame(minHeight: StudioSize.minimumTarget)
+        }
+    }
+
+    private func choose(way picked: StudioConnectionWay) {
+        message = nil; chosenPrinter = nil; accessCode = ""
+        way = picked
+        switch picked {
+        case .home:
+            if !finder.searching && finder.found.isEmpty { finder.start() }
+            else if !finder.searching, finder.found.count == 1 { pick(finder.found[0]) }
+        case .homeAndAway:
+            // The printer first (I-2); the Mac's steps follow once it is connected. The Macs are
+            // looked for already, for the "Pair it instead" shortcut.
+            choosesMac = false; awayAfterPrinter = false
+            if !finder.searching && finder.found.isEmpty { finder.start() }
+            else if !finder.searching, finder.found.count == 1 { pick(finder.found[0]) }
+            if discovery.computers.isEmpty { discovery.start() }
+        }
+    }
+
+    /// I-2's shortcut: no printer goes to the Mac; the Mac that is set up sends its own.
+    private func takeShortcut() {
+        finder.stop(); chosenPrinter = nil; accessCode = ""; codeFocused = false
+        macShortcut = true; choosesMac = false; message = nil
+        let ready = discovery.computers.filter { $0.version >= 3 && $0.isReady }
+        if let pick = StudioMacPairingRules.automaticPick(ready, pairedPin: controller.configuration?.certificateSHA256) { choose(pick) }
+        watchSearch()
+    }
+
+    /// I-3: the Mac's three steps, for this iPad's printer.
+    private func openMacSteps() {
+        pairsMac = true; choosesMac = false; message = nil
+        if discovery.computers.isEmpty { discovery.start() }
+        else if selected == nil, let pick = StudioMacPairingRules.automaticPick(discovery.computers,
+                                                                              pairedPin: controller.configuration?.certificateSHA256) { choose(pick) }
+        watchSearch()
+    }
+
+    private func startMacSearch() { message = nil; discovery.start(); watchSearch() }
+
+    /// After 20 s with nothing found the searching step says what to do on the Mac.
+    private func watchSearch() {
+        searchWatch?.cancel(); searchSlow = false
+        searchWatch = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled else { return }
+            if discovery.computers.isEmpty { searchSlow = true }
+        }
+    }
+
+    private func printerRow(_ printer: StudioPrinterFinder.Found) -> some View {
+        let ending = String(printer.serial.suffix(4)), picked = chosenPrinter == printer
+        return Button { pick(printer) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "printer").font(.system(size: 20)).foregroundStyle(StudioColor.textSecondary)
+                    .frame(width: 28).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Bambu printer").font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
+                    Text("Serial number ends in " + ending).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                }
+                Spacer(minLength: StudioSpace.x8)
+                if picked {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 20)).foregroundStyle(StudioColor.accentText)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 18).frame(minHeight: 62).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Bambu printer, serial number ends in " + ending)
+        .accessibilityAddTraits(picked ? .isSelected : [])
+        .accessibilityIdentifier("setup.find.printer." + ending)
+    }
+
+    @ViewBuilder private var printerCode: some View {
+        StudioConnectionCard {
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                Text("Access code").font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
+                    .accessibilityHidden(true)
+                TextField("8 characters", text: $accessCode)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
+                    .font(.system(.body, design: .monospaced))
+                    .focused($codeFocused).submitLabel(.go).onSubmit { connectPrinter() }
+                    .accessibilityLabel("Access code").accessibilityIdentifier("setup.find.code")
+            }
+            .padding(.horizontal, 18).frame(minHeight: 62)
+        }
+        Text(StudioPrinterSetupHelp.findCode)
+            .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4).accessibilityIdentifier("setup.find.help")
+        Button(action: connectPrinter) {
+            HStack(spacing: StudioSpace.x8) {
+                if device.isBusy { ProgressView().tint(StudioColor.textDisabled) }
+                Text(device.isBusy ? "Connecting…" : "Connect")
+            }
+        }
+        .buttonStyle(StudioConnectionWideButton(primary: true))
+        .disabled(device.isBusy || accessCode.trimmingCharacters(in: .whitespaces).count != 8)
+        .keyboardShortcut(.defaultAction).accessibilityIdentifier("setup.find.connect")
+    }
+
+    private func pick(_ printer: StudioPrinterFinder.Found) {
+        chosenPrinter = printer; message = nil; codeFocused = true
+    }
+
+    private func connectPrinter() {
+        guard !device.isBusy, let chosenPrinter, accessCode.trimmingCharacters(in: .whitespaces).count == 8 else { return }
+        message = nil
+        #if targetEnvironment(simulator)
+        if way == .homeAndAway, ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:)) != nil {
+            // Screen tests never connect: the printer counts as proved and the Mac's steps follow.
+            fixturePrinterProven = true; Self.fixtureProven = true
+            codeFocused = false; accessCode = ""; finder.stop(); openMacSteps(); return
+        }
+        #endif
+        if StudioPrinterConnectionAction.connectEditedPrinter(device: device, controller: controller, name: "",
+            host: chosenPrinter.host, serial: chosenPrinter.serial,
+            accessCode: accessCode.trimmingCharacters(in: .whitespaces), remember: true) {
+            connectingPrinter = true; codeFocused = false; accessCode = ""; finder.stop()
+            if way == .homeAndAway { awayAfterPrinter = true } else { discovery.stop() }
+        }
+    }
+
+    // MARK: Set up
+
+    @ViewBuilder private var setup: some View {
+        StudioConnectionHeading(title: StudioMacPairingWords.title,
+            detail: pairsAgain ? StudioMacPairingWords.againDetail : StudioMacPairingWords.firstDetail)
+        if !pairsAgain, let address = StudioCompanionDownload.address {
+            Text(address).studioFont(.body, weight: .medium).foregroundStyle(StudioColor.accentText)
+                .textSelection(.enabled).accessibilityIdentifier("pairing.download")
+        }
+        if blocked {
+            Text(recoveryError.localizedDescription).studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("setup.recovery")
+        }
+        if showsSteps {
+            StudioConnectionCard {
+                macStep
+                StudioConnectionDivider()
+                codeStep
+                StudioConnectionDivider()
+                finishStep
+            }
+        }
+        if pairsMac || macShortcut || device.endpoint == nil && route == nil {
+            if let title = StudioMacPairingRules.inlineBackTitle(pairsMac: pairsMac, shortcut: macShortcut,
+                                                               hasFirstSetupDismissal: hasFirstSetupDismissal) {
+                Button(title) { leaveMacSteps() }
+                .studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                .frame(maxWidth: .infinity).frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                .accessibilityIdentifier("pairing.back")
+            }
+        } else {
+            HStack(spacing: 4) {
+                Text("No computer? Use").foregroundStyle(StudioColor.textSecondary)
+                Button("Manual", action: openManual).fontWeight(.semibold).foregroundStyle(StudioColor.accentText)
+                    .accessibilityIdentifier("setup.local")
+            }
+            .studioFont(.body).frame(maxWidth: .infinity).frame(minHeight: StudioSize.minimumTarget)
+        }
+    }
+
+    /// "Not now" keeps the home connection; "Back" from the shortcut returns to the printer.
+    private func leaveMacSteps() {
+        cancelPairing(); choosesMac = false; selected = nil
+        if macShortcut { macShortcut = false; return }
+        pairsMac = false; awayAfterPrinter = false; fixturePrinterProven = false; Self.fixtureProven = false; way = nil
+    }
+
+    private enum Badge { case done, now(Int), later(Int) }
+
+    private func step<Content: View, Trailing: View>(_ badge: Badge, @ViewBuilder content: () -> Content,
+                                                     @ViewBuilder trailing: () -> Trailing = { EmptyView() }) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Group {
+                switch badge {
+                case .done:
+                    Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(StudioColor.onAccent)
+                        .frame(width: 30, height: 30).background(StudioColor.accentFill, in: Circle())
+                case .now(let number):
+                    Text("\(number)").font(.system(size: 14, weight: .semibold)).foregroundStyle(StudioColor.window)
+                        .frame(width: 30, height: 30).background(StudioColor.textPrimary, in: Circle())
+                case .later(let number):
+                    Text("\(number)").font(.system(size: 14, weight: .semibold)).foregroundStyle(StudioColor.textSecondary)
+                        .frame(width: 30, height: 30).background(StudioColor.control, in: Circle())
+                }
+            }
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) { content() }.padding(.top, 5)
+            Spacer(minLength: StudioSpace.x8)
+            trailing().padding(.top, 5)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 13)
+    }
+
+    private func stepTitle(_ text: String) -> some View {
+        Text(text).font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+    private func stepDetail(_ text: String) -> some View {
+        Text(text).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var macSearchPaused: Bool {
+        discovery.permissionDenied || discovery.localAvailability == .denied || discovery.localAvailability == .unavailable
+    }
+
+    @ViewBuilder private var macStep: some View {
+        if let selected {
+            step(.done) {
+                stepTitle(selected.name); stepDetail(StudioMacPairingWords.found)
+            } trailing: {
+                Button("Change") { choosesMac = true; choose(nil) }.studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                    .disabled(pairing).accessibilityIdentifier("pairing.chooseAgain")
+            }
+        } else if discovery.computers.isEmpty {
+            step(.now(1)) {
+                HStack(spacing: StudioSpace.x8) {
+                    stepTitle(macSearchPaused ? "Search paused" : StudioMacPairingWords.searching)
+                    if !macSearchPaused { ProgressView().controlSize(.small) }
+                }
+                .accessibilityElement(children: .combine).accessibilityIdentifier("pairing.searching")
+                stepDetail(macSearchPaused
+                    ? (discovery.localAvailability == .unavailable && !discovery.permissionDenied
+                       ? "Join the same network as your computer, then search again." : "Allow Local Network access in Settings.")
+                    : (searchSlow ? StudioMacPairingWords.searchingSlowDetail : StudioMacPairingWords.searchingDetail))
+                    .accessibilityIdentifier("pairing.searching.detail")
+            } trailing: {
+                Button("Search again") { startMacSearch() }.studioFont(.body)
+                    .foregroundStyle(StudioColor.textSecondary).accessibilityIdentifier("pairing.searchAgain")
+            }
+        } else {
+            step(.now(1)) {
+                stepTitle(StudioMacPairingWords.choose)
+                ForEach(discovery.computers) { computer in
+                    Button { choose(computer) } label: {
+                        HStack(spacing: StudioSpace.x12) {
+                            Image(systemName: "desktopcomputer").foregroundStyle(StudioColor.textSecondary)
+                            Text(computer.name).foregroundStyle(StudioColor.textPrimary)
+                            Spacer(minLength: StudioSpace.x8)
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(StudioColor.textTertiary)
+                        }
+                        .padding(.horizontal, 14).frame(minHeight: 48)
+                        .background(StudioColor.raised, in: RoundedRectangle(cornerRadius: StudioRadius.tile, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).padding(.top, 6).accessibilityIdentifier("pairing.computer.\(computer.id)")
+                }
+            }
+        }
+    }
+
+    private var codeStep: some View {
+        let enabled = codeEnabled, scan = usesScanEntry
+        return step(dialogs.stage == .settingUp ? .done : enabled ? .now(2) : .later(2)) {
+            stepTitle(scan ? "Scan the code" : StudioMacPairingWords.codeTitle)
+            if selected != nil && !enabled {
+                stepDetail(StudioMacPairingWords.printerFirst).accessibilityIdentifier("pairing.printerFirst")
+            } else if selected != nil && dialogs.stage != .settingUp {
+                if pairing {
+                    if !scan { codeBoxes.padding(.top, 10) }
+                    HStack(spacing: StudioSpace.x8) { ProgressView().controlSize(.small); Text(scan ? "Pairing with your computer…" : "Checking the code…") }
+                        .studioFont(.body).foregroundStyle(StudioColor.textSecondary).padding(.top, 12)
+                        .accessibilityIdentifier("pairing.checking")
+                } else if scan {
+                    StudioPairingScanActions(scan: openScanner, manual: showManualCode).padding(.top, 10).studioErased()
+                } else {
+                    codeBoxes.padding(.top, 10)
+                    keypad.padding(.top, 12)
+                }
+            }
+        }
+        .opacity(enabled || dialogs.stage == .settingUp ? 1 : 0.5)
+        .focusable(enabled && !pairing && !scan).focused($keypadFocused).focusEffectDisabled()
+        .onKeyPress { press in
+            guard !usesScanEntry else { return .ignored }
+            if press.key == .delete { removeDigit(); return .handled }
+            guard let digit = press.characters.first?.wholeNumberValue, press.characters.count == 1 else { return .ignored }
+            enter(digit); return .handled
+        }
+    }
+
+    private func openScanner() {
+        guard scanReady, let selected, liveScanSessions.filter({ $0 == selected.id }).count == 1 else { return }
+        invalidateScan(); code = ""; enteredByScan = false; keypadFocused = false
+        let request = StudioPairingScanRequest(id: UUID(), sessionID: selected.id)
+        scanToken = request.id; scanRequest = request; message = nil
+    }
+
+    private func showManualCode() {
+        invalidateScan(); code = ""; enteredByScan = false; manualCodeEntry = true; keypadFocused = true
+    }
+
+    private func invalidateScan() {
+        scanToken = UUID(); scanRequest = nil; acceptedScan = nil
+    }
+
+    private func scanDismissed() {
+        guard let accepted = acceptedScan else { invalidateScan(); return }
+        acceptedScan = nil
+        let admitted = StudioPairingScanAdmission.decode(accepted.payload.encoded, selectedSession: selected?.id,
+            liveV3Sessions: liveScanSessions, ready: scanReady && scanToken == accepted.token)
+        scanToken = UUID() // consume once; no late frame or dismissal can reuse this scan
+        guard case let .success(payload) = admitted else {
+            code = ""; message = StudioMacPairingWords.scanExpired; return
+        }
+        code = payload.code; enteredByScan = true
+        pair() // Existing printer proof, PAKE, offer dialogs and transaction are unchanged.
+    }
+
+    private var codeBoxes: some View {
+        Group {
+            if StudioPhoneLaunch.isPhone {
+                StudioPhonePairingCodeIndicators(code: code, pairing: pairing).studioErased()
+            } else {
+            HStack(spacing: 9) {
+                ForEach(0..<6, id: \.self) { index in
+                    let digits = Array(code)
+                    Text(index < digits.count ? String(digits[index]) : " ")
+                        .font(.system(size: 26, weight: .medium)).monospacedDigit().foregroundStyle(StudioColor.textPrimary)
+                        .frame(width: 48, height: 54)
+                        .background(StudioColor.window, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(index == digits.count && !pairing ? StudioColor.accentText : StudioColor.fieldBorder,
+                                          lineWidth: index == digits.count && !pairing ? 1.5 : 1))
+                        .padding(.leading, index == 3 ? 8 : 0)
+                }
+            }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Pairing code").accessibilityValue("\(code.count) of 6 digits entered")
+        .accessibilityIdentifier("pairing.code")
+    }
+
+    @ViewBuilder private var keypad: some View {
+        if StudioPhoneLaunch.isPhone {
+            StudioPhonePairingKeypad(canDelete: !code.isEmpty, enter: enter, remove: removeDigit).studioErased()
+        } else {
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                ForEach(0..<3, id: \.self) { row in
+                    GridRow { ForEach(1...3, id: \.self) { column in key(row * 3 + column) } }
+                }
+                GridRow {
+                    Color.clear.frame(width: 110, height: 44)
+                    key(0)
+                    Button("Delete") { removeDigit() }.studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                        .frame(width: 110, height: 44).contentShape(Rectangle())
+                        .disabled(code.isEmpty).accessibilityIdentifier("pairing.key.delete")
+                }
+            }
+        }
+    }
+
+    private func key(_ digit: Int) -> some View {
+        Button { enter(digit) } label: {
+            Text("\(digit)").font(.system(size: 21, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
+                .frame(width: 110, height: 44)
+                .background(StudioColor.control, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain).accessibilityIdentifier("pairing.key.\(digit)")
+    }
+
+    private var finishStep: some View {
+        let active = waitingSetup != nil || dialogs.stage == .settingUp
+        return step(active ? .now(3) : .later(3)) {
+            stepTitle(StudioMacPairingWords.finishTitle)
+            if let waitingSetup {
+                stepDetail("\(waitingSetup.printer.displayName), ending in \(waitingSetup.printer.serialSuffix), is ready to save.")
+                Button("Connect") { save(waitingSetup, allowNewMac: waitingAllowsNewMac) }.buttonStyle(.studioPrimary).disabled(applying)
+                    .padding(.top, 8).accessibilityIdentifier("setup.connect")
+            } else if dialogs.stage == .settingUp {
+                HStack(spacing: StudioSpace.x8) {
+                    ProgressView().controlSize(.small)
+                    Text(StudioMacPairingWords.finishing)
+                }
+                .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                .accessibilityElement(children: .combine).accessibilityIdentifier("pairing.settingUp")
+            } else {
+                stepDetail(StudioMacPairingWords.finishDetail)
+            }
+        }
+        .opacity(active ? 1 : 0.5)
+    }
+
+    // MARK: Set up, done
+
+    @ViewBuilder private var status: some View {
+        let connection = StudioPrinterConnectionAction.presentation(device: device, controller: controller)
+        let headline = StudioConnectionPresentation.headline(blocked: blocked, connection: connection)
+        let iffy = !blocked && connection.level == .attention
+        HStack(spacing: 18) {
+            Image(systemName: headline.good ? "checkmark" : iffy ? "exclamationmark" : "xmark")
+                .font(.system(size: 24, weight: .bold))
+                .foregroundStyle(headline.good ? StudioColor.onAccent : iffy ? StudioColor.window : StudioColor.textSecondary)
+                .frame(width: 58, height: 58)
+                .background(headline.good ? StudioColor.accentFill : iffy ? StudioColor.modified : StudioColor.control, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline.title).font(.system(.title2, weight: .semibold)).foregroundStyle(StudioColor.textPrimary)
+                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("connection.headline")
+                Text(device.endpoint?.displayName ?? "Your printer").studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+            }
+        }
+        .padding(.vertical, StudioSpace.x8)
+        if blocked {
+            Text(recoveryError.localizedDescription).studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("setup.recovery")
+        }
+        if let reason = StudioConnectionPresentation.reason(blocked: blocked, connection: connection,
+                                                            printerMessage: device.message, macMessage: controller.message,
+                                                            pairAgain: pairAgainShown) {
+            Text(reason).studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("connection.reason")
+        }
+        if route?.requiresPairingUpgrade == true {
+            Text("Update PolyformSlicer Companion on your computer, then reset the connection and pair again.")
+                .studioFont(.body).foregroundStyle(StudioColor.textSecondary).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("remote.upgradePairing")
+        }
+        // Connected needs nothing. Not connected has one button; Studio picks the way.
+        if showsDirectStatus {
+            HStack(spacing: 4) {
+                Text("Need a non-local connection?").foregroundStyle(StudioColor.textSecondary)
+                Button("Pair a computer") { openMacSteps() }
+                    .fontWeight(.semibold).foregroundStyle(StudioColor.accentText)
+                    .frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                    .accessibilityIdentifier("setup.pairMac")
+            }
+            .studioFont(.body).frame(minHeight: StudioSize.minimumTarget)
+        }
+        if !headline.good {
+            if !blocked && (pairAgainShown || connection.mismatched) {
+                // Pairing again is the fix: the Mac's steps, with the switch dialog when needed (I-6).
+                Button("Pair a computer") { openMacSteps() }
+                    .buttonStyle(StudioConnectionWideButton(primary: true))
+                    .accessibilityIdentifier("connection.pairMac")
+            } else {
+                Button(applying || headline.title == "Connecting…" ? "Connecting…" : "Connect") { checkConnection() }
+                    .buttonStyle(StudioConnectionWideButton(primary: true))
+                    .disabled(applying || blocked || headline.title == "Connecting…" ||
+                              !StudioSetupTransaction.isIdle(device: device, controller: controller))
+                    .accessibilityIdentifier("remote.check")
+            }
+        }
+    }
+
+    // MARK: Actions
+
+    private func load() {
+        #if targetEnvironment(simulator)
+        if let fixture = StudioPhoneReceivedSetupFixture.current, fixture.owns(device: device, controller: controller) {
+            if fixture.saved {
+                waitingSetup = nil; route = fixture.setup.remote
+            } else {
+                waitingSetup = fixture.setup; way = .homeAndAway
+                discovery.start(); selected = discovery.computers.first
+            }
+            return
+        }
+        if let auditState {
+            applyAudit(auditState); return
+        }
+        #endif
+        if !StudioConnectionSetup.isUITestSession {
+            do { route = try StudioRemoteAccessKeychain.read() }
+            catch { message = "Your saved setup couldn’t be opened. Unlock the " + StudioDeviceWord.name + " and try again." }
+        }
+        if showsSteps && (device.endpoint == nil || pairsMac) { startMacSearch() }
+        if findsFirst { finder.start() }
+    }
+
+    #if targetEnvironment(simulator)
+    private func applyAudit(_ state: String) {
+        guard ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:)) != nil else { return }
+        if state == "remote-pairing" { way = .homeAndAway; fixturePrinterProven = true; openMacSteps(); return }
+        route = StudioRemoteAccess(schemaVersion: 3, proxyHost: "offline.example.invalid", proxyPort: 443,
+            username: "synthetic-audit-client", secret: String(repeating: "a", count: 64),
+            controllerAddress: "https://127.0.0.1:9443", controllerCertificateSHA256: String(repeating: "b", count: 64),
+            printerHost: "127.0.0.2", printerSerialSHA256: StudioControllerConfiguration.sha256(Data("STUDIOTEST0001".utf8)))
+    }
+    #endif
+
+    private func computersChanged(_ computers: [StudioDiscoveredComputer]) {
+        if !computers.isEmpty { searchSlow = false }
+        // The Mac that went away shows its next code: follow it by its hint.
+        if selected == nil, !pairing, let hint = vanishedHint,
+           !StudioMacPairingRules.hasLookalikes(computers), computers.filter({ $0.macHint == hint }).count == 1,
+           let next = computers.first(where: { $0.macHint == hint }) {
+            vanishWatch?.cancel(); vanishedHint = nil
+            choose(next)
+            if failedHint == hint { message = StudioMacPairingWords.newCode }
+            return
+        }
+        if let selected, !pairing, !computers.contains(where: { $0.id == selected.id }) {
+            let failed = failedHint != nil && failedHint == selected.macHint
+            if let next = StudioMacPairingRules.successor(of: selected, in: computers) {
+                let typed = !code.isEmpty
+                choose(next)
+                if failed || typed { message = StudioMacPairingWords.newCode }
+            } else if let hint = selected.macHint {
+                choose(nil); watchVanished(hint)
+            } else {
+                choose(nil); message = StudioMacPairingWords.gone
+            }
+        } else if selected == nil, !choosesMac, !findsFirst, waitingSetup == nil,
+                  let pick = StudioMacPairingRules.automaticPick(macShortcut ? computers.filter { $0.version >= 3 && $0.isReady } : computers,
+                                                                 pairedPin: controller.configuration?.certificateSHA256) {
+            choose(pick)
+        }
+    }
+
+    /// A Mac with a hint went away: wait a moment for its next code before saying anything.
+    private func watchVanished(_ hint: String) {
+        vanishedHint = hint; vanishWatch?.cancel()
+        vanishWatch = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, vanishedHint == hint else { return }
+            vanishedHint = nil
+            if selected == nil { message = failedHint == hint ? StudioMacPairingWords.paused : StudioMacPairingWords.gone }
+        }
+    }
+
+    private func choose(_ computer: StudioDiscoveredComputer?) {
+        let scanning = scanRequest != nil || acceptedScan != nil
+        invalidateScan(); manualCodeEntry = computer?.version != 3; enteredByScan = false
+        selected = computer; code = ""; message = scanning ? StudioMacPairingWords.scanExpired : nil
+        keypadFocused = computer != nil && manualCodeEntry
+    }
+
+    private func enter(_ digit: Int) {
+        guard selected != nil, codeEnabled, !pairing, dialogs.stage != .settingUp, code.count < 6, (0...9).contains(digit) else { return }
+        enteredByScan = false
+        code = StudioPairingCodeEntry.normalized(code + String(digit)); message = nil
+        if StudioPairingCodeEntry.isComplete(code) { pair() }
+    }
+    private func removeDigit() {
+        guard !pairing, !code.isEmpty else { return }
+        code.removeLast()
+    }
+
+    private func cancelPairing() {
+        invalidateScan(); enteredByScan = false
+        generation = UUID(); operation?.cancel(); operation = nil; pairing = false; code = ""
+        dialogs.reset()
+    }
+
+    private func pair() {
+        guard let selected, !pairing, codeEnabled, StudioPairingCodeEntry.isComplete(code) else { return }
+        let token = generation, entered = code
+        pairing = true; message = nil
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:)) != nil {
+            fixturePair(selected); return // Synthetic presentation never opens a pairing connection.
+        }
+        #endif
+        // The advert's version picks the flow; the authenticated offer confirms v3 (design §2.7).
+        if selected.version >= 3 { pairV3(selected, code: entered, token: token) } else { pairV2(selected, code: entered, token: token) }
+    }
+
+    /// A Mac on the old protocol (the owner's 1.0.5): it sends its printer; nothing goes to it.
+    private func pairV2(_ selected: StudioDiscoveredComputer, code entered: String, token: UUID) {
+        operation = Task { @MainActor in
+            defer { if generation == token { pairing = false; operation = nil; code = "" } }
+            do {
+                var data = try await StudioPairingClient.receive(endpoint: selected.endpoint, sessionID: selected.id, code: entered)
+                defer { data.resetBytes(in: data.startIndex..<data.endIndex) }
+                try Task.checkCancellation()
+                guard generation == token else { return }
+                let setup = try StudioSetupBundle.decode(data)
+                if let printer = device.endpoint, printer.serial != setup.printer.serial {
+                    message = StudioMacPairingWords.oldMacOtherPrinter; return
+                }
+                try setup.validateDestination(printer: device.endpoint, controller: controller.configuration)
+                save(setup)
+            } catch {
+                guard generation == token, !Task.isCancelled else { return }
+                if !discovery.computers.contains(where: { $0.id == selected.id }) {
+                    choose(nil)
+                    message = StudioMacPairingWords.gone
+                } else if let pairingError = error as? StudioPairingError {
+                    message = StudioMacPairingWords.line(for: pairingError)
+                } else {
+                    message = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// A v3 Mac (design §2): the code is proved both ways, the dialogs come next, then this
+    /// iPad's printer goes to the Mac sealed and the Mac's setup comes back.
+    private func pairV3(_ computer: StudioDiscoveredComputer, code entered: String, token: UUID) {
+        let scanned = enteredByScan
+        let printer: StudioPrinterHandoff?
+        if macShortcut { printer = nil }
+        else if let handoff = device.handoffPrinter() { printer = handoff }
+        else { pairing = false; code = ""; message = StudioMacPairingWords.printerFirst; return }
+        let ownSerial = printer?.serialSHA256, pin = controller.configuration?.certificateSHA256, name = computer.name
+        let gate = dialogs, run = dialogs.begin()
+        operation = Task { @MainActor in
+            defer { if generation == token { pairing = false; operation = nil; code = ""; if gate.stage == .checking { gate.stage = .idle } } }
+            do {
+                _ = try await StudioPairingClient.pairV3(endpoint: computer.endpoint, sessionID: computer.id, code: entered, printer: printer,
+                    decide: { offer in
+                        await gate.decide(StudioMacPairingRules.dialogs(for: offer, ownSerialSHA256: ownSerial, pairedPin: pin, macName: name),
+                                          switchesPrinter: StudioMacPairingRules.switchesPrinter(offer: offer, ownSerialSHA256: ownSerial))
+                    },
+                    progress: { progress in
+                        guard progress == .handedOff else { return }
+                        Task { @MainActor in gate.settingUp(run: run) }
+                    },
+                    accept: { data in try await acceptV3(data, printer: printer, allowNewMac: gate.confirmedNewMac, token: token) })
+                guard generation == token else { return }
+                StudioPairingVersionMemory.rememberV3(); failedHint = nil; dialogs.stage = .idle
+            } catch {
+                gate.reset()
+                guard generation == token, !Task.isCancelled else { return }
+                dialogs.stage = .idle
+                let failure = error as? StudioPairingV3Failure ?? .invalidResponse
+                if failure == .wrongCode { failedHint = computer.macHint }
+                if failure == .unavailable, !discovery.computers.contains(where: { $0.id == computer.id }) {
+                    // The Mac moved on to a new code (or went away): followed by its hint.
+                    if let next = StudioMacPairingRules.successor(of: computer, in: discovery.computers) {
+                        choose(next); message = scanned ? StudioMacPairingWords.scanExpired : StudioMacPairingWords.newCode
+                    } else { choose(nil); message = StudioMacPairingWords.gone }
+                    return
+                }
+                if failure == .setupRefused, let saveMessage { message = saveMessage; self.saveMessage = nil; return }
+                message = StudioMacPairingWords.line(for: failure, scanned: scanned)
+            }
+        }
+    }
+
+    /// The Mac's setup bundle: exactly the printer handed over, then saved as any setup is.
+    private func acceptV3(_ data: Data, printer: StudioPrinterHandoff?, allowNewMac: Bool, token: UUID) throws {
+        guard generation == token else { throw StudioPairingV3Failure.cancelled }
+        let setup = try StudioSetupBundle.decode(data)
+        try setup.validateHandoff(printer)
+        do { try setup.validateDestination(printer: device.endpoint, controller: controller.configuration, allowNewMac: allowNewMac) }
+        catch { saveMessage = error.localizedDescription; throw error }
+        save(setup, allowNewMac: allowNewMac)
+    }
+
+    #if targetEnvironment(simulator)
+    /// Screen tests: what a pairing shows, without a connection. STUDIO_UI_TEST_PAIRING_V3 picks
+    /// the outcome for a v3 Mac: "switch", "new-mac", "setting-up" or "failed:<reason>".
+    private func fixturePair(_ computer: StudioDiscoveredComputer) {
+        let outcome = ProcessInfo.processInfo.environment["STUDIO_UI_TEST_PAIRING_V3"] ?? ""
+        guard computer.version >= 3, !outcome.isEmpty else {
+            pairing = false; code = ""; failedHint = computer.macHint
+            message = StudioMacPairingWords.wrongCode
+            return
+        }
+        let token = generation
+        _ = dialogs.begin()
+        operation = Task { @MainActor in
+            defer { if generation == token { pairing = false; operation = nil; code = "" } }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard generation == token else { return }
+            if outcome == "switch" || outcome == "new-mac" {
+                let dialog: StudioPairingDialog = outcome == "switch" ? .switchPrinter : .newMac(name: computer.name)
+                let decision = await dialogs.decide([dialog], switchesPrinter: outcome == "switch")
+                guard generation == token else { return }
+                if case .cancel(let timedOut) = decision {
+                    dialogs.stage = .idle; message = timedOut ? StudioMacPairingWords.dialogClosed : nil; return
+                }
+                dialogs.stage = .settingUp
+            } else if outcome == "setting-up" {
+                dialogs.stage = .settingUp
+            } else if outcome.hasPrefix("failed:"), let reason = StudioPairingFailedReason(rawValue: String(outcome.dropFirst(7))) {
+                dialogs.stage = .settingUp
+                try? await Task.sleep(for: .milliseconds(600))
+                guard generation == token else { return }
+                dialogs.stage = .idle; message = StudioMacPairingWords.line(for: reason)
+            } else {
+                dialogs.stage = .idle; message = StudioMacPairingWords.wrongCode
+            }
+        }
+    }
+    #endif
+
+    /// Saves what the Mac handed over and connects. No confirmation in between:
+    /// the owner chose this Mac and typed its code.
+    private func save(_ setup: StudioSetupBundle, allowNewMac: Bool = false) {
+        #if targetEnvironment(simulator)
+        let receivedFixture = StudioPhoneReceivedSetupFixture.current.flatMap {
+            $0.owns(device: device, controller: controller) ? $0 : nil
+        }
+        guard !StudioConnectionSetup.isUITestSession || receivedFixture != nil else { return }
+        #else
+        guard !StudioConnectionSetup.isUITestSession else { return }
+        #endif
+        do {
+            #if targetEnvironment(simulator)
+            if let receivedFixture {
+                try StudioSetupTransaction.save(setup, device: device, controller: controller,
+                    routeStore: receivedFixture.routes, recordStore: receivedFixture.records, allowNewMac: allowNewMac)
+            } else { try StudioSetupTransaction.save(setup, device: device, controller: controller, allowNewMac: allowNewMac) }
+            #else
+            try StudioSetupTransaction.save(setup, device: device, controller: controller, allowNewMac: allowNewMac)
+            #endif
+            waitingSetup = nil; waitingAllowsNewMac = false; route = setup.remote; selected = nil; message = nil
+            pairsMac = false; macShortcut = false; awayAfterPrinter = false; pairAgain.paired()
+            discovery.stop(); checkConnection()
+        } catch {
+            // Busy with the printer, or the save did not complete: the setup stays for one more try.
+            waitingSetup = setup; waitingAllowsNewMac = allowNewMac; message = error.localizedDescription
+        }
+    }
+
+    private func checkConnection() {
+        guard !applying, !StudioConnectionSetup.isUITestSession else { return }
+        guard !blocked else { message = recoveryError.localizedDescription; return }
+        applying = true; message = nil
+        Task {
+            defer { applying = false }
+            message = await StudioConnectionSetup.check(device: device, controller: controller)
+        }
+    }
+}
+
+// MARK: Manual
+
+struct StudioConnectionManual: View {
+    @ObservedObject var device: StudioDeviceStore
+    @ObservedObject var controller: StudioControllerStore
+    let openAutomatic: () -> Void
+    /// A further printer: no Mac, no setup file.
+    var further = false
+    /// Whether the list already has the printer with this serial number.
+    var isListed: (String) -> Bool = { _ in false }
+    private enum Field: Hashable { case host, code, serial }
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @FocusState private var focused: Field?
+    @State private var host = ""
+    @State private var serial = ""
+    @State private var accessCode = ""
+    @State private var attempted = false
+    @State private var importing = false
+    @State private var applying = false
+    @State private var message: String?
+    /// First setup without a Mac: the printers on this Wi-Fi, so only the code is typed
+    /// (owner, 13 Nov 2026: "so easy my mom can do it").
+    @StateObject private var finder = StudioPrinterFinder()
+    private var findsPrinters: Bool { !further && device.endpoint == nil }
+
+    /// Tapping a found printer fills in its address and serial number.
+    @ViewBuilder private var foundPrinters: some View {
+        if findsPrinters, finder.blocked, finder.found.isEmpty, !finder.searching {
+            StudioConnectionCard { StudioPrinterFinderEmpty(finder: finder, identifier: "setup.local") }
+        } else if findsPrinters, !finder.found.isEmpty || finder.searching {
+            StudioConnectionCard {
+                ForEach(Array(finder.found.enumerated()), id: \.element.id) { index, printer in
+                    if index > 0 { StudioConnectionDivider() }
+                    foundRow(printer)
+                }
+                if finder.searching {
+                    if !finder.found.isEmpty { StudioConnectionDivider() }
+                    HStack(spacing: 12) {
+                        StudioPrinterSearchSymbol(found: !finder.found.isEmpty)
+                        Text("Looking for printers on this Wi-Fi…").studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                    }
+                    .padding(.horizontal, 18).frame(minHeight: 62)
+                    .accessibilityElement(children: .combine).accessibilityIdentifier("setup.local.searching")
+                }
+            }
+        }
+    }
+
+    private func foundRow(_ printer: StudioPrinterFinder.Found) -> some View {
+        let ending = String(printer.serial.suffix(4))
+        let picked = serial.trimmingCharacters(in: .whitespaces).uppercased() == printer.serial && host == printer.host
+        return Button { use(printer) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "printer").font(.system(size: 20)).foregroundStyle(StudioColor.textSecondary)
+                    .frame(width: 28).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Bambu printer").font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
+                    Text("Serial number ends in " + ending).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                }
+                Spacer(minLength: StudioSpace.x8)
+                if picked {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 20)).foregroundStyle(StudioColor.accentText)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 18).frame(minHeight: 62).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Bambu printer, serial number ends in " + ending)
+        .accessibilityAddTraits(picked ? .isSelected : [])
+        .accessibilityIdentifier("setup.local.found." + ending)
+    }
+
+    private func use(_ printer: StudioPrinterFinder.Found) {
+        host = printer.host; serial = printer.serial; message = nil
+        focused = .code
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: StudioSpace.x16) {
+            StudioConnectionHeading(title: further && device.endpoint == nil ? "Add a printer" : "Enter your printer’s details",
+                                    detail: further ? "For another printer on this Wi-Fi."
+                                        : findsPrinters && !finder.found.isEmpty ? "Tap your printer, then type the code shown on its screen."
+                                        : "For a printer on this Wi-Fi, without a computer.")
+            foundPrinters
+            StudioConnectionCard {
+                field("IP address", hint: host.isEmpty || hostLooksValid ? nil : "Use the form 192.168.1.20", hintID: "device.hint.network") {
+                    TextField("192.168.1.20", text: $host).keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityLabel("IP address").accessibilityIdentifier("device.host")
+                        .focused($focused, equals: .host).submitLabel(.next).onSubmit { focused = .code }
+                }
+                StudioConnectionDivider()
+                field("Access code", hint: hasSavedCode && accessCode.isEmpty ? "Saved securely on this " + StudioDeviceWord.name : nil, hintID: "device.saved-code") {
+                    SecureField(hasSavedCode ? "Leave blank to use the saved code" : "8 characters", text: $accessCode)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
+                        .accessibilityLabel("LAN access code").accessibilityIdentifier("device.access-code")
+                        .focused($focused, equals: .code).submitLabel(.next).onSubmit { focused = .serial }
+                }
+                StudioConnectionDivider()
+                field("Serial number", hint: serial.isEmpty || serialLooksValid ? nil : "Letters and numbers only", hintID: "device.hint.number") {
+                    TextField("On the printer’s screen or its label", text: $serial).textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled().accessibilityLabel("Serial number").accessibilityIdentifier("device.serial")
+                        .focused($focused, equals: .serial).submitLabel(.go).onSubmit { connect() }
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("On the printer’s screen").font(.system(.subheadline, weight: .semibold)).foregroundStyle(StudioColor.textPrimary)
+                Text(StudioPrinterSetupHelp.findDetails)
+                    .accessibilityIdentifier("setup.local.help.step.1")
+                Text("Settings › Device: the serial number.").accessibilityIdentifier("setup.local.help.step.2")
+            }
+            .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 18).padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(StudioColor.panelBorder, lineWidth: 1))
+
+            HStack(spacing: StudioSpace.x12) {
+                if StudioPrinterConnectionAction.hasConnection(device: device, controller: controller) {
+                    Button("Disconnect") {
+                        StudioPrinterConnectionAction.disconnect(device: device, controller: controller); attempted = false
+                    }
+                    .buttonStyle(StudioConnectionWideButton()).accessibilityIdentifier("device.disconnect")
+                }
+                Button(action: connect) {
+                    HStack(spacing: StudioSpace.x8) {
+                        if device.isBusy { ProgressView().tint(StudioColor.textDisabled) }
+                        Text(device.isBusy ? "Connecting…" : StudioDevicePresentation.connectionAction(
+                            endpoint: device.endpoint, name: device.endpoint?.name ?? "", host: host, serial: serial,
+                            accessCodeChanged: !accessCode.isEmpty))
+                    }
+                }
+                .buttonStyle(StudioConnectionWideButton(primary: true))
+                .disabled(device.isBusy || host.isEmpty || serial.isEmpty)
+                .keyboardShortcut(.defaultAction).accessibilityIdentifier("device.connect")
+            }
+            if device.endpoint != nil || attempted { progress }
+            if !further {
+            VStack(spacing: 2) {
+                Button("Use a setup file from Studio Companion…") { importing = true }
+                    .foregroundStyle(StudioColor.textSecondary).frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                    .disabled(applying).accessibilityIdentifier("remote.importPairing")
+                HStack(spacing: 4) {
+                    Text("For a non-local connection, choose").foregroundStyle(StudioColor.textSecondary)
+                    Button("Automatic", action: openAutomatic).fontWeight(.semibold).foregroundStyle(StudioColor.accentText)
+                        .frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+                        .accessibilityIdentifier("setup.automatic")
+                }
+                .frame(minHeight: StudioSize.minimumTarget)
+            }
+            .studioFont(.body).frame(maxWidth: .infinity)
+            }
+        }
+        .studioNotice(message ?? device.message, tone: .failure, identifier: "device.form.message",
+                      action: (message ?? device.message).map(StudioLocalNetworkSettings.isPermissionMessage) == true
+                          ? .init(title: "Open Settings", identifier: "device.form.openSettings") { StudioLocalNetworkSettings.open() } : nil,
+                      dismiss: message != nil ? { message = nil } : nil)
+        .onAppear {
+            host = device.endpoint?.host ?? ""; serial = device.endpoint?.serial ?? ""
+            if findsPrinters { finder.start() }
+        }
+        .onDisappear { accessCode = ""; finder.stop() }
+        // The only printer found, and nothing typed yet: it is the one.
+        .onChange(of: finder.searching) { _, searching in
+            if !searching, findsPrinters, finder.found.count == 1, host.isEmpty, serial.isEmpty { use(finder.found[0]) }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .data]) { result in
+            switch result {
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError { message = "The setup file couldn’t be opened. Try choosing it again." }
+            case .success(let url): importSetup(url)
+            }
+        }
+    }
+
+    // MARK: Fields
+
+    private var hostLooksValid: Bool {
+        let parts = host.trimmingCharacters(in: .whitespaces).split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { Int($0).map { (0...255).contains($0) } ?? false }
+    }
+    private var serialLooksValid: Bool {
+        let value = serial.trimmingCharacters(in: .whitespaces)
+        return value.count >= 8 && value.allSatisfy { $0.isLetter || $0.isNumber }
+    }
+    private var hasSavedCode: Bool {
+        device.savedAccessCodeAvailable && serial.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == device.endpoint?.serial
+    }
+
+    private func field<Content: View>(_ title: String, hint: String?, hintID: String, @ViewBuilder content: () -> Content) -> some View {
+        let label = Text(title).font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.textPrimary).accessibilityHidden(true)
+        let value = VStack(alignment: .leading, spacing: 3) {
+            content().font(.body)
+            if let hint {
+                Text(hint).studioFont(.caption).foregroundStyle(StudioColor.textSecondary).accessibilityIdentifier(hintID)
+            }
+        }
+        // At the largest text sizes a label beside its field leaves the field no room.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 14))
+        return layout {
+            if dynamicTypeSize.isAccessibilitySize { label } else { label.frame(width: 136, alignment: .leading) }
+            value
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18).padding(.vertical, 12).frame(minHeight: 62)
+    }
+
+    /// Connected or not: the same words as everywhere else.
+    private var progress: some View {
+        let connection = StudioPrinterConnectionAction.presentation(device: device, controller: controller)
+        return HStack(spacing: 8) {
+            Circle().fill(connection.connected ? StudioColor.success : StudioColor.textTertiary)
+                .frame(width: 9, height: 9).accessibilityHidden(true)
+            Text(connection.summary).accessibilityIdentifier("device.form.phase")
+        }
+        .studioFont(.body).foregroundStyle(StudioColor.textSecondary).padding(.leading, 4)
+    }
+
+    // MARK: Actions
+
+    private func connect() {
+        guard !device.isBusy else { return }
+        message = nil
+        guard !isListed(serial) else { message = "That printer is already in your list."; return }
+        // The printer's own name is kept; the code is always remembered (Forget this printer removes it).
+        if StudioPrinterConnectionAction.connectEditedPrinter(device: device, controller: controller,
+            name: device.endpoint?.name ?? "", host: host, serial: serial, accessCode: accessCode, remember: true) {
+            accessCode = ""; focused = nil; attempted = true
+        }
+    }
+
+    /// A setup file exported by Companion, for networks where the Mac cannot be found.
+    private func importSetup(_ url: URL) {
+        message = nil
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= StudioSetupBundle.maximumBytes else {
+                throw StudioSetupError.invalidFile
+            }
+            let data = try Data(contentsOf: url)
+            guard !StudioConnectionSetup.isUITestSession else { return }
+            if let setup = try? StudioSetupBundle.decode(data) {
+                try StudioSetupTransaction.save(setup, device: device, controller: controller)
+                finishImport()
+            } else {
+                let legacy = try StudioRemoteAccess.decode(data)
+                guard let printer = device.endpoint, let configuration = controller.configuration else { throw StudioSetupError.invalidFile }
+                try legacy.validate(controller: configuration)
+                try legacy.validate(printerHost: printer.host, serial: printer.serial)
+                let intent = try StudioConnectionSettingsActions.changeRoute(device: device, controller: controller) {
+                    try StudioRemoteAccessKeychain.save(legacy)
+                }
+                applying = true
+                Task {
+                    defer { applying = false }
+                    await StudioConnectionSettingsActions.resume(intent, device: device, controller: controller)
+                    openAutomatic()
+                }
+            }
+        } catch {
+            message = (error as? StudioSetupError)?.localizedDescription ?? StudioSetupError.invalidFile.localizedDescription
+        }
+    }
+
+    private func finishImport() {
+        applying = true
+        Task {
+            defer { applying = false }
+            message = await StudioConnectionSetup.check(device: device, controller: controller)
+            if message == nil { openAutomatic() }
+        }
+    }
+}
+
+/// Separate from the pairing generation: choosing a different Mac invalidates camera callbacks too.
+private struct StudioPairingScanRequest: Identifiable {
+    let id: UUID
+    let sessionID: String
+}
+
+/// Phone-only presentation; the parent's code admission and editing actions remain authoritative.
+private struct StudioPhonePairingCodeIndicators: View {
+    let code: String
+    let pairing: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .title2) private var pointSize: CGFloat = 26
+
+    var body: some View {
+        let columns = dynamicTypeSize.isAccessibilitySize ? 3 : 6
+        VStack(spacing: 8) {
+            ForEach(0..<(6 / columns), id: \.self) { row in
+                HStack(spacing: 6) {
+                    ForEach(0..<columns, id: \.self) { column in cell(row * columns + column) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity).studioErased()
+    }
+
+    private func cell(_ index: Int) -> some View {
+        let digits = Array(code)
+        return Text(index < digits.count ? String(digits[index]) : " ")
+            .font(.system(size: pointSize, weight: .medium)).monospacedDigit()
+            .foregroundStyle(StudioColor.textPrimary).padding(.vertical, 8)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 54)
+            .background(StudioColor.window, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(index == digits.count && !pairing ? StudioColor.accentText : StudioColor.fieldBorder,
+                              lineWidth: index == digits.count && !pairing ? 1.5 : 1))
+            .studioErased()
+    }
+}
+
+private struct StudioPhonePairingKeypad: View {
+    let canDelete: Bool
+    let enter: (Int) -> Void
+    let remove: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var pointSize: CGFloat = 21
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(0..<3, id: \.self) { row in
+                HStack(spacing: 8) {
+                    ForEach(1...3, id: \.self) { column in key(row * 3 + column) }
+                }
+            }
+            HStack(spacing: 8) {
+                Color.clear.frame(minWidth: StudioSize.minimumTarget, maxWidth: .infinity, minHeight: StudioSize.minimumTarget + 1)
+                    .accessibilityHidden(true)
+                key(0)
+                deleteButton
+            }
+        }
+        .frame(maxWidth: .infinity).studioErased()
+    }
+
+    private var deleteButton: some View {
+        Button(action: remove) {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    Image(systemName: "delete.left").resizable().scaledToFit().frame(width: 28, height: 28)
+                } else { Text("Delete").studioFont(.body) }
+            }
+            .foregroundStyle(StudioColor.textSecondary).padding(.vertical, 8)
+            .frame(minWidth: StudioSize.minimumTarget, maxWidth: .infinity, minHeight: StudioSize.minimumTarget + 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(!canDelete)
+        .accessibilityLabel("Delete").accessibilityIdentifier("pairing.key.delete").studioErased()
+    }
+
+    private func key(_ digit: Int) -> some View {
+        Button { enter(digit) } label: {
+            Text("\(digit)").font(.system(size: pointSize, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
+                .padding(.vertical, 8)
+                .frame(minWidth: StudioSize.minimumTarget, maxWidth: .infinity, minHeight: StudioSize.minimumTarget + 1)
+                .background(StudioColor.control, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain).accessibilityIdentifier("pairing.key.\(digit)").studioErased()
+    }
+}
+
+#if targetEnvironment(simulator)
+/// One explicit offline screen fixture: the real phone composition must admit the real transaction.
+/// It never installs authority, starts a connection, or uses Keychain/file persistence.
+@MainActor final class StudioPhoneReceivedSetupFixture {
+    private(set) static var current: StudioPhoneReceivedSetupFixture?
+    let session: UUID
+    let setup: StudioSetupBundle
+    let routes = Routes()
+    let records = StudioConnectionRecoveryMemory()
+    private let marker = StudioSetupMemoryRecovery()
+    private let printerCredentials = StudioPrinterMemoryCredentials()
+    private let endpoints = StudioPrinterMemoryEndpoint()
+    private let controllerCredentials = StudioControllerMemoryCredentials()
+    private let ledger = StudioControllerMemoryPersistence()
+    private let modelHistory: StudioModelRestrictionHistory
+    private var transportRequests = 0
+    private var controllerRequests = 0
+
+    lazy var device = StudioDeviceStore(credentials: printerCredentials, endpoints: endpoints, makeTransport: { [weak self] in
+        self?.transportRequests += 1
+        return StudioUnavailableAutomaticTransport()
+    }, setupRecovery: marker, modelHistory: modelHistory)
+    lazy var controller = StudioControllerStore(credentials: controllerCredentials, persistence: ledger,
+        modelHistory: modelHistory, makeClient: { [weak self] _, _ in
+            self?.controllerRequests += 1
+            throw StudioControllerError.unavailable
+        }, setupRecovery: marker)
+
+    static func makeIfRequested(session: UUID?, modelHistory: StudioModelRestrictionHistory) -> StudioPhoneReceivedSetupFixture? {
+        guard StudioPhoneLaunch.isPhone, let session,
+              ProcessInfo.processInfo.environment["STUDIO_UI_TEST_PHONE_RECEIVED_SETUP"] == "1",
+              ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:)) == session else { return nil }
+        if let current, current.session == session { return current }
+        do {
+            let fixture = try StudioPhoneReceivedSetupFixture(session: session, modelHistory: modelHistory)
+            current = fixture; return fixture
+        } catch { preconditionFailure("The offline received-setup fixture could not be created") }
+    }
+
+    private init(session: UUID, modelHistory: StudioModelRestrictionHistory) throws {
+        self.session = session; self.modelHistory = modelHistory
+        setup = try StudioSetupBundle.decode(JSONSerialization.data(withJSONObject: Self.payload()))
+    }
+
+    func owns(device: StudioDeviceStore, controller: StudioControllerStore) -> Bool {
+        self.device === device && self.controller === controller
+    }
+
+    var saved: Bool {
+        do {
+            let storedPrinter = try endpoints.read(), storedController = try ledger.read()
+            let storedCode = try printerCredentials.read(serial: setup.printer.serial)
+            let storedToken = try controllerCredentials.read(account: setup.controller.configuration.credentialAccount)
+            let storedRecord = try records.read(), expectedRecord = try StudioConnectionRecoveryRecord(setup: setup)
+            return device.endpoint == setup.printer && controller.configuration == setup.controller.configuration &&
+                storedPrinter == setup.printer && storedController.configuration == setup.controller.configuration &&
+                storedCode == setup.accessCode && storedToken == setup.controller.token && routes.value == setup.remote &&
+                storedRecord == expectedRecord && marker.marker == nil && transportRequests == 0 && controllerRequests == 0
+        } catch { return false }
+    }
+
+    @MainActor final class Routes: StudioSetupRoutePersistence {
+        var value: StudioRemoteAccess?
+        func read() throws -> StudioRemoteAccess? { value }
+        func save(_ value: StudioRemoteAccess) throws { self.value = value }
+        func remove() throws { value = nil }
+    }
+
+    private static func payload() throws -> [String: Any] {
+        let cert = Data(base64Encoded: "MIIDBTCCAe2gAwIBAgIJAPYeWqrx3ZNVMA0GCSqGSIb3DQEBCwUAMBoxGDAWBgNVBAMMD2NvbnRyb2xsZXIudGVzdDAeFw0yNjEwMTMwODE5NDBaFw0yNjEwMjAwODE5NDBaMBoxGDAWBgNVBAMMD2NvbnRyb2xsZXIudGVzdDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAK8f44XgAqSm0cxNBBd4eSwh2mUY1w2xT34zYVLnuf4yk7gbpoHKHa4O8LcTtuUag9Nc7AKVEeIbea753SOss6dku/pEGSvKdc7rhBedRYtbz13a9EcI3GtZcB4Rg1h/0w4/+gT4c0bHxlOVNmsvxeG5O1G3tBiyUlHI1TqV87SMHDWkTekhJJ3YlZa7N+ynVp3wouzdAZWxY6+iFTREyj9RCbez9evYcE5qaY6MEwbG/uKh3BR2U1wmACQyQf1H9aAmiowEGvzAwxGf/+aziOrxZ0Uiv+QczrfN0fG/W+KFWhBJmabUcczt+GNqmaqUM4K6fko6uOFjgWEtPWuJax0CAwEAAaNOMEwwGgYDVR0RBBMwEYIPY29udHJvbGxlci50ZXN0MBMGA1UdJQQMMAoGCCsGAQUFBwMBMAsGA1UdDwQEAwIFoDAMBgNVHRMBAf8EAjAAMA0GCSqGSIb3DQEBCwUAA4IBAQB0QtSsAXX2qLGHair7NIBLkqKvU6/GZZmcs4y1nnlfIdc71blpZaoDGqVKjCXGJszU+oBnRSmX+LT9tNuw3VAKv7rlnaKkH7b9EWTit4gxeTS0S+UOCpWt8rUjjajUFMHNBTXJLBQjKt34YNrwhpjEQet54ibs48FzqWZmMNqpVz2ufEEHj/KIaPKcqyU814g0u7PSCo434R0Vdb1YnF3kXFeNVuSYIbXDoityqTfIrixfOFcNBv6ubMlKZD2JyPUskgL/TN2sOkcE6rccqDPNyawbdGmHwFw7spe/1cGn9tqaJgQxrx6Cl6YJaVnAPlLRvuEINQ0EGLrXQiUpc709")!
+        let pin = StudioControllerConfiguration.sha256(cert)
+        return ["schema_version": 1, "kind": "studio_setup",
+                "printer": ["name": "Workshop H2C", "host": "192.168.1.11", "serial": "31BTEST000001", "access_code": "12345678"],
+                "controller": ["schema_version": 1, "address": "https://192.168.1.10:9443",
+                               "certificate_pem": "-----BEGIN CERTIFICATE-----\n" + cert.base64EncodedString() + "\n-----END CERTIFICATE-----",
+                               "certificate_sha256": pin, "token": "synthetic-controller-token"],
+                "remote": ["schema_version": 2, "proxy_host": "studio.example.com", "proxy_port": 443,
+                           "username": "synthetic-client-0001", "secret": String(repeating: "a", count: 64),
+                           "controller_address": "https://192.168.1.10:9443", "controller_certificate_sha256": pin,
+                           "printer_host": "192.168.1.11",
+                           "printer_serial_sha256": StudioControllerConfiguration.sha256(Data("31BTEST000001".utf8))]]
+    }
+}
+#endif

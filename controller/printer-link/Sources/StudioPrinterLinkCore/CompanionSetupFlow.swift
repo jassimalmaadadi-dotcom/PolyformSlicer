@@ -1,0 +1,690 @@
+import Foundation
+
+/// What the window shows (DESIGN.md §1.3-§1.4, screens M0-M8). Words live in `CompanionWords`.
+enum CompanionScreen: Equatable {
+    case wrongPlace, anotherCopy, olderCompanion
+    case gettingReady(CompanionReadyProblem?)
+    case code(CompanionCodeScreen)
+    case settingUp, signingOut
+    case done(awayReady: Bool)
+    case ready(CompanionReadyScreen)
+    case finishingUpdate, updateNeedsAttention
+}
+enum CompanionReadyProblem: Equatable { case offline, relayBusy }
+
+struct CompanionCodeScreen: Equatable {
+    enum Line: Equatable {
+        /// "Pair your iPad"
+        case pair
+        /// M8: "Pair your iPad again to finish."
+        case pairAgain
+        /// After a failure behind a correct code.
+        case tryAgain
+        /// Waiting for the local pairing service to advertise.
+        case starting
+        /// Local Network not allowed, or the listener cannot advertise.
+        case needsNetwork, networkUnavailable
+        /// 30 minutes of untried codes, or (guessing) too many wrong codes.
+        case paused(guessing: Bool)
+        /// After "Show a code", until the wait is over.
+        case waiting
+        /// The server consumed this code; no QR/manual code remains on screen.
+        case claimed
+    }
+    var line: Line
+    var digits: String?
+    var firstSetup: Bool
+    var scanPayload: StudioPairingScanPayload? = nil
+    /// Inert QA snapshots only: never set by the live pairing flow.
+    var scanPreview = false
+}
+
+struct CompanionReadyScreen: Equatable {
+    var status: CompanionServiceStatus
+    var printerName: String
+    var serialSuffix: String
+    var keepAwake: Bool
+}
+enum CompanionServiceStatus: Equatable, Sendable {
+    case working, printerUnreachable, awayOff, serviceUnavailable
+}
+
+/// What is on disk now (read only; the flow never writes it directly).
+enum CompanionInstallState: Equatable, Sendable {
+    case fresh
+    /// prepare-identity ran (activation.json exists); no printer yet.
+    case identityOnly
+    case installed(CompanionInstalled)
+    /// private/update.json is open (an update or a switch did not finish).
+    case updatePending
+}
+struct CompanionInstalled: Equatable, Sendable {
+    let printer: CompanionPrinter
+    let certificateSHA256: String
+    let app: String
+}
+
+/// Everything the flow needs from the outside, so tests run with fakes only.
+@MainActor protocol CompanionSetupEnvironment: AnyObject {
+    func placeVerdict() -> CompanionAppLocation.Verdict
+    func legacyCompanionPresent() -> Bool
+    func installState() -> CompanionInstallState
+    func computerName() -> String
+    func hostname() -> String?
+    var installer: any CompanionInstalling { get }
+    /// A new relay route (§4.3); the activation's canonical JSON.
+    func enroll() async throws -> Data
+    /// The pending enrollment secrets go (after they were stored, or when they are given up).
+    func enrollFinished()
+    /// At every start: a pending enrollment older than its challenge is useless (F8b).
+    func discardStaleEnrollment()
+    /// GET /studio/v3/route with this Mac's host credential.
+    func routeStatus() async -> CompanionRelayEnrollment.RouteStatus
+    /// The connector reported a 410 (route_gone) in its health file.
+    func connectorReportsRouteGone() -> Bool
+    func saveCode(serial: String, code: Data) -> SaveOutcome
+    func codeReadable(serial: String) -> Bool
+    func codeEquals(serial: String, code: Data) -> Bool
+    func deleteCode(serial: String)
+    func checkPrinter(host: String, serial: String, code: Data) async -> CompanionPrinterCheck.Result
+    func kickstartController() async
+    func controllerHealthy(within seconds: TimeInterval) async -> Bool
+    func connectorReady(within seconds: TimeInterval) async -> Bool
+    func serviceStatus() async -> CompanionServiceStatus
+    /// Today's studio_setup bundle (CompanionSetupExporter), for P7.
+    func exportSetup() async throws -> Data
+    func makeServer() -> any CompanionPairingServing
+    var keepAwake: Bool { get set }
+    func now() -> Date
+    func sleep(_ seconds: TimeInterval) async
+}
+
+/// The v3 server as the flow uses it (StudioPairingServerV3, or a fake).
+protocol CompanionPairingServing: AnyObject, Sendable {
+    func start(displayName: String, offer: StudioPairingServerV3.Offer, state: StudioPairingAdvert.State, advertise: Bool,
+               handler: @escaping StudioPairingServerV3.Handler,
+               events: @escaping @Sendable (StudioPairingServerV3.Event) -> Void) async throws -> StudioPairingSession
+    func cancel()
+}
+extension StudioPairingServerV3: CompanionPairingServing {}
+
+/// The automatic Mac setup (§3.4) and the guessing limits (§2.6), as one state machine.
+@MainActor final class CompanionSetupFlow {
+    // §2.6
+    static let firstWait: TimeInterval = 5
+    static let pauseWaits: [TimeInterval] = [30, 60, 120, 240, 480, 600]
+    static let untriedLimit: TimeInterval = 30 * 60
+    static let relayBackoff: [TimeInterval] = [10, 20, 40, 60]
+    static let healthSeconds: TimeInterval = 60
+    /// A first look before the services are started again (activate only loads what is not loaded).
+    static let quickHealthSeconds: TimeInterval = 5
+    static let connectorSeconds: TimeInterval = 30
+
+    private(set) var screen: CompanionScreen = .gettingReady(nil) { didSet { if screen != oldValue { onChange?(screen) } } }
+    var onChange: ((CompanionScreen) -> Void)?
+    /// For tests and diagnostics only; never shown, never holds a code or secret.
+    private(set) var log: [String] = []
+
+    private let env: any CompanionSetupEnvironment
+    private var server: (any CompanionPairingServing)?
+    private var generation = 0
+    private var certificatePin: String?
+    private var installed: CompanionInstalled?
+    /// M8: the screen asks for pairing (code unreadable, route gone, signed out).
+    private var asksToPair = false
+    private var firstSetup = false
+    /// Failed codes since the last human action (window open, click).
+    private var failedCodes = 0
+    private var pauses = 0
+    private var untriedSince: Date?
+    private var busy = false
+    private var closed = false
+    private var checkingStatus = false
+    private var task: Task<Void, Never>?
+
+    init(environment: any CompanionSetupEnvironment) { env = environment }
+
+    private func note(_ line: String) { log.append(line) }
+
+    // MARK: Opening
+
+    func open() {
+        guard task == nil, !closed else { return }
+        task = Task { [weak self] in await self?.evaluate(); self?.task = nil }
+    }
+
+    func evaluate() async {
+        guard !closed else { return }
+        switch env.placeVerdict() {
+        case .wrongPlace: screen = .wrongPlace; return
+        case .anotherCopy: screen = .anotherCopy; return
+        case .ok: break
+        }
+        if env.legacyCompanionPresent() { screen = .olderCompanion; return }
+        env.discardStaleEnrollment()
+        switch env.installState() {
+        case .updatePending:
+            if await recoverUpdate() { await evaluate() }
+        case let .installed(info):
+            installed = info; certificatePin = info.certificateSHA256; firstSetup = false
+            if !env.codeReadable(serial: info.printer.serial) || env.connectorReportsRouteGone() { asksToPair = true }
+            if asksToPair { await showCode() } else {
+                // A set-up Mac whose services never started (for example a first activate
+                // that needed attention) starts them again by itself (review relay #2).
+                if !(await env.controllerHealthy(within: Self.quickHealthSeconds)) { note("start_services"); _ = try? await env.installer.activate() }
+                await showReady()
+            }
+        case .fresh, .identityOnly:
+            firstSetup = true
+            await gettingReady()
+        }
+    }
+
+    // MARK: M1
+
+    private func gettingReady() async {
+        screen = .gettingReady(nil)
+        var attempt = 0
+        // One route per Mac: an enrolled activation is kept across retries of the next step.
+        var activation: Data?
+        while !Task.isCancelled {
+            do {
+                if env.installState() == .identityOnly {
+                    if await env.routeStatus() == .gone {
+                        note("route_gone_before_install")
+                        let fresh = try await env.enroll()
+                        try await env.installer.resetActivation(fresh)
+                        env.enrollFinished()
+                    }
+                } else if activation == nil {
+                    activation = try await env.enroll()
+                }
+                guard let hostname = env.hostname() else { throw CompanionInstallerFailure(code: "mac_name_invalid") }
+                certificatePin = try await env.installer.prepareIdentity(hostname: hostname, activation: activation)
+                if activation != nil { env.enrollFinished() }
+                note("identity")
+                await showCode()
+                return
+            } catch let failure as CompanionRelayEnrollment.Failure {
+                screen = .gettingReady(failure == .offline ? .offline : .relayBusy)
+                var wait = Self.relayBackoff[min(attempt, Self.relayBackoff.count - 1)]
+                if case let .retryLater(after?) = failure { wait = after }
+                attempt += 1
+                await env.sleep(wait)
+            } catch is CancellationError { return }
+            catch {
+                screen = .gettingReady(.relayBusy)
+                attempt += 1
+                await env.sleep(Self.relayBackoff[min(attempt, Self.relayBackoff.count - 1)])
+            }
+        }
+    }
+
+    // MARK: M6
+
+    private func showReady() async {
+        guard let installed else { return }
+        let mine = generation
+        let status = await env.serviceStatus()
+        guard !closed, mine == generation else { return }
+        screen = .ready(.init(status: status, printerName: Self.safeName(installed.printer.name),
+                              serialSuffix: String(installed.printer.serial.suffix(4)), keepAwake: env.keepAwake))
+    }
+
+    func refreshStatus() async {
+        guard case .ready = screen, !busy, !checkingStatus else { return }
+        checkingStatus = true
+        defer { checkingStatus = false }
+        await showReady()
+    }
+
+    func setKeepAwake(_ value: Bool) {
+        env.keepAwake = value
+        if case var .ready(model) = screen { model.keepAwake = value; screen = .ready(model) }
+    }
+
+    func pairADevice() {
+        guard !busy else { return }
+        switch screen {
+        case .ready, .done:
+            failedCodes = 0; untriedSince = nil
+            requestCode()
+        default: break
+        }
+    }
+
+    func retrySetup() {
+        switch screen {
+        case .updateNeedsAttention: open()
+        case let .code(model) where model.line == .needsNetwork || model.line == .networkUnavailable: requestCode()
+        default: break
+        }
+    }
+
+    private func requestCode() {
+        // Invalidate in-flight status checks before deferring the listener startup.
+        generation += 1
+        screen = .code(.init(line: .starting, digits: nil, firstSetup: firstSetup))
+        Task { await showCode() }
+    }
+
+    /// "Show a code" after a pause: after the growing wait when wrong codes caused it.
+    func showACode() {
+        guard case let .code(model) = screen, case let .paused(guessing) = model.line else { return }
+        failedCodes = 0; untriedSince = nil
+        guard guessing else { requestCode(); return }
+        let wait = Self.pauseWaits[min(pauses - 1, Self.pauseWaits.count - 1)]
+        screen = .code(.init(line: .waiting, digits: nil, firstSetup: firstSetup))
+        note("wait \(Int(wait))")
+        Task {
+            await env.sleep(wait)
+            await showCode()
+        }
+    }
+
+    // MARK: Codes (M2, M8)
+
+    private var codeLine: CompanionCodeScreen.Line { asksToPair ? .pairAgain : .pair }
+
+    private func showCode(line: CompanionCodeScreen.Line? = nil) async {
+        guard !closed else { return }
+        generation += 1
+        let mine = generation
+        stopServer()
+        screen = .code(.init(line: .starting, digits: nil, firstSetup: firstSetup))
+        guard let pin = certificatePin else { await evaluate(); return }
+        if untriedSince == nil { untriedSince = env.now() }
+        let server = env.makeServer(); self.server = server
+        let offer = StudioPairingServerV3.Offer(certificateSHA256: pin, printerSerialSHA256: installed.map { StudioPairingV3.sha256Hex(Data($0.printer.serial.utf8)) })
+        let state: StudioPairingAdvert.State = installed == nil ? .new : .ready
+        let shownLine = line ?? codeLine
+        do {
+            let session = try await server.start(displayName: Self.safeName(env.computerName()), offer: offer, state: state, advertise: true,
+                handler: { [weak self] message, progress in
+                    guard let self else { return .failed(.setupFailed) }
+                    return await self.handle(message, progress: progress, generation: mine)
+                }, events: { [weak self] event in
+                    Task { @MainActor in self?.serverEvent(event, generation: mine) }
+                })
+            guard mine == generation else { server.cancel(); return }
+            guard let digits = CompanionPairingCode.display(session.sixDigitCode),
+                  let scan = StudioPairingScanPayload(sessionID: session.sessionID, code: session.sixDigitCode) else {
+                server.cancel()
+                screen = .code(.init(line: .networkUnavailable, digits: nil, firstSetup: firstSetup))
+                return
+            }
+            // A fast client can claim the offer as soon as Bonjour advertises it.
+            if case let .code(model) = screen, model.line == .claimed { return }
+            if screen == .settingUp { return }
+            screen = .code(.init(line: shownLine, digits: digits, firstSetup: firstSetup, scanPayload: scan))
+        } catch {
+            guard mine == generation else { return }
+            showNetworkFailure()
+        }
+    }
+
+    /// The app became active again (for example after System Settings): try again.
+    func becameActive() {
+        if case let .code(model) = screen, model.line == .needsNetwork { retrySetup() }
+    }
+
+    private func showNetworkFailure() {
+        if case let .code(model) = screen, model.line == .needsNetwork { return }
+        screen = .code(.init(line: .networkUnavailable, digits: nil, firstSetup: firstSetup))
+    }
+
+    private func stopServer() {
+        server?.cancel()
+        server = nil
+    }
+
+    func close() {
+        closed = true
+        generation += 1
+        stopServer()
+        task?.cancel()
+        if case .code = screen { screen = .code(.init(line: .starting, digits: nil, firstSetup: firstSetup)) }
+    }
+
+    private func serverEvent(_ event: StudioPairingServerV3.Event, generation mine: Int) {
+        guard mine == generation else { return }
+        switch event {
+        case .waiting: break
+        case .claimed:
+            // The authenticated exchange continues; remove only the consumed display material.
+            if case var .code(model) = screen {
+                model.scanPayload = nil; model.digits = nil; model.line = .claimed; screen = .code(model)
+            }
+        case .localNetworkDenied:
+            screen = .code(.init(line: .needsNetwork, digits: nil, firstSetup: firstSetup))
+        case .settingUp:
+            screen = .settingUp
+        case let .finished(outcome):
+            server = nil
+            generation += 1
+            finished(outcome)
+        }
+    }
+
+    private func finished(_ outcome: StudioPairingServerV3.Outcome) {
+        note("outcome \(outcome)")
+        switch outcome {
+        case .received, .sentWithoutReceipt:
+            if lastReplySucceeded {
+                failedCodes = 0; pauses = 0; untriedSince = nil; asksToPair = false
+                firstSetup = false
+                screen = .done(awayReady: lastAwayReady)
+            } else { Task { await afterFailure() } }
+        case .sentFailure, .broken:
+            // A failure behind a correct code does not count toward the guessing limits.
+            Task { await afterFailure() }
+        case .expired(tried: false):
+            if let since = untriedSince, env.now().timeIntervalSince(since) >= Self.untriedLimit {
+                screen = .code(.init(line: .paused(guessing: false), digits: nil, firstSetup: firstSetup))
+            } else { requestCode() }
+        case .expired(tried: true), .usedUp, .unavailable(tried: true):
+            // A code that stopped being visible after wrong tries is a failed code too (review protocol #1).
+            failedCode()
+        case .cancelled, .unavailable(tried: false): showNetworkFailure()
+        }
+    }
+
+    /// §2.6: after the first failed code a short wait and one new code; after the second, a pause.
+    private func failedCode() {
+        failedCodes += 1; untriedSince = nil
+        if failedCodes >= 2 {
+            pauses += 1
+            screen = .code(.init(line: .paused(guessing: true), digits: nil, firstSetup: firstSetup))
+        } else {
+            screen = .code(.init(line: .waiting, digits: nil, firstSetup: firstSetup))
+            Task {
+                let mine = self.generation
+                await env.sleep(Self.firstWait)
+                guard mine == self.generation else { return }
+                await showCode()
+            }
+        }
+    }
+
+    /// After a failed session. The setup cap can end the session while the installer still
+    /// runs, so the new code waits for it; then the records on disk are the truth (an open
+    /// journal is recovered first). Review protocol #3 and #4, relay #3.
+    private func afterFailure() async {
+        let mine = generation
+        if let running { screen = .settingUp; _ = await running.value }
+        guard mine == generation, await reloadInstalled(), mine == generation else { return }
+        await showCode(line: .tryAgain)
+    }
+
+    /// Reads back what the Mac is set up for. False while an update journal stays open (M7).
+    private func reloadInstalled() async -> Bool {
+        if env.installState() == .updatePending, !(await recoverUpdate()) { return false }
+        if case let .installed(info) = env.installState() { installed = info; certificatePin = info.certificateSHA256 }
+        return !closed
+    }
+
+    private func recoverUpdate() async -> Bool {
+        screen = .finishingUpdate
+        note("recover")
+        try? await env.installer.recoverUpdate()
+        guard !closed else { return false }
+        if env.installState() == .updatePending {
+            screen = .updateNeedsAttention
+            return false
+        }
+        return true
+    }
+
+    // MARK: The handoff (§3.4)
+
+    private var lastReplySucceeded = false
+    private var lastAwayReady = false
+    /// The handler that is setting the Mac up now; it can outlive its session (setup cap).
+    private var running: Task<StudioPairingServerV3.Reply, Never>?
+
+    private func handle(_ message: StudioPairingHandoffMessage, progress: @escaping @Sendable (StudioPairingRecord.Stage) -> Void,
+                        generation mine: Int) async -> StudioPairingServerV3.Reply {
+        guard !closed, mine == generation else { return .failed(.setupFailed) }
+        guard !busy else { return .failed(.busy) }
+        busy = true; lastReplySucceeded = false
+        let work = Task { await self.setUp(message, progress: progress) }
+        running = work
+        let reply = await work.value
+        running = nil; busy = false
+        if case .setup = reply { lastReplySucceeded = true }
+        return reply
+    }
+
+    /// The services must answer before an iPad is told "All set". A Mac whose services never
+    /// started (or were unloaded) gets them started again; activate is idempotent (review relay #2).
+    private func servicesRunning() async -> Bool {
+        if await env.controllerHealthy(within: Self.quickHealthSeconds) { return true }
+        note("start_services")
+        _ = try? await env.installer.activate()
+        guard await env.controllerHealthy(within: Self.healthSeconds) else { note("unhealthy"); return false }
+        return true
+    }
+
+    private func setUp(_ message: StudioPairingHandoffMessage, progress: @escaping @Sendable (StudioPairingRecord.Stage) -> Void) async -> StudioPairingServerV3.Reply {
+        guard let printer = message.printer else {
+            // "I have no printer; give me yours": only a Mac that is set up and can read its code.
+            guard let installed, env.codeReadable(serial: installed.printer.serial) else { note("needs_printer"); return .failed(.needsPrinter) }
+            if let failure = await rerouteIfGone() { return failure }
+            guard await servicesRunning() else { return .failed(.setupFailed) }
+            return await export(awayCheck: false)
+        }
+        let target = CompanionPrinter(name: printer.name, host: printer.host, serial: printer.serial)
+        guard let installed else { return await firstInstall(target, printer.accessCode, progress: progress) }
+        let current = installed.printer
+        if target.serial != current.serial {
+            // A switch must be confirmed on the iPad; a UI bug can't switch silently.
+            guard message.confirmsSwitch else { note("needs_switch"); return .failed(.needsSwitch) }
+        }
+        let sameCode = env.codeEquals(serial: target.serial, code: printer.accessCode)
+        if target.serial == current.serial && target.host == current.host && sameCode {
+            note("unchanged")
+            if let failure = await rerouteIfGone() { return failure }
+            guard await servicesRunning() else { return .failed(.setupFailed) }
+            return await export(awayCheck: false)
+        }
+        // Any change: the printer itself must accept this code first (F2). Nothing is written before.
+        progress(.checking)
+        if let refusal = await check(target, printer.accessCode) { return refusal }
+        progress(.saving)
+        if !sameCode, let failure = save(target.serial, printer.accessCode) { return failure }
+        let moved = CompanionInstalled(printer: target, certificateSHA256: installed.certificateSHA256, app: installed.app)
+        do {
+            if target.serial != current.serial {
+                progress(.preparing); note("retarget switch")
+                try await env.installer.retarget(target, rotate: true)
+                // Committed: from here the Mac passes along `target`, whatever happens next
+                // (the next offer names it; review protocol #4).
+                self.installed = moved
+                // The old item goes only after the switch committed and the Mac is healthy.
+                progress(.checking)
+                guard await env.controllerHealthy(within: Self.healthSeconds) else { note("unhealthy"); return .failed(.setupFailed) }
+                env.deleteCode(serial: current.serial)
+            } else if target.host != current.host {
+                progress(.preparing); note("retarget host")
+                try await env.installer.retarget(target, rotate: false)
+                self.installed = moved
+            } else {
+                note("kickstart"); progress(.starting)
+                await env.kickstartController()
+                guard await servicesRunning() else { return .failed(.setupFailed) }
+            }
+        } catch { note("installer_failed"); return .failed(.setupFailed) }
+        self.installed = moved
+        if let failure = await rerouteIfGone() { return failure }
+        return await export(awayCheck: false)
+    }
+
+    private func firstInstall(_ target: CompanionPrinter, _ code: Data, progress: @escaping @Sendable (StudioPairingRecord.Stage) -> Void) async -> StudioPairingServerV3.Reply {
+        progress(.checking)
+        if let refusal = await check(target, code) { return refusal }
+        progress(.saving)
+        if let failure = save(target.serial, code) { return failure }
+        do {
+            progress(.preparing); note("prepare_printer")
+            try await env.installer.preparePrinter(target)
+            progress(.starting); note("activate")
+            guard try await env.installer.activate() else { return .failed(.setupFailed) }
+        } catch { note("installer_failed"); return .failed(.setupFailed) }
+        progress(.checking)
+        guard await env.controllerHealthy(within: Self.healthSeconds) else { note("unhealthy"); return .failed(.setupFailed) }
+        if case let .installed(info) = env.installState() { installed = info } else {
+            installed = CompanionInstalled(printer: target, certificateSHA256: certificatePin ?? "", app: "")
+        }
+        // The route check runs before every export, the first one too (review relay #4).
+        if let failure = await rerouteIfGone() { return failure }
+        return await export(awayCheck: true)
+    }
+
+    private func check(_ target: CompanionPrinter, _ code: Data) async -> StudioPairingServerV3.Reply? {
+        switch await env.checkPrinter(host: target.host, serial: target.serial, code: code) {
+        case .accepted: note("printer_accepted"); return nil
+        case .refused: note("printer_refused"); return .failed(.printerRefused)
+        case .unreachable: note("printer_unreachable"); return .failed(.printerUnreachable)
+        }
+    }
+
+    private func save(_ serial: String, _ code: Data) -> StudioPairingServerV3.Reply? {
+        let outcome = env.saveCode(serial: serial, code: code)
+        note("save \(outcome)")
+        switch outcome {
+        case .created, .unchanged, .replaced: return nil
+        case .invalidInput: return .failed(.printerRefused)
+        case .unavailable, .savedButUnreadable: return .failed(.codeNotSaved)
+        }
+    }
+
+    /// A route the relay no longer has (410): move to a new one inside this pairing.
+    private func rerouteIfGone() async -> StudioPairingServerV3.Reply? {
+        guard await env.routeStatus() == .gone else { return nil }
+        note("reroute")
+        do {
+            let fresh = try await env.enroll()
+            try await env.installer.reroute(fresh)
+            env.enrollFinished()
+            return nil
+        } catch {
+            // The new route's secrets don't stay on disk; the next pairing enrolls again (review F8b).
+            env.enrollFinished()
+            return .failed(.setupFailed)
+        }
+    }
+
+    private func export(awayCheck: Bool) async -> StudioPairingServerV3.Reply {
+        lastAwayReady = await env.connectorReady(within: awayCheck ? Self.connectorSeconds : 0)
+        do {
+            let data = try await env.exportSetup()
+            note("export")
+            return .setup(data)
+        } catch { note("export_failed"); return .failed(.codeNotSaved) }
+    }
+
+    // MARK: Sign Out All Devices
+
+    /// New controller token and gateway secret, same printer; then M8 so this iPad pairs again.
+    func signOutAll() async -> Bool {
+        guard case .ready = screen, let installed, !busy else { return false }
+        busy = true; defer { busy = false }
+        generation += 1
+        stopServer()
+        screen = .signingOut
+        do { try await env.installer.retarget(installed.printer, rotate: true) }
+        catch {
+            note("sign_out_failed")
+            if await reloadInstalled() { await showReady() }
+            return false
+        }
+        note("signed_out")
+        asksToPair = true; failedCodes = 0; untriedSince = nil
+        await showCode()
+        return true
+    }
+
+    // MARK: Helpers
+
+    static func safeName(_ value: String) -> String {
+        var name = ""
+        for character in value.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard !character.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { continue }
+            guard name.utf8.count + String(character).utf8.count <= 80 else { break }
+            name.append(character)
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Studio Mac" : trimmed
+    }
+}
+
+extension StudioPairingV3 {
+    static func sha256Hex(_ data: Data) -> String { sha256(data).map { String(format: "%02x", $0) }.joined() }
+}
+
+/// Every word the Mac window shows (§1.3-§1.4). Plain English, no technical terms.
+enum CompanionWords {
+    static let appName = "PolyformSlicer Companion"
+    static let wrongPlace = "Move \(appName) to your Applications folder, then open it again."
+    static let anotherCopy = "Another copy of \(appName) is set up on this Mac. Open that one instead."
+    static let olderCompanion = "This Mac has an existing Companion setup. Open that copy to use your saved pairing."
+    static let quit = "Quit"
+    static let gettingReady = "Getting ready…"
+    static let offline = "\(appName) can't reach the internet. It keeps trying."
+    static let relayBusy = "\(appName) can't finish setting up right now. It keeps trying."
+    static let pairHeading = "Pair your iPhone or iPad"
+    static let pairAgain = "Pair your device again"
+    static let tryAgain = "Try pairing again"
+    static let typeCode = "In PolyformSlicer, choose Pair your Mac and enter this code."
+    static let scanCode = "Or tap Scan your Mac"
+    static let manualCode = "Six-digit code"
+    static let startingCode = "Getting a pairing code…"
+    static let pairing = "Pairing with your device…"
+    static let sameWiFi = "Keep your Mac and mobile device on the same local network."
+    static let allowPrompt = "If macOS asks for Local Network access, click Allow."
+    static let needsNetwork = "Allow Local Network access for PolyformSlicer Companion in System Settings."
+    static let networkUnavailable = "Pairing couldn’t start. Connect this Mac to your local network, then try again."
+    static let openSettings = "Open System Settings"
+    static let tryAgainAction = "Try Again"
+    static let paused = "Pairing is paused"
+    static let tooManyWrong = "Too many incorrect codes were entered."
+    static let newCodeSoon = "Wait for a new code to appear."
+    static let showCode = "Show a code"
+    static let settingUp = "Setting up your printer connection…"
+    static let keepOpen = "Keep this window open until setup finishes."
+    static let allSet = "Device paired"
+    static let worksEverywhere = "You can connect through this Mac on your local network or from another network."
+    static let worksAtHome = "You can connect through this Mac on your local network."
+    static let keepOn = "Keep this Mac awake and connected. Keep Mac laptops open and plugged in."
+    static let awayLater = "Non-local access is currently unavailable."
+    static let done = "Done"
+    static let pairADevice = "Pair a device"
+    static let localAccess = "Local access"
+    static let nonLocalAccess = "Non-local access"
+    static let available = "Available"
+    static let unavailable = "Unavailable"
+    static let connectPrinter = "Check that your printer is on and connected to the same network as this Mac."
+    static let connectMac = "Check this Mac’s internet connection for non-local access."
+    static let checkService = "Quit and reopen the Companion to reconnect the service."
+    static let checkStatus = "Check Again"
+    static let keepAwake = "Keep this Mac awake while plugged in"
+    static let finishingUpdate = "Finishing an update…"
+    static let updateNeedsAttention = "The update couldn’t finish."
+    static let tryUpdate = "Try finishing the update again."
+    static let signOutMenu = "Sign Out All Devices…"
+    static let signOutTitle = "Sign out all devices?"
+    static let signOutMessage = "Every iPhone or iPad paired with this Mac will need to pair again."
+    static let signOutFailure = "Couldn’t sign out all devices."
+    static let signOut = "Sign Out"
+    static let signingOut = "Signing out devices…"
+    static let cancel = "Cancel"
+
+    static var all: [String] {
+        [appName, wrongPlace, anotherCopy, olderCompanion, quit, gettingReady, offline, relayBusy, pairHeading, pairAgain, tryAgain, typeCode,
+         scanCode, manualCode, startingCode, pairing, sameWiFi, allowPrompt, needsNetwork, networkUnavailable, openSettings, tryAgainAction,
+         paused, tooManyWrong, newCodeSoon, showCode, settingUp, keepOpen, allSet, worksEverywhere, worksAtHome, keepOn, awayLater,
+         done, pairADevice, localAccess, nonLocalAccess, available, unavailable, connectPrinter,
+         connectMac, checkService, checkStatus, keepAwake, finishingUpdate, updateNeedsAttention, tryUpdate,
+         signOutMenu, signOutTitle, signOutMessage, signOutFailure, signOut, signingOut, cancel]
+    }
+}

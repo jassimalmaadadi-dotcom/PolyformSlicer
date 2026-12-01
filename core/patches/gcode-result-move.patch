@@ -1,0 +1,21 @@
+--- a/src/libslic3r/GCode.cpp
++++ b/src/libslic3r/GCode.cpp
+@@ -1983,7 +1983,17 @@
+ 
+ 
+     if (result != nullptr) {
+-        *result = std::move(m_processor.extract_result());
++        auto &&source = m_processor.extract_result();
++        if (result != &source) {
++            auto transferred_moves = std::move(source.moves);
++            try {
++                *result = source;
++            } catch (...) {
++                source.moves = std::move(transferred_moves);
++                throw;
++            }
++            result->moves = std::move(transferred_moves);
++        }
+         // set the filename to the correct value
+         result->filename = path;
+     }

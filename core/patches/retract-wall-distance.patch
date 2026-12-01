@@ -1,0 +1,114 @@
+--- a/src/libslic3r/AABBTreeLines.hpp
++++ b/src/libslic3r/AABBTreeLines.hpp
+@@ -357,6 +357,8 @@
+     const LineType &get_line(size_t line_idx) const { return lines[line_idx]; }
+ 
+     const std::vector<LineType> &get_lines() const { return lines; }
++
++    const AABBTreeIndirect::Tree<2, Scalar> &get_tree() const { return tree; }
+ };
+ 
+ }} // namespace Slic3r::AABBTreeLines
+--- a/src/libslic3r/GCode/RetractWhenCrossingPerimeters.cpp
++++ b/src/libslic3r/GCode/RetractWhenCrossingPerimeters.cpp
+@@ -6,6 +6,9 @@
+ #include "../Polygon.hpp"
+ #include "./Utils.hpp"
+ #include <algorithm>
++#include <cassert>
++#include <cmath>
++#include <limits>
+ #include <vector>
+ 
+ #include "RetractWhenCrossingPerimeters.hpp"
+@@ -14,6 +17,81 @@
+ 
+ namespace Slic3r {
+ 
++namespace {
++
++// The distance from a point to the nearest wall line of the layer: the number
++// LinesDistancer::distance_from_lines<false>() returns, found without measuring every line.
++//
++// The shared tree search asks Eigen's AlignedBox<coord_t>::squaredExteriorDistance() how far
++// a node's box is from the point. coord_t has 32 bits, so that square overflows for every box
++// farther than 46340 units (0.46 mm), no box can be ruled out, and each query measures nearly
++// every line of the layer. Here the box distance is computed in double, which is exact for
++// these coordinates. Every line is still measured by the same function, so the minimum, and
++// with it every decision made from it, is the same.
++struct NearestWall
++{
++    using Tree = AABBTreeIndirect::Tree<2, coord_t>;
++
++    const Tree &tree;
++    const AABBTreeLines::detail::IndexedLinesDistancer<Line, Tree, Vec2d> measure;
++    double best = std::numeric_limits<double>::infinity();
++
++    NearestWall(const AABBTreeLines::LinesDistancer<Line> &distancer, const Vec2d &origin)
++        : tree(distancer.get_tree()), measure{distancer.get_lines(), distancer.get_tree(), origin} {}
++
++    double box_distance(const Tree::BoundingBox &box) const
++    {
++        double sqr = 0.;
++        for (int k = 0; k < 2; ++k) {
++            const double lo = double(box.min()[k]), hi = double(box.max()[k]), p = measure.origin[k];
++            if (lo > p)
++                sqr += (lo - p) * (lo - p);
++            else if (p > hi)
++                sqr += (p - hi) * (p - hi);
++        }
++        return sqr;
++    }
++
++    // A box is skipped only when it is clearly farther than the nearest line found so far.
++    // The margin is many orders above the rounding of a line measurement, so no line that
++    // could lower the minimum is ever skipped.
++    bool can_hold_nearer(double box_sqr) const { return box_sqr <= best * (1. + 1e-9) + 1.; }
++
++    void visit(size_t node_idx)
++    {
++        const auto &node = tree.node(node_idx);
++        assert(node.is_valid());
++        if (node.is_leaf()) {
++            double sqr;
++            measure.closest_point_to_origin(node.idx, sqr);
++            if (sqr < best)
++                best = sqr;
++            return;
++        }
++        const size_t left = node_idx * 2 + 1, right = left + 1;
++        const double left_sqr = box_distance(tree.node(left).bbox), right_sqr = box_distance(tree.node(right).bbox);
++        // The nearer box first: it is the likelier to shrink the search.
++        if (left_sqr < right_sqr) {
++            if (can_hold_nearer(left_sqr)) visit(left);
++            if (can_hold_nearer(right_sqr)) visit(right);
++        } else {
++            if (can_hold_nearer(right_sqr)) visit(right);
++            if (can_hold_nearer(left_sqr)) visit(left);
++        }
++    }
++};
++
++double nearest_wall_distance(const AABBTreeLines::LinesDistancer<Line> &distancer, const Point &point)
++{
++    if (distancer.get_tree().empty())
++        return std::numeric_limits<double>::infinity();
++    NearestWall search(distancer, point.cast<double>());
++    search.visit(0);
++    return std::sqrt(search.best);
++}
++
++} // namespace
++
+ bool RetractWhenCrossingPerimeters::travel_cross_perimeters(const Layer &layer, const Polyline &travel)
+ {
+     if (!cross_perimeters_flag) {
+@@ -163,7 +241,7 @@
+     double consecutive_near_wall_length = 0.;
+     while (true) {
+         // 复用当前层墙线的 AABB Tree，查询喷嘴中心到最近墙中心线的距离。
+-        const double wall_distance = m_aabbtree_lines_distancer.distance_from_lines<false>(sample_point.cast<coord_t>());
++        const double wall_distance = nearest_wall_distance(m_aabbtree_lines_distancer, sample_point.cast<coord_t>());
+         const bool sample_near_wall = wall_distance <= wall_proximity_distance;
+         if (sample_near_wall) {
+             // 从远墙进入近墙区域时从零开始；连续近墙时累计上一步的路径长度。

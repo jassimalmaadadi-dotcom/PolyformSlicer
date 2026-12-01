@@ -1,0 +1,31 @@
+--- a/src/libslic3r/Fill/Fill.cpp
++++ b/src/libslic3r/Fill/Fill.cpp
+@@ -5,6 +5,9 @@
+ #include "../ClipperUtils.hpp"
+ #include "../Geometry.hpp"
+ #include "../Layer.hpp"
++#include <tbb/parallel_for.h>
++#include <tbb/blocked_range.h>
++
+ #include "../Print.hpp"
+ #include "../PrintConfig.hpp"
+ #include "../Surface.hpp"
+@@ -794,9 +797,17 @@
+ 		if (surface_fill.params.pattern == ipGrid || surface_fill.params.pattern == ipFloatingConcentric)
+ 			params.can_reverse = false;
+ 		LayerRegion* layerm = this->m_regions[surface_fill.region_id];
++		// Each island's share of the no-overlap area depends on that island alone. On a layer with
++		// thousands of islands these intersections were most of the layer's time, one after another:
++		// they are worked out side by side here and used below in the original order.
++		std::vector<ExPolygons> no_overlap_by_island(surface_fill.expolygons.size());
++		tbb::parallel_for(tbb::blocked_range<size_t>(0, surface_fill.expolygons.size()), [&surface_fill, &no_overlap_by_island](const tbb::blocked_range<size_t> &range) {
++			for (size_t island = range.begin(); island < range.end(); ++ island)
++				no_overlap_by_island[island] = intersection_ex(surface_fill.no_overlap_expolygons, ExPolygons() = {surface_fill.expolygons[island]}, ApplySafetyOffset::Yes);
++		});
+ 		for (ExPolygon& expoly : surface_fill.expolygons) {
+ 
+-      f->no_overlap_expolygons = intersection_ex(surface_fill.no_overlap_expolygons, ExPolygons() = {expoly}, ApplySafetyOffset::Yes);
++      f->no_overlap_expolygons = std::move(no_overlap_by_island[&expoly - surface_fill.expolygons.data()]);
+             if (params.symmetric_infill_y_axis) {
+                 params.symmetric_y_axis = f->extended_object_bounding_box().center().x();
+                 expoly.symmetric_y(params.symmetric_y_axis);

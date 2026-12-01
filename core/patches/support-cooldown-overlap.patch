@@ -1,0 +1,34 @@
+diff --git a/src/libslic3r/Support/SupportCommon.cpp b/src/libslic3r/Support/SupportCommon.cpp
+index b41d049..92d446f 100644
+--- a/src/libslic3r/Support/SupportCommon.cpp
++++ b/src/libslic3r/Support/SupportCommon.cpp
+@@ -2732,11 +2732,28 @@ void generate_support_toolpaths(
+                             entity->polygons_covered_by_width(polygons, 0.f);
+                         }
+                     };
++                // Two areas whose boxes stay apart cannot overlap, so only the pairs whose boxes meet get the
++                // full test. Each extrusion gets the answer overlaps() gives, without clipping every pair
++                // (that was most of this function's time on tree supports).
++                const ExPolygons &cooldown = cooldown_areas[support_layer_id];
++                std::vector<BoundingBox> cooldown_boxes;
++                cooldown_boxes.reserve(cooldown.size());
++                for (const ExPolygon &area : cooldown)
++                    cooldown_boxes.emplace_back(get_extents(area.contour));
++                const auto overlaps_cooldown = [&cooldown, &cooldown_boxes](const ExPolygons &covered) {
++                    for (const ExPolygon &piece : covered) {
++                        const BoundingBox box = get_extents(piece.contour);
++                        for (size_t area = 0; area < cooldown.size(); ++ area)
++                            if (box.overlap(cooldown_boxes[area]) && piece.overlaps(cooldown[area]))
++                                return true;
++                    }
++                    return false;
++                };
+                 std::function<void(ExtrusionEntitiesPtr &)> setOverhangDegreeImpl = [&](ExtrusionEntitiesPtr &entities) {
+                     for (auto entityPtr : entities) {
+                         Polygons polygons;
+                         polygonsCoveredByWidth(entityPtr, polygons);
+-                        if (overlaps(to_expolygons(std::move(polygons)), cooldown_areas[support_layer_id])) {
++                        if (overlaps_cooldown(to_expolygons(std::move(polygons)))) {
+                             if (ExtrusionEntityCollection *collection = dynamic_cast<ExtrusionEntityCollection *>(entityPtr)) {
+                                 setOverhangDegreeImpl(collection->entities);
+                             } else if (ExtrusionPath *path = dynamic_cast<ExtrusionPath *>(entityPtr)) {

@@ -1,0 +1,4 @@
+# Install into a dedicated remote-carrier runtime; do not change the live host.
+websockets==17.2
+# Optional direct QUIC link (remote_direct); without it the connector stays relay-only.
+aioquic==1.7.2

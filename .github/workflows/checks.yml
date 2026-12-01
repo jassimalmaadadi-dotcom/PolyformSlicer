@@ -1,0 +1,60 @@
+name: Beta source checks
+on: [push, pull_request]
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.12'
+      - run: python -B scripts/release/check_project.py
+      - run: python -B -m unittest discover -s scripts/release
+      - name: Materialize and verify a clean source directory
+        run: |
+          python -B scripts/release/public_source.py export "$RUNNER_TEMP/polyform-source"
+          python -B scripts/release/public_source.py verify "$RUNNER_TEMP/polyform-source"
+          python -B "$RUNNER_TEMP/polyform-source/scripts/release/check_project.py"
+  offline:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '22'
+      - run: python -m pip install -r controller/requirements-offline-test.txt
+      - run: npm ci --prefix controller/cloudflare --ignore-scripts --no-audit --no-fund
+      - name: Run offline suites with the local Worker
+        env:
+          STUDIO_MINIFLARE_NODE_MODULES: ${{ github.workspace }}/controller/cloudflare/node_modules
+          STUDIO_E2E_STATE_ROOT: ${{ runner.temp }}/relay-fixture
+        run: |
+          mkdir -p "$STUDIO_E2E_STATE_ROOT"
+          STUDIO_COMPANION_PYTHON="$(command -v python)" python -B scripts/check.py
+  windows-source:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --only-binary=:all: -r controller/windows/requirements.txt
+      - run: python -B -m unittest discover -s controller/windows/tests

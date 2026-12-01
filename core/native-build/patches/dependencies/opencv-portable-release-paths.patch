@@ -1,0 +1,92 @@
+--- a/cmake/OpenCVUtils.cmake
++++ b/cmake/OpenCVUtils.cmake
+@@ -944,6 +944,12 @@
+ set(OPENCV_BUILD_INFO_STR "" CACHE INTERNAL "")
+ function(ocv_output_status msg)
+   message(STATUS "${msg}")
++  # Keep configure logs complete. Runtime build information does not need the
++  # host's SDK, compiler, dependency, install or build-directory paths.
++  string(REPLACE "\\" "/" path_probe "${msg}")
++  if(path_probe MATCHES [[(^|[ =":'(,]|-[FIL])(/[^ /]|[A-Za-z]:/)]])
++    return()
++  endif()
+   string(REPLACE "\\" "\\\\" msg "${msg}")
+   string(REPLACE "\"" "\\\"" msg "${msg}")
+   string(REGEX REPLACE "^\n+|\n+$" "" msg "${msg}")
+--- a/modules/core/CMakeLists.txt
++++ b/modules/core/CMakeLists.txt
+@@ -177,27 +177,8 @@
+ set(OPENCV_DATA_CONFIG_FILE "${CMAKE_BINARY_DIR}/opencv_data_config.hpp")
+ set(OPENCV_DATA_CONFIG_STR "")
+
+-if(CMAKE_INSTALL_PREFIX)
+-  set(OPENCV_DATA_CONFIG_STR "${OPENCV_DATA_CONFIG_STR}
+-#define OPENCV_INSTALL_PREFIX \"${CMAKE_INSTALL_PREFIX}\"
+-")
+-endif()
+-if(OPENCV_OTHER_INSTALL_PATH)
+-  set(OPENCV_DATA_CONFIG_STR "${OPENCV_DATA_CONFIG_STR}
+-#define OPENCV_DATA_INSTALL_PATH \"${OPENCV_OTHER_INSTALL_PATH}\"
+-")
+-endif()
+-
+-set(OPENCV_DATA_CONFIG_STR "${OPENCV_DATA_CONFIG_STR}
+-#define OPENCV_BUILD_DIR \"${CMAKE_BINARY_DIR}\"
+-")
+-
+-file(RELATIVE_PATH SOURCE_DIR_RELATIVE ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+-set(OPENCV_DATA_CONFIG_STR "${OPENCV_DATA_CONFIG_STR}
+-#define OPENCV_DATA_BUILD_DIR_SEARCH_PATHS \\
+-    \"${SOURCE_DIR_RELATIVE}/\"
+-")
+-
++# Packaged static libraries retain relative installed lookup and the runtime
++# path overrides in findDataFile; compile no build or install prefix fallback.
+ if(WIN32)
+   file(RELATIVE_PATH INSTALL_DATA_DIR_RELATIVE "${CMAKE_INSTALL_PREFIX}/${OPENCV_BIN_INSTALL_PATH}" "${CMAKE_INSTALL_PREFIX}/${OPENCV_OTHER_INSTALL_PATH}")
+ else()
+--- a/modules/core/src/utils/datafile.cpp
++++ b/modules/core/src/utils/datafile.cpp
+@@ -68,7 +68,9 @@
+     _getDataSearchSubDirectory().push_back(subdir);
+ }
+
+-#if OPENCV_HAVE_FILESYSTEM_SUPPORT
++#if OPENCV_HAVE_FILESYSTEM_SUPPORT && \
++    ((defined(OPENCV_BUILD_DIR) && defined(OPENCV_DATA_BUILD_DIR_SEARCH_PATHS)) || \
++     (defined(OPENCV_INSTALL_PREFIX) && defined(OPENCV_DATA_INSTALL_PATH)))
+ static bool isPathSep(char c)
+ {
+     return c == '/' || c == '\\';
+@@ -281,6 +283,7 @@
+
+     // Steps: 4, 5, 6
+     cv::String cwd = utils::fs::getcwd();
++#if defined OPENCV_BUILD_DIR && defined OPENCV_DATA_BUILD_DIR_SEARCH_PATHS
+     cv::String build_dir(OPENCV_BUILD_DIR);
+     bool has_tested_build_directory = false;
+     if (isSubDirectory(build_dir, cwd) || isSubDirectory(utils::fs::canonical(build_dir), utils::fs::canonical(cwd)))
+@@ -303,6 +306,7 @@
+         }
+         has_tested_build_directory = true;
+     }
++#endif
+
+     cv::String source_dir;
+     cv::String try_source_dir = cwd;
+@@ -341,6 +345,7 @@
+         CV_LOG_INFO(NULL, "Can't detect module binaries location");
+     }
+
++#if defined OPENCV_BUILD_DIR && defined OPENCV_DATA_BUILD_DIR_SEARCH_PATHS
+     if (!has_tested_build_directory &&
+         (isSubDirectory(build_dir, module_path) || isSubDirectory(utils::fs::canonical(build_dir), utils::fs::canonical(module_path)))
+     )
+@@ -362,6 +367,7 @@
+             }
+         }
+     }
++#endif
+
+ #if defined OPENCV_INSTALL_DATA_DIR_RELATIVE
+     if (!module_path.empty())  // require module path

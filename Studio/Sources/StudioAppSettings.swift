@@ -1,0 +1,335 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum StudioAppearance: String, CaseIterable, Identifiable {
+    case system = "System", light = "Light", dark = "Dark"
+    var id: String { rawValue }
+    var colorScheme: ColorScheme? {
+        switch self { case .system: return nil; case .light: return .light; case .dark: return .dark }
+    }
+    static var storageKey: String {
+        let session = ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:))
+        return "studio.appearance" + (session.map { "." + $0.uuidString } ?? "")
+    }
+}
+
+struct StudioAboutNoticeButton: View {
+    @State private var showsAbout = false
+
+    var body: some View {
+        Button("License and credits") { showsAbout = true }
+            .accessibilityIdentifier("app.settings.license")
+            .studioAboutNotice(isPresented: $showsAbout)
+    }
+}
+
+private struct StudioAboutNotice: ViewModifier {
+    @Binding var isPresented: Bool
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
+        content.alert("About PolyformSlicer", isPresented: $isPresented) {
+            Button("View license") {
+                if let license = URL(string: "https://www.gnu.org/licenses/agpl-3.0.html") {
+                    openURL(license)
+                }
+            }
+            Button("Done", role: .cancel) {}
+        } message: {
+            Text("""
+            \(StudioBuildInfo.label)
+
+            © 2026 PolyformSlicer contributors.
+            Includes Bambu Studio, based on PrusaSlicer and Slic3r.
+            You may share and modify this software under GNU AGPL v3. No warranty.
+            """)
+        }
+    }
+}
+
+extension View {
+    func studioAboutNotice(isPresented: Binding<Bool>) -> some View {
+        modifier(StudioAboutNotice(isPresented: isPresented))
+    }
+}
+
+/// App preferences are separate from the model's print/process settings.
+/// Opening this page never connects, requests permissions or sends commands.
+struct StudioAppSettings: View {
+    @ObservedObject var model: StudioModel
+    @ObservedObject var device: StudioDeviceStore
+    @ObservedObject var controller: StudioControllerStore
+    let parentColorScheme: ColorScheme
+    let close: () -> Void
+    /// Set by the caller to open straight on the backup page; cleared once used.
+    var startOnBackup: Binding<Bool> = .constant(false)
+    @State private var showsBackup = false
+    @AppStorage(StudioAppearance.storageKey) private var appearance = StudioAppearance.dark.rawValue
+    @AppStorage(StudioDeviceLayoutPreference.key) private var newDeviceScreen = StudioDeviceLayoutPreference.defaultIsNew
+    @State private var chooseBackupFolder = false
+    @State private var backupInProgress = false
+    @State private var showBackupResult = false
+    @State private var backupTask: Task<Void, Never>?
+    @State private var pendingBackupIndex: Data?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.studioPrinterFleet) private var fleet
+    @Environment(\.studioSpools) private var spools
+    #if targetEnvironment(simulator)
+    @ObservedObject private var dataFixture = StudioDataUIFixture.shared
+    #endif
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if typeSize.isAccessibilitySize {
+                        ForEach(StudioAppearance.allCases) { option in
+                            Button { appearance = option.rawValue } label: {
+                                HStack {
+                                    Text(option.rawValue)
+                                    Spacer()
+                                    if appearance == option.rawValue { Image(systemName: "checkmark") }
+                                }.foregroundStyle(StudioColor.textPrimary)
+                            }
+                        }
+                    } else {
+                        Picker("Appearance", selection: $appearance) {
+                            ForEach(StudioAppearance.allCases) { Text($0.rawValue).tag($0.rawValue) }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("app.settings.appearance")
+                    }
+                } header: { StudioFormHeader("Appearance") }
+                if let fleet, fleet.firstController != nil, fleet.homeController != nil, device.endpoint != nil || fleet.printers.count > 0 {
+                    Section { StudioPrinterSettingsRows(fleet: fleet, close: close)
+                    } header: { StudioFormHeader("Printers") }
+                } else {
+                Section {
+                    // The one Connection page; Device opens the same page.
+                    NavigationLink {
+                        StudioConnectionPage(device: device, controller: controller)
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("Done", action: close).accessibilityIdentifier("connection.page.done")
+                                }
+                            }
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Connection")
+                                Text(device.endpoint?.displayName ?? "Set up your printer")
+                                    .font(.subheadline).foregroundStyle(StudioColor.textSecondary)
+                            }
+                        } icon: { Image(systemName: "printer") }
+                    }.accessibilityIdentifier("app.settings.connection")
+                } header: { StudioFormHeader("Connections") }
+                }
+                Section {
+                    Toggle("New Device screen", isOn: $newDeviceScreen)
+                        .accessibilityIdentifier("app.settings.deviceLayout")
+                } header: { StudioFormHeader("Device") } footer: {
+                    Text("Everything about the printer on one board: camera, print, temperature, air, movement, filament and hotends. Turn this off to use the earlier Device screen.")
+                        .font(.footnote).foregroundStyle(StudioColor.textSecondary)
+                }
+                if let spools {
+                    Section {
+                        // The spool inventory: local to this iPad, never sent to a printer.
+                        NavigationLink {
+                            StudioSpoolsPage(inventory: spools, device: device, filamentChoices: filamentChoices)
+                        } label: { StudioSpoolsSettingsLabel(inventory: spools) }
+                            .accessibilityIdentifier("app.settings.spools")
+                    } header: { StudioFormHeader("Filament") }
+                }
+                Section {
+                    NavigationLink { backupPage
+                    } label: { Label("Projects & storage", systemImage: "externaldrive") }
+                        .accessibilityIdentifier("backup.settings.link")
+                } header: { StudioFormHeader("Projects") }
+                Section {
+                    LabeledContent("Version", value: StudioBuildInfo.label)
+                    StudioAboutNoticeButton()
+                } header: { StudioFormHeader("About") }
+            }
+            .studioFormRow().studioFormSheet()
+            .navigationDestination(isPresented: $showsBackup) { backupPage }
+            .onAppear { if startOnBackup.wrappedValue { startOnBackup.wrappedValue = false; showsBackup = true } }
+            .navigationTitle("App Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    // Done only closes: neutral, like every other sheet's (green is for a main action).
+                    Button("Done", action: close).keyboardShortcut(.cancelAction)
+                        .tint(StudioColor.textPrimary)
+                        .accessibilityIdentifier("app.settings.done")
+                }
+            }
+        }
+        // An already presented sheet can retain its old override when nil is
+        // assigned. Follow the root's current system appearance explicitly.
+        .preferredColorScheme(StudioAppearance(rawValue: appearance)?.colorScheme ?? parentColorScheme)
+        .fileImporter(isPresented: $chooseBackupFolder, allowedContentTypes: [.folder]) { result in
+            guard case let .success(folder) = result else { return }
+            startBackup(folder: folder)
+        }
+        .alert("Backup created", isPresented: $showBackupResult) {
+            Button("This copy is outside this iPad") {
+                if let index = pendingBackupIndex { Task { await model.confirmBackupOutsideIPad(index: index) } }
+                pendingBackupIndex = nil
+            }
+            Button("Not sure", role: .cancel) { pendingBackupIndex = nil }
+        } message: {
+            Text("Keep the complete backup folder. Confirm only if this copy is stored outside this iPad, such as in cloud storage or on an external drive.")
+        }
+    }
+    /// The filaments the printer can take, for a spool's Filament row (empty before it reports).
+    private var filamentChoices: () async -> [StudioFilamentChoice] {
+        {
+            guard let printer = StudioFilamentPrinterProfile.resolve(snapshot: device.snapshot, printers: model.catalog.printers) else { return [] }
+            return await model.deviceFilamentChoices(printer: printer, supportsUserPresets: device.snapshot?.supportsUserFilamentPresets == true)
+        }
+    }
+
+    /// Projects & storage: the backup state, Back up and Restore.
+    private var backupPage: some View {
+        Form {
+            Section {
+                Text(StudioAppSettings.backupStatus(current: model.backupIsCurrent, projects: model.libraryProjects.count))
+                    .accessibilityIdentifier("backup.status")
+                if let bytes = model.historyBytes {
+                    LabeledContent("Saved versions", value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                        .accessibilityIdentifier("backup.history")
+                    if bytes >= 2_000_000_000 { Text("Saved versions take more than 2 GB. Studio keeps every version until you remove it.").font(.footnote).foregroundStyle(StudioColor.warning) }
+                }
+                Text("A backup holds every project with its saved versions. Keep the whole backup folder: Studio needs all of it to restore.")
+                    .font(.footnote).foregroundStyle(StudioColor.textSecondary)
+                Button("Back up all projects…") { chooseBackupDestination() }
+                    .accessibilityIdentifier("backup.action").disabled(backupInProgress)
+                NavigationLink("Restore backup…") { StudioBackupRestoreView(model: model) }
+                    .accessibilityIdentifier("backup.restore.link").disabled(backupInProgress)
+                #if targetEnvironment(simulator)
+                if dataFixture.projectsEnabled {
+                    Text("Fixture backup: \(dataFixture.backupEvidence)")
+                        .accessibilityIdentifier("backup.fixture.evidence").accessibilityValue(dataFixture.backupEvidence)
+                    if let issue = dataFixture.issue { Text(issue).accessibilityIdentifier("backup.fixture.error") }
+                }
+                #endif
+                if backupInProgress {
+                    ProgressView("Backing up projects…")
+                    Button("Cancel backup") { backupTask?.cancel() }
+                }
+            }
+        }.studioFormRow().studioFormSheet().navigationTitle("Projects & storage")
+            .navigationBarTitleDisplayMode(.inline)
+            .task { await model.refreshBackupStatus() }
+            .onChange(of: model.libraryProjects) { _, _ in Task { await model.refreshBackupStatus() } }
+    }
+
+    /// One sentence on whether the projects are safe outside this iPad.
+    static func backupStatus(current: Bool, projects: Int) -> String {
+        if current { return "Nothing has changed since your last backup outside this iPad." }
+        let subject = projects == 1 ? "1 project is" : "\(projects) projects are"
+        return subject + " not backed up outside this iPad. Deleting Studio deletes its projects."
+    }
+    private func chooseBackupDestination() {
+        #if targetEnvironment(simulator)
+        if dataFixture.projectsEnabled {
+            if let destination = try? dataFixture.backupDestination() { startBackup(folder: destination) }
+            return
+        }
+        #endif
+        chooseBackupFolder = true
+    }
+    private func startBackup(folder: URL) {
+        backupInProgress = true
+        let started = Date()
+        backupTask = Task {
+            let access = folder.startAccessingSecurityScopedResource()
+            defer { if access { folder.stopAccessingSecurityScopedResource() }; backupInProgress = false; backupTask = nil }
+            let index = await model.backupAllProjects(to: folder)
+            if let index {
+                #if targetEnvironment(simulator)
+                if dataFixture.projectsEnabled { dataFixture.verifyBackup(destination: folder, elapsed: Date().timeIntervalSince(started)) }
+                #endif
+                pendingBackupIndex = index; showBackupResult = true
+            }
+        }
+    }
+}
+
+/// "Spools   6": the count follows the inventory without redrawing the rest of App Settings.
+struct StudioSpoolsSettingsLabel: View {
+    @ObservedObject var inventory: StudioSpoolInventory
+
+    var body: some View {
+        LabeledContent {
+            Text(String(inventory.spools.filter { !$0.usedUp }.count)).monospacedDigit()
+        } label: {
+            Label("Spools", systemImage: "circle.circle")
+        }
+    }
+}
+
+/// App Settings › Printers: each printer opens its Connection page; "Add printer"
+/// takes another printer's three details (owner, 13 Nov 2026: "have the add
+/// printer be in the settings").
+struct StudioPrinterSettingsRows: View {
+    @ObservedObject var fleet: StudioPrinterFleet
+    var close: (() -> Void)? = nil
+    @State private var adding: UUID?
+
+    var body: some View {
+        ForEach(fleet.members.filter { $0.first || $0.store.endpoint != nil }) { member in
+            if let controller = fleet.controller(for: member) {
+                NavigationLink {
+                    StudioConnectionPage(device: member.store, controller: controller).toolbar { done }
+                } label: {
+                    row(member.store.endpoint?.displayName ?? "Set up your printer",
+                        detail: member.store.endpoint == nil ? "Connection"
+                            : StudioPrinterFleet.status(phase: member.store.phase, snapshot: member.store.snapshot), symbol: "printer")
+                }
+                .accessibilityIdentifier(member.first ? "app.settings.connection" : "app.settings.printer")
+            }
+        }
+        if fleet.members.first?.store.endpoint != nil, fleet.canAdd, let home = fleet.homeController {
+            Button {
+                if let member = fleet.add() { adding = member.id }
+            } label: { row("Add printer…", detail: "Another printer on this Wi-Fi", symbol: "plus") }
+            .foregroundStyle(StudioColor.textPrimary)
+            .accessibilityIdentifier("app.settings.printers.add")
+            .navigationDestination(isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil; fleet.settle() } })) {
+                if let member = fleet.members.first(where: { $0.id == adding }) {
+                    StudioConnectionPage(device: member.store, controller: home).toolbar { done }
+                }
+            }
+        }
+    }
+
+    private var done: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            StudioPrinterConnectionDone(settle: fleet.settle, close: close)
+        }
+    }
+
+    private func row(_ title: String, detail: String, symbol: String) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                Text(detail).font(.subheadline).foregroundStyle(StudioColor.textSecondary)
+            }
+        } icon: { Image(systemName: symbol) }
+    }
+}
+
+private struct StudioPrinterConnectionDone: View {
+    let settle: () -> Void
+    let close: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Button("Done") {
+            settle()
+            if let close { close() } else { dismiss() }
+        }
+        .accessibilityIdentifier("connection.page.done")
+    }
+}

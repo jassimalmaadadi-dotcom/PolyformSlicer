@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "source_commit": "47a13eeb1d9af65ef2371e361c856e21d4f6ca72",
+  "fixture": "painted-two-material-bridge.3mf",
+  "sha256": "10bfc07c547480873982cd75272572f7d7b12cc90859a5dd1d0b85cf94064067",
+  "generator": "native/tests/document_tests.cpp using Studio::DocumentSession::create_parity_fixture and save_project",
+  "geometry": "two support pillars, second-material bridge deck and insert, sparse-infill density modifier",
+  "preserved_features": [
+    "object/volume config",
+    "support paint",
+    "seam paint",
+    "material paint",
+    "adaptive layer profile",
+    "plate membership and name"
+  ],
+  "configuration": {
+    "printer": "Bambu Lab X1 Carbon 0.4 nozzle",
+    "process": "0.20mm Standard @BBL X1C",
+    "filaments": [
+      "Generic PLA",
+      "Generic PETG"
+    ],
+    "curr_bed_type": "Textured PEI Plate",
+    "filament_enable_overhang_speed": "1,1",
+    "filament_bridge_speed": "17,23"
+  },
+  "desktop_report": "native/results/document-full-20261012-06/document-tests.json",
+  "slice_metrics": {
+    "model_layer_count": 113,
+    "support_layer_count": 71,
+    "move_count": 20306,
+    "preview_segments": 40681,
+    "preview_source_segments": 40681,
+    "extrusion_tools": [
+      0,
+      1
+    ],
+    "extrusion_role_move_counts": {
+      "1": 746,
+      "10": 375,
+      "11": 2,
+      "14": 3594,
+      "15": 179,
+      "16": 148,
+      "18": 3467,
+      "19": 124,
+      "2": 750,
+      "3": 4,
+      "4": 2866,
+      "5": 1850,
+      "7": 150,
+      "8": 88
+    },
+    "extrusion_tool_role_move_counts": {
+      "0": {
+        "1": 568,
+        "14": 3594,
+        "15": 179,
+        "16": 148,
+        "18": 3382,
+        "19": 124,
+        "2": 568,
+        "4": 1224,
+        "5": 108,
+        "8": 88
+      },
+      "1": {
+        "1": 178,
+        "10": 375,
+        "11": 2,
+        "18": 85,
+        "2": 182,
+        "3": 4,
+        "4": 1642,
+        "5": 1742,
+        "7": 150
+      }
+    },
+    "filament_change_count": [
+      [
+        [
+          0,
+          1
+        ],
+        1
+      ]
+    ],
+    "gcode_bytes": 774261,
+    "estimated_seconds": 1998.2529296875
+  },
+  "qualification": "native desktop integration passed; simulator/device and physical print qualification separate",
+  "archive_bytes_are_deterministic": false,
+  "semantic_geometry_configuration_deterministic": true,
+  "desktop_oracle": {
+    "directory": "native/results/document-oracle-20261012-02/sliced",
+    "source_fixture_sha256": "10bfc07c547480873982cd75272572f7d7b12cc90859a5dd1d0b85cf94064067",
+    "hashes": {
+      "report.json": "4cc91569a063bd26f5bccc47a58bb5d20ea76f9ad9fbb84438bad15f1ca96050",
+      "effective-config.json": "4f7f34a2166f1f9067d892715e3c77d76c2c2c035fb6322273c79d83979b9ca3",
+      "slice.gcode": "26158698b1089ae3f5632975f3c63a8521535923000b6df3e90d950a23037ec9",
+      "preview.json": "3f4aac45e3cd63fe8f893d4dabec4820ca6014c908733388576e0ec2d7526df5"
+    },
+    "open_slice_resave_report": "native/results/document-oracle-20261012-02/oracle.json",
+    "repeat_comparison": "native/results/document-oracle-20261012-02/desktop-repeat-comparison.json",
+    "host_build": "native/results/20261012T092557861630Z-macos/execution.json",
+    "independent_preview_validation": "native/results/document-full-20261012-06/document-tests.json"
+  },
+  "superseded_preview_oracle": {
+    "reason": "Unconditional stale arc vectors on non-arc moves; G-code/configuration unchanged. Earlier preview artifacts superseded.",
+    "desktop_report": "native/results/document-full-20261012-03/document-tests.json",
+    "preview_segments": 141873,
+    "preview_source_segments": 283746,
+    "desktop_oracle": {
+      "directory": "native/results/document-oracle-20261012-01/sliced",
+      "source_fixture_sha256": "10bfc07c547480873982cd75272572f7d7b12cc90859a5dd1d0b85cf94064067",
+      "hashes": {
+        "report.json": "8268496520847a3b3fb27197de7ff92346e7022e9342f4311e55f334db7b91f6",
+        "effective-config.json": "4f7f34a2166f1f9067d892715e3c77d76c2c2c035fb6322273c79d83979b9ca3",
+        "slice.gcode": "26158698b1089ae3f5632975f3c63a8521535923000b6df3e90d950a23037ec9",
+        "preview.json": "e96da8bbb27c0260fd6b722caf229b590ebab16316dc3233a4ec403d84be72cc"
+      },
+      "open_slice_resave_report": "native/results/document-oracle-20261012-01/oracle.json",
+      "repeat_comparison": "native/results/document-oracle-20261012-01/desktop-repeat-comparison.json",
+      "host_build": "native/results/20261012T085709883175Z-macos/execution.json"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "kind": "synthetic_generic_core_3mf",
+  "fixture": "generic-components.3mf",
+  "sha256": "f275289e80209b89e99be8acf1471a1d92cc37ea4a135d9a8be36474f373c7af",
+  "bytes": 1756,
+  "source_fixture": "results/document-generic-20261012-05/generic-components.3mf",
+  "generator": "tests/document_tests.cpp::generic_cube_xml / write_model_package",
+  "generator_source_sha256": "a28ae133744d40e9bac8da504c9e17c9b78fcdc99ed92fd14853f21aa4b730f6",
+  "qualified_by": "results/document-generic-20261012-05/document-tests.json",
+  "command_receipt": "results/document-generic-20261012-05/command-execution.json",
+  "host_build": "results/20261012T152206233569Z-macos/execution.json",
+  "document_groups_passed": 19,
+  "scope": [
+    "centimeter units",
+    "prefixed core namespace",
+    "mixed-case percent-encoded model relationship path",
+    "two mesh resources",
+    "nested rotated components as two parts",
+    "two build instances",
+    "48 placed triangles",
+    "source metadata ignored and current print profile retained",
+    "native Bambu save/reopen and real local G-code slice"
+  ],
+  "expected": {
+    "objects": 1,
+    "parts": 2,
+    "instances": 2,
+    "source_triangle_count": 48,
+    "bounds_mm": {
+      "min": [
+        110,
+        100,
+        0
+      ],
+      "max": [
+        230,
+        140,
+        10
+      ]
+    }
+  },
+  "origin_notice": "Generated test data in a common producer style. The Application label is synthetic; this is not a captured PrusaSlicer or CAD export.",
+  "created_utc": "2026-10-12T15:24:00.824611+00:00"
+}

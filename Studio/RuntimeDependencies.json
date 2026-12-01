@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "enabled": true,
+  "product": "PrinterFileTransfer",
+  "binary_module": "PrinterOpenSSL",
+  "minimum_ios": "26.0",
+  "sdk": "27.0",
+  "local_packages": [
+    "Packages/PrinterFileTransfer"
+  ],
+  "xcframework": "Packages/PrinterFileTransfer/Binary/PrinterOpenSSL.xcframework",
+  "binary_manifest": "Packages/PrinterFileTransfer/verification/xcframework-manifest.json",
+  "binary_manifest_sha256": "de6fd628f4bcacec4d5aeda812ee5c8175e9c4dc513a626a9439f93ad4d55ed8",
+  "overlays": {
+    "simulator": "build/runtime/simulator-projects-preview-20261101-34/StudioRuntimeLink.json",
+    "device": "build/runtime/device-projects-preview-20261101-34/StudioRuntimeLink.json"
+  }
+}

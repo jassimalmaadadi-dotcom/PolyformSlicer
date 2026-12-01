@@ -1,0 +1,16 @@
+foreach(name libcrypto.a libssl.a)
+  if(NOT EXISTS "${STAGED}/lib/${name}")
+    message(FATAL_ERROR "Staged OpenSSL archive is missing: ${name}")
+  endif()
+endforeach()
+file(COPY "${STAGED}/include/" DESTINATION "${PREFIX}/include")
+file(COPY "${STAGED}/lib/" DESTINATION "${PREFIX}/lib")
+# Development metadata must find the local staged headers and archives. The
+# compiled OpenSSL configuration retains its portable, isolated logical prefix.
+file(GLOB configs "${STAGED}/lib/pkgconfig/*.pc")
+foreach(config IN LISTS configs)
+  get_filename_component(name "${config}" NAME)
+  file(READ "${config}" data)
+  string(REGEX REPLACE "^prefix=[^\n]*" "prefix=\${pcfiledir}/../.." data "${data}")
+  file(WRITE "${PREFIX}/lib/pkgconfig/${name}" "${data}")
+endforeach()

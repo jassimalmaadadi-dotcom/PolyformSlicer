@@ -1,0 +1,17 @@
+Respect the static import setting at the synthetic rotation allocation site associated with CVE-2026-134867.
+
+diff --git a/code/AssetLib/FBX/FBXConverter.cpp b/code/AssetLib/FBX/FBXConverter.cpp
+--- a/code/AssetLib/FBX/FBXConverter.cpp
++++ b/code/AssetLib/FBX/FBXConverter.cpp
+@@ -3449,7 +3449,10 @@
+                 int64_t tc = curve->GetKeys().at(1);
+                 float vc = curve->GetValues().at(1);
+                 for (size_t n = 1; n < count; n++) {
+-                    while (std::abs(vc - vp) >= 180.0f) {
++                    // Static import still needs the authored rotation keys to
++                    // build transform nodes. It needs no synthesized animation
++                    // samples between those keys.
++                    while (doc.Settings().readAnimations && std::abs(vc - vp) >= 180.0f) {
+                         double step = std::floor(double(tc - tp) / std::abs(vc - vp) * 179.0f);
+                         int64_t tnew = tp + int64_t(step);
+                         float vnew = vp + (vc - vp) * float(step / (tc - tp));

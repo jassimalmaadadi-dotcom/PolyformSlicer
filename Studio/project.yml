@@ -1,0 +1,306 @@
+name: Studio
+packages:
+  PrinterFileTransfer:
+    path: ../Packages/PrinterFileTransfer
+  swift-certificates:
+    url: https://github.com/apple/swift-certificates.git
+    exactVersion: 1.21.0
+  swift-crypto:
+    url: https://github.com/apple/swift-crypto.git
+    exactVersion: 5.0.3
+  swift-asn1:
+    url: https://github.com/apple/swift-asn1.git
+    exactVersion: 1.7.3
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+    ARCHS: arm64
+    CLANG_CXX_LANGUAGE_STANDARD: c++17
+    GCC_ENABLE_CPP_EXCEPTIONS: YES
+    GCC_ENABLE_CPP_RTTI: YES
+    GCC_CHAR_IS_UNSIGNED: NO
+    ENABLE_TESTABILITY: YES
+    ENABLE_DEBUG_DYLIB: NO
+    CODE_SIGNING_ALLOWED: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  Studio:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        excludes:
+          - StudioPairingServerV3.swift
+      - path: Resources/Assets.xcassets
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: ../bridge
+      - path: Resources/ThirdPartyNotices
+        type: folder
+        buildPhase: resources
+      - path: ../Packages/PrinterFileTransfer/Licenses
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: PrinterFileTransfer
+        product: PrinterFileTransfer
+      - package: PrinterFileTransfer
+        product: StudioPairingCrypto
+      - package: swift-certificates
+        product: X509
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.polyform.Studio
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": $(STUDIO_IOS_APP_ENTITLEMENTS)
+        # One universal app (owner, 15 Nov 2026): the iPad keeps the whole
+        # slicer in landscape; an iPhone gets the printer app in portrait
+        # (StudioPhoneRoot) and never starts the slicer engine.
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: 1.1.0
+        CURRENT_PROJECT_VERSION: 124.59
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridging.h
+        OTHER_LDFLAGS: $(inherited) $(STUDIO_CORE_LDFLAGS)
+        # An iPad's main thread has 1 MB of stack; a simulator process has far
+        # more. Build 124.9 overflowed it on the real iPad (a deeply nested
+        # SwiftUI type on the Device screen) while every simulator test passed.
+        # The simulator build runs with HALF the iPad's stack (512 KB), so the
+        # tests fail where the device would still have a wide margin (measured
+        # on 11 Nov: at the same spot the iPad overflowed slightly earlier than
+        # the simulator did with an equal stack). Device builds are untouched.
+        # Release only: that is what the tests run and what a device gets. A
+        # Debug build resolves its SwiftUI types at run time with much deeper
+        # recursion and does not even launch with half a stack.
+        STUDIO_SIMULATOR_STACK: ""
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": $(inherited) $(STUDIO_CORE_LDFLAGS) $(STUDIO_SIMULATOR_STACK)
+      configs:
+        Release:
+          STUDIO_SIMULATOR_STACK: -Wl,-stack_size,0x80000
+          STUDIO_RELEASE_SOURCE_ROOT: $(SRCROOT)
+          STUDIO_RELEASE_BUILD_ROOT: $(BUILD_DIR)
+          OTHER_SWIFT_FLAGS: >-
+            $(inherited) -Xfrontend -enable-experimental-concise-pound-file
+            -file-prefix-map "$(STUDIO_RELEASE_SOURCE_ROOT)=/polyform/source"
+            -file-prefix-map "$(STUDIO_RELEASE_BUILD_ROOT)=/polyform/build"
+            -file-prefix-map "$(SDKROOT)=/polyform/sdk"
+            -file-prefix-map "$(TOOLCHAIN_DIR)=/polyform/toolchain"
+            -file-compilation-dir /polyform/build
+          OTHER_CFLAGS: >-
+            $(inherited) "-ffile-prefix-map=$(STUDIO_RELEASE_SOURCE_ROOT)=/polyform/source"
+            "-ffile-prefix-map=$(STUDIO_RELEASE_BUILD_ROOT)=/polyform/build"
+            "-ffile-prefix-map=$(SDKROOT)=/polyform/sdk"
+            "-ffile-prefix-map=$(TOOLCHAIN_DIR)=/polyform/toolchain"
+            -fdebug-compilation-dir=/polyform/build
+          OTHER_CPLUSPLUSFLAGS: >-
+            $(inherited) "-ffile-prefix-map=$(STUDIO_RELEASE_SOURCE_ROOT)=/polyform/source"
+            "-ffile-prefix-map=$(STUDIO_RELEASE_BUILD_ROOT)=/polyform/build"
+            "-ffile-prefix-map=$(SDKROOT)=/polyform/sdk"
+            "-ffile-prefix-map=$(TOOLCHAIN_DIR)=/polyform/toolchain"
+            -fdebug-compilation-dir=/polyform/build
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: PolyformSlicer
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        StudioReleaseVersion: v0.1 Beta
+        # Model formats Studio reads, not owns (desktop FT_MODEL): imported
+        # declarations (3MF, STEP, AMF and OLTP with Bambu Studio's own
+        # identifiers), so Files and Safari offer them to Studio. glTF, FBX,
+        # USD, Alembic, PLY and SVG are declared by iPadOS itself.
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.bambulab.3mf
+            UTTypeDescription: 3MF Model
+            UTTypeConformsTo: [public.data, public.3d-content]
+            UTTypeTagSpecification:
+              public.filename-extension: [3mf]
+              public.mime-type: [model/3mf, application/vnd.ms-package.3dmanufacturing-3dmodel+xml]
+          - UTTypeIdentifier: public.standard-tesselated-geometry-format
+            UTTypeDescription: STL Model
+            UTTypeConformsTo: [public.data, public.3d-content]
+            UTTypeTagSpecification:
+              public.filename-extension: [stl]
+              public.mime-type: [model/stl, application/sla]
+          - UTTypeIdentifier: public.geometry-definition-format
+            UTTypeDescription: OBJ Model
+            UTTypeConformsTo: [public.data, public.3d-content]
+            UTTypeTagSpecification:
+              public.filename-extension: [obj]
+              public.mime-type: [model/obj]
+          - UTTypeIdentifier: com.bambulab.step
+            UTTypeDescription: STEP Model
+            UTTypeConformsTo: [public.data, public.3d-content]
+            UTTypeTagSpecification:
+              public.filename-extension: [step, stp]
+              public.mime-type: [model/step]
+          - UTTypeIdentifier: com.bambulab.amf
+            UTTypeDescription: AMF Model
+            UTTypeConformsTo: [public.data, public.3d-content]
+            UTTypeTagSpecification:
+              public.filename-extension: [amf]
+          - UTTypeIdentifier: com.bambulab.oltp
+            UTTypeDescription: OLTP Model
+            UTTypeConformsTo: [public.data, public.3d-content]
+            UTTypeTagSpecification:
+              public.filename-extension: [oltp]
+          # An OBJ's material library: chosen or dropped with its OBJ for its colours.
+          - UTTypeIdentifier: org.polyform.studio.obj-material
+            UTTypeDescription: OBJ Material Library
+            UTTypeConformsTo: [public.plain-text]
+            UTTypeTagSpecification:
+              public.filename-extension: [mtl]
+          # Bambu Studio's preset bundles (ExportConfigsDialog), imported
+          # with Import Presets…; Bambu publishes no identifiers, so these
+          # are ours and must stay stable.
+          - UTTypeIdentifier: com.bambulab.bambustudio.bbscfg
+            UTTypeDescription: Bambu Printer Preset Bundle
+            UTTypeConformsTo: [public.zip-archive]
+            UTTypeTagSpecification:
+              public.filename-extension: [bbscfg]
+          - UTTypeIdentifier: com.bambulab.bambustudio.bbsflmt
+            UTTypeDescription: Bambu Filament Preset Bundle
+            UTTypeConformsTo: [public.zip-archive]
+            UTTypeTagSpecification:
+              public.filename-extension: [bbsflmt]
+        # "Open in Studio" from Files, Mail and Safari (Studio reads these
+        # formats; other apps own them). Declaring them adds the system's
+        # File ▸ Open…; StudioAppDelegate.buildMenu removes it.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: 3MF Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.bambulab.3mf]
+          - CFBundleTypeName: STL Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.standard-tesselated-geometry-format]
+          - CFBundleTypeName: OBJ Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.geometry-definition-format]
+          - CFBundleTypeName: STEP Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.bambulab.step]
+          - CFBundleTypeName: AMF Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.bambulab.amf]
+          - CFBundleTypeName: OLTP Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.bambulab.oltp]
+          - CFBundleTypeName: glTF Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [org.khronos.gltf, org.khronos.glb]
+          - CFBundleTypeName: FBX Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.autodesk.mac.fbx]
+          - CFBundleTypeName: USD Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [com.pixar.universal-scene-description, com.pixar.universal-scene-description-utf8, com.pixar.universal-scene-description-binary, com.pixar.universal-scene-description-mobile]
+          - CFBundleTypeName: Alembic Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.alembic]
+          - CFBundleTypeName: PLY Model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.polygon-file-format]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: org.polyform.studio.gcode
+            UTTypeDescription: G-code Toolpath
+            UTTypeConformsTo: [public.plain-text]
+            UTTypeTagSpecification:
+              public.filename-extension: [gcode]
+        UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIApplicationSupportsIndirectInputEvents: true
+        NSBonjourServices: ["_studio-pair._tcp"]
+        NSCameraUsageDescription: Studio uses the camera to scan the pairing code shown on your Mac.
+        NSLocalNetworkUsageDescription: Studio connects to your printer and your paired controller to show printer status and send print jobs on your local network.
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # The iPhone app is portrait only.
+        UISupportedInterfaceOrientations~iphone:
+          - UIInterfaceOrientationPortrait
+    preBuildScripts:
+      - name: Validate qualified runtime dependency overlay
+        script: 'python3 "$SRCROOT/../scripts/studio-runtime-link.py" validate-build-env'
+        basedOnDependencyAnalysis: false
+      - name: Stage pinned offline resources
+        script: 'python3 "$SRCROOT/../scripts/stage-resources.py"'
+        basedOnDependencyAnalysis: false
+  StudioModelTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        excludes: [TrustFixtures, RoutingFixtures]
+      - path: Tests/TrustFixtures
+        type: folder
+        buildPhase: resources
+      - path: Tests/RoutingFixtures
+        type: folder
+        buildPhase: resources
+      # Pairing v3 golden vectors, shared with Studio Companion's tests (one file, PROFILE3.md).
+      - path: ../tests/fixtures/pairing/client/profile3-golden.json
+        buildPhase: resources
+      # Studio Companion's golden file for the same protocol (its own generator); the iPad checks it too.
+      - path: ../tests/fixtures/pairing/code-pairing-v3
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.polyform.StudioModelTests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Studio
+  StudioUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.polyform.StudioUITests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Studio
+  # Live owner-authorized LAN verification is deliberately excluded from Studio.
+  StudioLivePrinterUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: LiveUITests
+        optional: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.polyform.StudioLivePrinterUITests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Studio
+schemes:
+  Studio:
+    build:
+      targets:
+        Studio: all
+        StudioModelTests: [test]
+        StudioUITests: [test]
+    test:
+      config: Release
+      targets:
+        - StudioModelTests
+        - StudioUITests
+  StudioLivePrinterVerification:
+    build:
+      targets:
+        Studio: all
+        StudioLivePrinterUITests: [test]
+    test:
+      config: Release
+      captureScreenshotsAutomatically: false
+      targets:
+        - name: StudioLivePrinterUITests
+          parallelizable: false

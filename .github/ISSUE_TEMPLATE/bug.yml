@@ -1,0 +1,20 @@
+name: Bug report
+description: Report a reproducible app, Companion or relay problem
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Product, version and platform
+      placeholder: iPad app, v0.1 Beta, iPadOS version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include what happened and what you expected. Use a shareable synthetic project when possible.
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: Keep access codes, pairing credentials, network addresses, serial numbers and private files out of public reports.

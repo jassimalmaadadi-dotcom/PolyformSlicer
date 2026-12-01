@@ -1,0 +1,209 @@
+import Foundation
+
+/// The printer's `print` report as this session has received it. Bambu sends
+/// a full report after pushall and deltas otherwise; objects are merged key by
+/// key and arrays replaced, so the latest value of every field is kept.
+/// Belongs to one MQTT session: a new session starts empty.
+struct PrinterReportState {
+    /// StudioLANPrint.swift:85.
+    static let idleStates: Set<String> = ["IDLE", "FINISH", "FAILED"]
+    static let externalIDs = [254, 255]
+
+    private(set) var print: [String: Any] = [:]
+    /// Monotonic receipt time of the newest push_status report.
+    private(set) var lastReportAt: Double?
+    private(set) var reportCount = 0
+    /// For each top-level field, the number (1-based reportCount) of the
+    /// newest report of this session that carried it. The merged value alone
+    /// cannot say whether a field is current evidence or left over.
+    private(set) var carriedBy: [String: Int] = [:]
+
+    mutating func apply(_ report: [String: Any], at receipt: Double) {
+        Self.merge(&print, report)
+        lastReportAt = receipt
+        reportCount += 1
+        for key in report.keys { carriedBy[key] = reportCount }
+    }
+
+    /// Whether a report after the first `count` reports of this session
+    /// carried `field` (0: any report of this session).
+    func received(_ field: String, after count: Int) -> Bool { (carriedBy[field] ?? 0) > count }
+
+    private static func merge(_ base: inout [String: Any], _ delta: [String: Any]) {
+        for (key, value) in delta {
+            if let nested = value as? [String: Any], var existing = base[key] as? [String: Any] {
+                merge(&existing, nested)
+                base[key] = existing
+            } else {
+                base[key] = value
+            }
+        }
+    }
+
+    // Field readings as the iPad's snapshot takes them (StudioPrinterTelemetry).
+    var gcodeState: String? { print["gcode_state"] as? String }
+    var gcodeFile: String? { print["gcode_file"] as? String }
+    var jobName: String? { print["subtask_name"] as? String }
+    var printError: Int? { Self.integer(print["print_error"]) }
+
+    var isIdle: Bool { gcodeState.map { Self.idleStates.contains($0.uppercased()) } ?? false }
+
+    func age(at now: Double) -> Double? { lastReportAt.map { max(0, now - $0) } }
+
+    static func integer(_ value: Any?) -> Int? {
+        if let text = value as? String { return Int(text) }
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !["f", "d"].contains(String(cString: number.objCType)) else { return nil }
+        return number.intValue
+    }
+
+    private static func idText(_ value: Any?) -> String? {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { return number.stringValue }
+        return nil
+    }
+
+    /// Every slot the job uses must exist and be loaded on the printer now:
+    /// the rule of bridge_print.check_mapping_against_printer. The Mac route
+    /// carries no per-filament type list, so the material comparison (which
+    /// that rule applies only when a type is given) does not apply.
+    func mappingProblem(_ amsMapping2: [[String: Int]]) -> String? {
+        let ams = print["ams"] as? [String: Any]
+        var units: [String: [String: Any]] = [:]
+        for case let unit as [String: Any] in (ams?["ams"] as? [Any]) ?? [] {
+            if let id = Self.idText(unit["id"]) { units[id] = unit }
+        }
+        // As the bridge's summary: vir_slot (H2C), when present, replaces vt_tray.
+        var externals: [[String: Any]] = []
+        for key in ["vt_tray", "vir_slot"] where print[key] != nil {
+            if let list = print[key] as? [Any] { externals = list.compactMap { $0 as? [String: Any] } }
+            else if let single = print[key] as? [String: Any] { externals = [single] }
+            else { externals = [] }
+        }
+        var used = 0
+        for slot in amsMapping2 {
+            guard let amsID = slot["ams_id"], let slotID = slot["slot_id"] else { return "invalid_mapping" }
+            if amsID == 255 && slotID == 255 { continue } // project filament not used on this plate
+            used += 1
+            let tray: [String: Any]?
+            if Self.externalIDs.contains(amsID) {
+                tray = externals.first { Self.idText($0["id"]) == String(amsID) }
+            } else {
+                guard let unit = units[String(amsID)] else { return "mapped_ams_missing" }
+                tray = ((unit["tray"] as? [Any]) ?? []).compactMap { $0 as? [String: Any] }
+                    .first { Self.idText($0["id"]) == String(slotID) }
+            }
+            guard let tray, let type = tray["tray_type"] as? String, !type.isEmpty else { return "mapped_slot_empty" }
+        }
+        return used == 0 ? "no_mapped_filament" : nil
+    }
+}
+
+struct ReplyClassification: Equatable {
+    let outcome: PrintOutcome
+    let errCode: Int
+    let reason: String?
+}
+
+enum ReplyClassifier {
+    /// Identical to StudioLANPrint.swift:194-208: accepted only on an explicit
+    /// success with no error code; a refusal is a failure; anything else is
+    /// unknown and is never resent.
+    static func classify(_ reply: [String: Any]) -> ReplyClassification {
+        let result = (reply["result"] as? String)?.lowercased()
+        let errorCode = (reply["err_code"] as? NSNumber)?.intValue ?? (reply["err_code"] as? String).flatMap(Int.init) ?? 0
+        let reason = reply["reason"] as? String
+        if errorCode != 0 || result == "fail" || result == "failed" {
+            return ReplyClassification(outcome: .refused, errCode: errorCode, reason: reason)
+        }
+        guard result == "success" else {
+            return ReplyClassification(outcome: .unknown, errCode: errorCode, reason: reason)
+        }
+        return ReplyClassification(outcome: .sent, errCode: errorCode, reason: reason)
+    }
+}
+
+/// The printer as the merged report showed it when project_file was
+/// published (the publish requires it idle). Evidence must differ from it.
+struct WatchBaseline: Equatable {
+    let error: Int
+    /// gcode_state, uppercased: IDLE, FINISH or FAILED.
+    let state: String?
+    /// subtask_name (the previous job's name, possibly equal to ours).
+    let jobName: String?
+
+    init(error: Int, state: String?, jobName: String? = nil) {
+        self.error = error; self.state = state; self.jobName = jobName
+    }
+}
+
+/// Which reports may count as evidence for the start: those the session that
+/// carried the command received after the printer answered it (the answer
+/// and push_status share the printer's report topic, so later reports were
+/// written after it processed the command), and every report of a later,
+/// reconnected session.
+struct WatchFence: Equatable {
+    let session: UUID
+    let reportsAtAnswer: Int
+
+    func after(in session: UUID) -> Int { session == self.session ? reportsAtAnswer : 0 }
+}
+
+enum PrintWatch {
+    enum Verdict: Equatable { case none, preparing, printing, attention }
+
+    /// The iPad's start-watch rules (StudioLANStartWatch.observe in
+    /// StudioLANPrint.swift), judged only on evidence from after the command:
+    /// * a field counts only if a report after `after` carried it, so the
+    ///   merged report's pre-command values (the previous job's FINISH,
+    ///   subtask_name or print_error) never decide anything;
+    /// * the job is ours only by the uploaded file's unique marker in
+    ///   gcode_file; then a print_error that is new since the publish is
+    ///   attention, and once the state moved after the command (`stateMoved`:
+    ///   a gcode_state other than the one at publish was carried after the
+    ///   fence) PAUSE/FAILED is attention, RUNNING/FINISH printing and
+    ///   PREPARE/SLICING preparing (once);
+    /// * our task name alone (no gcode_file in this session, a name other than
+    ///   the previous job's, carried after the command) is only a preparing
+    ///   hint and never settles the job either way.
+    static func verdict(_ report: PrinterReportState, after: Int, marker: String, taskName: String,
+                        baseline: WatchBaseline, stateMoved: Bool, preparingReported: Bool, sawBusy: Bool = false) -> Verdict {
+        guard report.reportCount > after, report.received("gcode_state", after: after),
+              let state = report.gcodeState?.uppercased() else { return .none }
+        let ours = !marker.isEmpty && (report.gcodeFile ?? "").contains(marker)
+        let backToIdle = sawBusy && ["IDLE", "FINISH", "FAILED"].contains(state)
+        guard ours else {
+            // Cancellation during preparation may clear gcode_file before
+            // this upload's marker was ever reported. End the start wait as
+            // attention, never printing; the durable owner-check fence stays.
+            if backToIdle { return .attention }
+            if stateMoved, !preparingReported, report.gcodeFile == nil, report.jobName == taskName,
+               report.received("subtask_name", after: after), report.jobName != baseline.jobName,
+               state == "PREPARE" || state == "SLICING" {
+                return .preparing
+            }
+            return .none
+        }
+        let newError = report.received("print_error", after: after) && (report.printError ?? 0) != 0 &&
+            report.printError != baseline.error
+        if newError { return .attention }
+        guard stateMoved else { return .none }
+        switch state {
+        case "PAUSE", "FAILED": return .attention
+        case "RUNNING", "FINISH": return .printing
+        case "PREPARE", "SLICING": return preparingReported ? .none : .preparing
+        case "IDLE" where backToIdle: return .attention
+        default: return .none
+        }
+    }
+
+    /// A gcode_state carried after `after` that differs from the one at
+    /// publish: the printer moved after the command (sticky per job).
+    static func stateMoved(_ report: PrinterReportState, after: Int, baseline: WatchBaseline) -> Bool {
+        guard report.received("gcode_state", after: after), let state = report.gcodeState?.uppercased() else { return false }
+        return state != baseline.state
+    }
+
+    /// StudioLANPrint.swift:212.
+    static func marker(forPrinterFile file: String) -> String { String(file.prefix { $0 != "." }) }
+}

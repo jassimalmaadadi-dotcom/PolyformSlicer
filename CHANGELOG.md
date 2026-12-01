@@ -1,0 +1,11 @@
+# Changelog
+
+## v0.1 Beta — unreleased
+
+- Prepared the first public source layout for the iPad slicer, iPhone device interface, desktop Companions and relay.
+- Added portable native build recipes, exact component version checks, third-party notices and an explicit source export that excludes private Git history and review evidence.
+- Fixed clean-checkout test paths, made the repository test runner portable and consolidated Companion test discovery.
+- Improved preview memory use and kept repeat slicing, project recovery, and print-package verification covered by regression checks.
+- Added reproducible local packaging checks for Windows and separated operator configuration from the distributed source.
+
+Release qualification and installation limits are documented for each platform. [Release notes](docs/release/RELEASE_NOTES.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md)

@@ -1,0 +1,11 @@
+{
+  "name": "polyformslicer-relay-tests",
+  "version": "0.1.0-beta",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261101.0-beta"
+  }
+}

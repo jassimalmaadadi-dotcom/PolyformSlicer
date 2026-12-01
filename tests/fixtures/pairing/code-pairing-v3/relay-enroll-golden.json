@@ -1,0 +1,19 @@
+{
+  "app_secret": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "app_username": "sr3a-cgn72jth2zhwbqwrgwrhkmfnwe",
+  "app_verifier": "bffa0c28408fd26ec28f492e2c7f7fdadb83ce53b11440925a32cd53e132b7b6",
+  "challenge": "000000006af8f600000102030405060708090a0b0c0d0e0f6465666768696a6b6c6d6e6f707172737475767778797a7b",
+  "challenge_b64url": "AAAAAGr49gAAAQIDBAUGBwgJCgsMDQ4PZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7",
+  "difficulty": 12,
+  "host_secret": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+  "host_username": "sr3h-cgn72jth2zhwbqwrgwrhkmfnwe",
+  "host_verifier": "01de39500248b96bbd186e8d502df5f528e09a67488e9b576012b6ea757628cd",
+  "notes": "verifier = hex(SHA256(\"studio-relay/3/<role>-secret\" 00 secret_hex_ascii)); work digest = SHA256(\"studio-relay/3/enroll-work\" challenge(48 raw) work(16 raw) app_verifier(64 hex ascii) host_verifier(64 hex ascii)); route = base32 lowercase, no padding, of SHA256(\"studio-relay/3/route\" challenge(48 raw))[0..16]",
+  "route": "cgn72jth2zhwbqwrgwrhkmfnwe",
+  "schema_version": 1,
+  "synthetic": true,
+  "work": "00000000000000000000000000000e6d",
+  "work_b64url": "AAAAAAAAAAAAAAAAAAAObQ",
+  "work_counter": 3693,
+  "work_digest": "0003e556986f6baeda8fa7e23f24b016b718b9676666941653d167ac33c61a39"
+}

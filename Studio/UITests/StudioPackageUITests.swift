@@ -1,0 +1,331 @@
+import XCTest
+
+@MainActor final class StudioPackageUITests: XCTestCase {
+    func testUnpairedPrintOpensSetupDirectlyAndKeepsTheSlice() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Isolated simulator setup only")
+        #else
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+        app.launchEnvironment["STUDIO_CONTROLLER_TEST_CONFIGURATION"] = "0"
+        app.launchEnvironment["STUDIO_UI_TEST_APPEARANCE"] = "Light"
+        app.launch()
+        addTeardownBlock { @MainActor in app.terminate() }
+        waitEnabled(app.buttons["slice.plate"], timeout: 120)
+        app.buttons["slice.plate"].tap()
+        waitEnabled(app.buttons["print.plate"], timeout: 300)
+        app.buttons["print.plate"].tap()
+        waitEnabled(app.buttons["print.sheet.openPrinter"], timeout: 120)
+        XCTAssertTrue(app.staticTexts["Not connected"].exists)
+        XCTAssertFalse(app.staticTexts["Needs attention"].exists)
+        XCTAssertEqual(app.staticTexts["print.sheet.route"].label, "Set up your printer connection")
+        XCTAssertFalse(app.buttons["print.sheet.send"].isEnabled)
+        capture("whole-app-unpaired-print")
+        app.buttons["print.sheet.openPrinter"].tap()
+        XCTAssertTrue(app.buttons["setup.close"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.segmentedControls["connection.tab"].exists, "First setup should present one decision")
+        XCTAssertTrue(app.buttons["connection.manualFallback"].exists, "Manual entry stays available below automatic setup")
+        XCTAssertTrue(app.buttons["setup.way.home"].waitForExistence(timeout: 10), "First setup asks how Studio is used")
+        XCTAssertTrue(app.buttons["setup.way.homeAndAway"].exists)
+        XCTAssertFalse(app.textFields["device.host"].exists, "First setup finds the printer without asking for its address")
+        capture("whole-app-print-direct-setup")
+        app.buttons["setup.close"].tap()
+        waitEnabled(app.buttons["workspace.preview"])
+        app.buttons["workspace.preview"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["preview.layer"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["print.plate"].isEnabled, "Leaving setup preserves the completed slice")
+        #endif
+    }
+
+    func testHistoricalMotionReviewCanBeCancelledInLightAndDarkWithoutAcknowledgingOrPrinting() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Isolated simulator review fixture only")
+        #else
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        for appearance in ["Light", "Dark"] {
+            let app = XCUIApplication(), session = UUID()
+            app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = session.uuidString
+            app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+            app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+            app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "print-hotends"
+            app.launchEnvironment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] = "motion-admission-blocked"
+            app.launchEnvironment["STUDIO_CONTROLLER_TEST_CONFIGURATION"] = "0"
+            app.launchEnvironment["STUDIO_UI_TEST_APPEARANCE"] = appearance
+            app.launch()
+            addTeardownBlock { @MainActor in app.terminate() }
+            waitEnabled(app.buttons["workspace.device"]); app.buttons["workspace.device"].tap()
+            waitEnabled(app.buttons["device.connection.open"]); app.buttons["device.connection.open"].tap()
+            let connectionStatus = app.staticTexts["device.connection.status"]
+            let connected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@", "Connected"),
+                object: connectionStatus)
+            XCTAssertEqual(XCTWaiter.wait(for: [connected], timeout: 30), .completed)
+            XCTAssertTrue(app.buttons["device.connection.open"].waitForNonExistence(timeout: 30),
+                "The paired Mac must also be connected before opening Print")
+            XCTAssertEqual(connectionStatus.label, "Connected")
+            waitEnabled(app.buttons["workspace.prepare"]); app.buttons["workspace.prepare"].tap()
+            waitEnabled(app.buttons["slice.plate"]); app.buttons["slice.plate"].tap()
+            waitEnabled(app.buttons["print.plate"], timeout: 300); app.buttons["print.plate"].tap()
+            let open = app.buttons["print.sheet.motionReview.open"]
+            waitEnabled(open, timeout: 180)
+            // The pill shows only the printer's own state; the footer gives the reason and its step.
+            XCTAssertFalse(app.staticTexts["Needs attention"].exists)
+            XCTAssertTrue(["Ready", "Busy", "Connected"].contains { app.staticTexts[$0].exists },
+                          "The pill shows the connected printer's own state")
+            XCTAssertFalse(app.buttons["print.sheet.send"].isEnabled)
+            XCTAssertFalse(app.staticTexts["Not connected"].exists)
+            capture("motion-admission-" + appearance.lowercased() + "-blocked")
+            open.tap()
+            let confirm = app.buttons["print.sheet.motionReview.confirm"], cancel = app.buttons["print.sheet.motionReview.cancel"]
+            waitEnabled(confirm); waitEnabled(cancel)
+            XCTAssertEqual(confirm.label, "I've checked — resolve warning")
+            XCTAssertTrue(app.staticTexts["Previous Home action"].exists)
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "no movement is waiting to start")).firstMatch.exists)
+            let diagnostic = app.staticTexts["controller.presentationFixture"]
+            XCTAssertTrue(diagnostic.exists)
+            func assertNoAction() throws {
+                let value = try XCTUnwrap(diagnostic.value as? String)
+                let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any])
+                XCTAssertEqual(fields["store_connected"] as? Bool, true)
+                XCTAssertEqual(fields["network_client_created"] as? Bool, false)
+                for key in ["motion_review_acknowledgments", "physical_submits", "metadata_uploads", "preparation_submits", "unsupported_calls"] {
+                    XCTAssertEqual(fields[key] as? Int, 0, key)
+                }
+            }
+            try assertNoAction()
+            capture("motion-admission-" + appearance.lowercased() + "-review")
+            cancel.tap(); waitEnabled(open)
+            XCTAssertFalse(confirm.exists)
+            XCTAssertFalse(app.buttons["print.sheet.send"].isEnabled)
+            open.tap(); waitEnabled(confirm)
+            try assertNoAction()
+            cancel.tap(); app.buttons["print.sheet.close"].tap()
+            app.terminate()
+        }
+        #endif
+    }
+
+    func testDeferredPrinterReportShowsPrintSheetNotice() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "print-hotends"
+        app.launchEnvironment["STUDIO_UI_TEST_STATUS_LIMITER"] = "p1"
+        app.launchEnvironment["STUDIO_CONTROLLER_TEST_CONFIGURATION"] = "0"
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        let slice = app.buttons["slice.plate"]
+        waitEnabled(slice); slice.tap()
+        let printPlate = app.buttons["print.plate"]
+        waitEnabled(printPlate, timeout: 300); printPlate.tap()
+        let notice = app.staticTexts["print.report-refresh-notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 30))
+        XCTAssertTrue(notice.label.contains("may be out of date"))
+        app.buttons["print.sheet.close"].tap()
+    }
+
+    func testRetainedPrintShowsItsOwnNameWithoutCurrentProjectPreview() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Isolated simulator history only")
+        #else
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "print-hotends"
+        app.launchEnvironment["STUDIO_UI_TEST_PRINT_HISTORY_FIXTURE"] = "retained"
+        app.launchEnvironment["STUDIO_CONTROLLER_TEST_CONFIGURATION"] = "0"
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        waitEnabled(app.buttons["slice.plate"])
+        app.buttons["slice.plate"].tap()
+        waitEnabled(app.buttons["print.plate"], timeout: 300)
+        app.buttons["print.plate"].tap()
+        XCTAssertTrue(app.staticTexts["Earlier Benchy"].waitForExistence(timeout: 30))
+        XCTAssertFalse(app.staticTexts["print.sheet.title"].exists)
+        XCTAssertFalse(app.staticTexts["print.sheet.plate"].exists)
+        XCTAssertFalse(app.staticTexts["print.sheet.bed"].exists)
+        XCTAssertFalse(app.staticTexts["Print time"].exists)
+        capture("retained-job-correct-identity")
+        app.buttons["print.sheet.close"].tap()
+        #endif
+    }
+
+    func testCompatibleHotendCanBeChosenWithoutSendingAPrint() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "print-hotends"
+        app.launchEnvironment["STUDIO_CONTROLLER_TEST_CONFIGURATION"] = "0"
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        waitEnabled(app.buttons["slice.plate"])
+        app.buttons["slice.plate"].tap()
+        waitEnabled(app.buttons["print.plate"], timeout: 300)
+        app.buttons["print.plate"].tap()
+        let choice = app.buttons["print.sheet.hotend.1.choose"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 180))
+        XCTAssertTrue(app.buttons["print.sheet.slot.1"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["print.sheet.filament.nozzle.1"].firstMatch.exists)
+        for _ in 0..<4 where !choice.isHittable { app.swipeUp() }
+        waitEnabled(choice)
+        choice.tap()
+        let left = app.buttons["print.sheet.hotend.1.option.1"]
+        let rack = app.buttons["print.sheet.hotend.1.option.16"]
+        XCTAssertTrue(rack.waitForExistence(timeout: 10))
+        XCTAssertFalse(left.isEnabled, "The left nozzle cannot replace a sliced right-nozzle route")
+        XCTAssertTrue(rack.isEnabled)
+        capture("hotends-compatible-choice")
+        rack.tap()
+        XCTAssertTrue(rack.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(choice.value as? String, "Rack hotend 1")
+        app.buttons["print.sheet.slots.refresh"].tap()
+        waitEnabled(choice)
+        XCTAssertEqual(choice.value as? String, "Rack hotend 1", "Refreshing the same printer must keep the selected rack hotend")
+        let reset = app.buttons["print.sheet.hotends.reset"]
+        XCTAssertTrue(reset.exists)
+        capture("hotends-local-choice-applied")
+        for _ in 0..<3 where !reset.isHittable { app.swipeUp() }
+        reset.tap()
+        XCTAssertTrue(reset.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(choice.value as? String, "Right toolhead")
+        capture("print-single-assignment-row")
+        app.buttons["print.sheet.close"].tap()
+    }
+
+    func testFileOnlyUsesItsOwnConfirmationAndHistoryWithoutStartingPrint() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Upload-only fake transport requires the simulator")
+        #else
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "print-hotends"
+        app.launchEnvironment["STUDIO_UI_TEST_FILE_TRANSFER"] = "1"
+        app.launchEnvironment["STUDIO_CONTROLLER_TEST_CONFIGURATION"] = "0"
+        XCUIDevice.shared.orientation = .landscapeLeft; app.launch()
+        waitEnabled(app.buttons["slice.plate"]); app.buttons["slice.plate"].tap()
+        waitEnabled(app.buttons["print.plate"], timeout: 300); app.buttons["print.plate"].tap()
+        let send = app.buttons["print.sheet.sendFileOnly"]
+        waitEnabled(send, timeout: 180); send.tap()
+        let alert = app.alerts["Send file without printing?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5)); alert.buttons["Cancel"].tap()
+        XCTAssertFalse(app.descendants(matching: .any)["print.fileTransfer.status"].exists)
+        send.tap(); alert.buttons["Send file only"].tap()
+        XCTAssertTrue(app.staticTexts["File saved"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Saved to printer storage. It has not been started."].exists)
+        XCTAssertTrue(app.buttons["print.sheet.send"].exists, "The upload never becomes a print job")
+        capture("file-only-completed")
+        app.buttons["print.sheet.close"].tap(); app.buttons["print.plate"].tap()
+        XCTAssertTrue(app.staticTexts["File saved"].waitForExistence(timeout: 20))
+        #endif
+    }
+
+    private func waitEnabled(_ element: XCUIElement, timeout: TimeInterval = 120) {
+        expectation(for: NSPredicate(format: "exists == true AND enabled == true AND hittable == true"), evaluatedWith: element)
+        waitForExpectations(timeout: timeout)
+    }
+    private func capture(_ name: String) {
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = name; image.lifetime = .keepAlways; add(image)
+        if ProcessInfo.processInfo.environment["STUDIO_QA_TOUR"] == "1" {
+            try? (name + "\n").write(to: FileManager.default.temporaryDirectory.appendingPathComponent("qa-marker.txt"), atomically: true, encoding: .utf8)
+            sleep(2)
+        }
+    }
+    func testRealCubePackageOpensSystemFilesAndCancellationKeepsCurrentPreview() {
+        let app = XCUIApplication()
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+        app.launchEnvironment["STUDIO_UI_TEST_SLOW_SLICE"] = "1"
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == %@ AND value CONTAINS %@", "document.actions", "UI test cube")).firstMatch.firstMatch.waitForExistence(timeout: 120), app.debugDescription)
+        let documents = app.buttons["document.actions"]
+        waitEnabled(documents)
+        // Make one real UI edit so Undo has an authored change to invalidate.
+        // Clone is on the selected-object bar (redesign spec 2.3.3).
+        let duplicate = app.buttons["object.duplicate"]
+        if !duplicate.waitForExistence(timeout: 5) {
+            let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'project.object.'")).firstMatch
+            waitEnabled(row)
+            row.tap()
+        }
+        waitEnabled(duplicate)
+        duplicate.tap()
+        waitEnabled(app.buttons["document.undo"])
+        let export = app.buttons["export.menu"]
+        XCTAssertFalse(export.exists, "Export is offered after the active plate is sliced")
+        waitEnabled(app.buttons["slice.plate"])
+        app.buttons["slice.plate"].tap()
+        waitEnabled(export, timeout: 300)
+        XCTAssertTrue(app.buttons["workspace.preview"].isSelected)
+        XCTAssertFalse(app.buttons["slice.plate"].exists, "Preview does not repeat the completed Slice action")
+        XCTAssertEqual(app.buttons.matching(identifier: "export.menu").count, 1)
+        let print = app.buttons["print.plate"]
+        XCTAssertLessThanOrEqual(export.frame.maxX, print.frame.minX, "Export sits beside Print")
+        XCTAssertLessThan(abs(export.frame.midY - print.frame.midY), 2)
+        XCTAssertGreaterThanOrEqual(export.frame.height, 44)
+        capture("00-sliced-plate-export-menu")
+        func openPackageExport() {
+            waitEnabled(export)
+            export.tap()
+            let slicedPlate = app.buttons["export.plate"]
+            waitEnabled(slicedPlate)
+            slicedPlate.tap()
+        }
+        openPackageExport()
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 180), app.debugDescription)
+        capture("01-real-cube-package-files-picker")
+        app.typeKey("1", modifierFlags: .command)
+        XCTAssertTrue(cancel.isHittable, "The Files picker owns keyboard input while it is presented")
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 20))
+        waitEnabled(documents)
+        XCTAssertTrue(app.descendants(matching: .any)["preview.layer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["print.plate"].isEnabled)
+        XCTAssertTrue(app.buttons["workspace.preview"].isSelected, "A workspace command must not act through Files")
+        app.typeKey("1", modifierFlags: .command)
+        expectation(for: NSPredicate(format: "selected == true"), evaluatedWith: app.buttons["workspace.prepare"])
+        waitForExpectations(timeout: 5)
+        app.typeKey("2", modifierFlags: .command)
+        expectation(for: NSPredicate(format: "selected == true"), evaluatedWith: app.buttons["workspace.preview"])
+        waitForExpectations(timeout: 5)
+        capture("02-package-cancel-retained-preview")
+        // A second presentation reuses the current verified slice but stages a
+        // fresh local copy. The system destination copy is not claimed here.
+        openPackageExport()
+        XCTAssertTrue(cancel.waitForExistence(timeout: 30), app.debugDescription)
+        cancel.tap(); XCTAssertTrue(cancel.waitForNonExistence(timeout: 20))
+        waitEnabled(documents)
+        // Undo's button lives in Prepare's top bar (keyboard delivery right
+        // after the Files picker isn't reliable in XCTest, so no ⌘Z).
+        app.buttons["workspace.prepare"].tap()
+        waitEnabled(app.buttons["document.undo"])
+        app.buttons["document.undo"].tap()
+        waitEnabled(documents)
+        XCTAssertFalse(export.exists, "A changed plate cannot offer the stale slice for export")
+        // Opening Preview slices again (held 4 s by STUDIO_UI_TEST_SLOW_SLICE):
+        // a kept old preview would show at once; an invalidated one can't.
+        app.buttons["workspace.preview"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["preview.layer"].waitForNonExistence(timeout: 3),
+                      "A new undo revision invalidates the previous package and preview.")
+    }
+}

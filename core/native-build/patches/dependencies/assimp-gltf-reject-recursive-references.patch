@@ -1,0 +1,48 @@
+Backport of https://github.com/assimp/assimp/pull/7111 to 5.4.3.
+
+diff --git a/code/AssetLib/glTF/glTFAsset.h b/code/AssetLib/glTF/glTFAsset.h
+--- a/code/AssetLib/glTF/glTFAsset.h
++++ b/code/AssetLib/glTF/glTFAsset.h
+@@ -55,6 +55,7 @@
+ #include <assimp/Exceptional.h>
+ #include <algorithm>
+ #include <list>
++#include <set>
+ #include <map>
+ #include <stdexcept>
+ #include <string>
+@@ -859,6 +860,7 @@
+     const char *mExtId; //! ID of the extension defining the dictionary
+     Value *mDict; //! JSON dictionary object
+     Asset &mAsset; //! The asset instance
++    std::set<std::string> mRecursiveReferenceCheck;
+ 
+     void AttachToDocument(Document &doc);
+     void DetachFromDocument();
+diff --git a/code/AssetLib/glTF/glTFAsset.inl b/code/AssetLib/glTF/glTFAsset.inl
+--- a/code/AssetLib/glTF/glTFAsset.inl
++++ b/code/AssetLib/glTF/glTFAsset.inl
+@@ -128,12 +128,20 @@
+         throw DeadlyImportError("GLTF: Object with id \"", id, "\" is not a JSON object");
+     }
+ 
+-    // create an instance of the given type
+-    T *inst = new T();
++    if (mRecursiveReferenceCheck.find(id) != mRecursiveReferenceCheck.end()) {
++        throw DeadlyImportError("GLTF: Object with id \"", id, "\" in \"", mDictId, "\" has recursive reference to itself");
++    }
++    mRecursiveReferenceCheck.insert(id);
++
++    // Unique ptr prevents memory leak in case of Read throws an exception
++    auto inst = std::unique_ptr<T>(new T());
+     inst->id = id;
+     ReadMember(obj->value, "name", inst->name);
+     inst->Read(obj->value, mAsset);
+-    return Add(inst);
++
++    Ref<T> result = Add(inst.release());
++    mRecursiveReferenceCheck.erase(id);
++    return result;
+ }
+ 
+ template <class T>

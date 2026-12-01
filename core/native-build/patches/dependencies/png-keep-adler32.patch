@@ -1,0 +1,15 @@
+--- a/pngrutil.c
++++ b/pngrutil.c
+@@ -499,12 +499,6 @@
+          if (ret == Z_OK)
+             png_ptr->flags |= PNG_FLAG_ZSTREAM_INITIALIZED;
+       }
+-
+-#ifdef PNG_DISABLE_ADLER32_CHECK_SUPPORTED
+-      if (((png_ptr->options >> PNG_IGNORE_ADLER32) & 3) == PNG_OPTION_ON)
+-         /* Turn off validation of the ADLER32 checksum in IDAT chunks */
+-         ret = inflateValidate(&png_ptr->zstream, 0);
+-#endif
+ 
+       if (ret == Z_OK)
+          png_ptr->zowner = owner;

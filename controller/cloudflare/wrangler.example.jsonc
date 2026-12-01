@@ -1,0 +1,11 @@
+{
+  "name": "polyformslicer-companion-relay",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-09-18",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "limits": { "cpu_ms": 10 },
+  "durable_objects": { "bindings": [{ "name": "RELAY", "class_name": "StudioRelay" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StudioRelay"] }]
+}

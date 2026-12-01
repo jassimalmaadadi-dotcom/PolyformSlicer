@@ -1,0 +1,14 @@
+# Dependency versions exercised by offline controller and Windows source tests.
+aioquic==1.7.2
+attrs==26.1.0
+certifi==2026.10.23
+cffi==2.1.1
+cryptography==50.0.2
+ifaddr==0.2.0
+pycparser==3.12
+pylsqpack==1.0.0
+pyOpenSSL==26.4.0
+service-identity==26.1.0
+typing_extensions==4.16.0
+websockets==17.2
+zeroconf==0.154.0

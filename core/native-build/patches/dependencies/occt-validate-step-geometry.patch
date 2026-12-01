@@ -1,0 +1,494 @@
+Backport STEP validation from Open CASCADE Technology PR #1514.
+Upstream commit: 6af2ae8505170a79da17f61b31a80bffd408d67b
+SOURCE: https://github.com/Open-Cascade-SAS/OCCT/pull/1514
+Adapt containers and Array1 indices to 7.6.0. Limit to linked STEP readers.
+
+diff --git a/src/StepShape/StepShape_OrientedEdge.cxx b/src/StepShape/StepShape_OrientedEdge.cxx
+--- a/src/StepShape/StepShape_OrientedEdge.cxx
++++ b/src/StepShape/StepShape_OrientedEdge.cxx
+@@ -18,7 +18,40 @@
+ #include <StepShape_Vertex.hxx>
+ #include <TCollection_HAsciiString.hxx>
+ 
++#include <unordered_set>
++
+ IMPLEMENT_STANDARD_RTTIEXT(StepShape_OrientedEdge,StepShape_Edge)
++
++namespace
++{
++// Adapted from Open CASCADE Technology PR #1514.
++Handle(StepShape_Vertex) resolveVertex(const Handle(StepShape_Edge)& theEdgeElement,
++                                      const bool theToStart)
++{
++  std::unordered_set<const StepShape_Edge*> aVisitedEdges;
++  Handle(StepShape_Edge) anEdge = theEdgeElement;
++  bool isStart = theToStart;
++  while (!anEdge.IsNull())
++  {
++    const Handle(StepShape_OrientedEdge) anOrientedEdge =
++      Handle(StepShape_OrientedEdge)::DownCast(anEdge);
++    if (anOrientedEdge.IsNull())
++    {
++      return isStart ? anEdge->EdgeStart() : anEdge->EdgeEnd();
++    }
++    if (!aVisitedEdges.insert(anEdge.get()).second)
++    {
++      return nullptr;
++    }
++    if (!anOrientedEdge->Orientation())
++    {
++      isStart = !isStart;
++    }
++    anEdge = anOrientedEdge->EdgeElement();
++  }
++  return nullptr;
++}
++} // namespace
+ 
+ StepShape_OrientedEdge::StepShape_OrientedEdge ()  {}
+ 
+@@ -69,16 +102,7 @@
+ 
+ Handle(StepShape_Vertex) StepShape_OrientedEdge::EdgeStart() const
+ {
+-	// WARNING : the field is redefined.
+-	// method body is not yet automatically wrote
+-  if (edgeElement.IsNull())
+-    return NULL;
+-  if (Orientation()) {
+-    return edgeElement->EdgeStart();
+-  }
+-  else {
+-    return edgeElement->EdgeEnd();
+-  }
++  return resolveVertex(edgeElement, Orientation());
+ }
+ 
+ void StepShape_OrientedEdge::SetEdgeEnd(const Handle(StepShape_Vertex)& /*aEdgeEnd*/)
+@@ -90,14 +114,5 @@
+ 
+ Handle(StepShape_Vertex) StepShape_OrientedEdge::EdgeEnd() const
+ {
+-	// WARNING : the field is redefined.
+-	// method body is not yet automatically wrote
+-  if (edgeElement.IsNull())
+-    return NULL;
+-  if (Orientation()) {
+-    return edgeElement->EdgeEnd();
+-  }
+-  else {
+-    return edgeElement->EdgeStart();
+-  }
++  return resolveVertex(edgeElement, !Orientation());
+ }
+diff --git a/src/StepToGeom/StepToGeom.cxx b/src/StepToGeom/StepToGeom.cxx
+--- a/src/StepToGeom/StepToGeom.cxx
++++ b/src/StepToGeom/StepToGeom.cxx
+@@ -15,6 +15,13 @@
+ // commercial license or contractual agreement.
+ 
+ #include <StepToGeom.hxx>
++
++#include <BSplCLib.hxx>
++#include <Precision.hxx>
++
++#include <algorithm>
++#include <cmath>
++#include <vector>
+ 
+ #include <BRep_Tool.hxx>
+ #include <BRepBuilderAPI_MakeFace.hxx>
+@@ -656,161 +663,258 @@
+ // Template function for use in MakeBSplineCurve / MakeBSplineCurve2d
+ //=============================================================================
+ 
+-template
+-<
+-  class TPntArray,
+-  class TCartesianPoint,
+-  class TGpPnt,
+-  class TBSplineCurve
+->
+-Handle(TBSplineCurve) MakeBSplineCurveCommon
+-(
++// Adapted from Open CASCADE Technology PR #1514.
++static bool isValidReal(const double theValue)
++{
++  return std::isfinite(theValue) && !Precision::IsInfinite(theValue);
++}
++
++static bool isValidPoint(const gp_Pnt& thePoint)
++{
++  return isValidReal(thePoint.X()) && isValidReal(thePoint.Y()) && isValidReal(thePoint.Z());
++}
++
++static bool isValidPoint(const gp_Pnt2d& thePoint)
++{
++  return isValidReal(thePoint.X()) && isValidReal(thePoint.Y());
++}
++
++template <class TPntArray, class TCartesianPoint, class TGpPnt, class TBSplineCurve>
++Handle(TBSplineCurve) MakeBSplineCurveCommon(
+   const Handle(StepGeom_BSplineCurve)& theStepGeom_BSplineCurve,
+-  TGpPnt(TCartesianPoint::* thePntGetterFunction)() const,
+-  Handle(TCartesianPoint) (*thePointMakerFunction)(const Handle(StepGeom_CartesianPoint)&)
+-)
+-{
++  TGpPnt (TCartesianPoint::*thePntGetterFunction)() const,
++  Handle(TCartesianPoint) (*thePointMakerFunction)(const Handle(StepGeom_CartesianPoint)&))
++{
++  if (theStepGeom_BSplineCurve.IsNull())
++  {
++    return nullptr;
++  }
++
+   Handle(StepGeom_BSplineCurveWithKnots) aBSplineCurveWithKnots;
+-  Handle(StepGeom_BSplineCurveWithKnotsAndRationalBSplineCurve) aBSplineCurveWithKnotsAndRationalBSplineCurve;
+-
+-  if (theStepGeom_BSplineCurve->IsKind(STANDARD_TYPE(StepGeom_BSplineCurveWithKnotsAndRationalBSplineCurve)))
++  Handle(StepGeom_BSplineCurveWithKnotsAndRationalBSplineCurve)
++    aBSplineCurveWithKnotsAndRationalBSplineCurve;
++
++  if (theStepGeom_BSplineCurve->IsKind(
++        STANDARD_TYPE(StepGeom_BSplineCurveWithKnotsAndRationalBSplineCurve)))
+   {
+     aBSplineCurveWithKnotsAndRationalBSplineCurve =
+-      Handle(StepGeom_BSplineCurveWithKnotsAndRationalBSplineCurve)::DownCast(theStepGeom_BSplineCurve);
++      Handle(StepGeom_BSplineCurveWithKnotsAndRationalBSplineCurve)::DownCast(
++        theStepGeom_BSplineCurve);
+     aBSplineCurveWithKnots = aBSplineCurveWithKnotsAndRationalBSplineCurve->BSplineCurveWithKnots();
+   }
+   else
+-    aBSplineCurveWithKnots = Handle(StepGeom_BSplineCurveWithKnots)::DownCast(theStepGeom_BSplineCurve);
+-
+-  const Standard_Integer aDegree = aBSplineCurveWithKnots->Degree();
+-  const Standard_Integer NbPoles = aBSplineCurveWithKnots->NbControlPointsList();
+-  const Standard_Integer NbKnots = aBSplineCurveWithKnots->NbKnotMultiplicities();
+-
+-  const Handle(TColStd_HArray1OfInteger)& aKnotMultiplicities = aBSplineCurveWithKnots->KnotMultiplicities();
++  {
++    aBSplineCurveWithKnots =
++      Handle(StepGeom_BSplineCurveWithKnots)::DownCast(theStepGeom_BSplineCurve);
++  }
++
++  if (aBSplineCurveWithKnots.IsNull())
++  {
++    return nullptr;
++  }
++
++  const Handle(TColStd_HArray1OfInteger)& aKnotMultiplicities =
++    aBSplineCurveWithKnots->KnotMultiplicities();
+   const Handle(TColStd_HArray1OfReal)& aKnots = aBSplineCurveWithKnots->Knots();
+-
+-  // Count number of unique knots
+-  Standard_Integer NbUniqueKnots = 0;
+-  Standard_Real lastKnot = RealFirst();
+-  for (Standard_Integer i = 1; i <= NbKnots; ++i)
+-  {
+-    if (aKnots->Value(i) - lastKnot > Epsilon(Abs(lastKnot)))
+-    {
+-      NbUniqueKnots++;
+-      lastKnot = aKnots->Value(i);
+-    }
+-  }
+-  if (NbUniqueKnots <= 1)
+-  {
+-    return 0;
+-  }
+-  TColStd_Array1OfReal aUniqueKnots(1, NbUniqueKnots);
+-  TColStd_Array1OfInteger aUniqueKnotMultiplicities(1, NbUniqueKnots);
+-  lastKnot = aKnots->Value(1);
+-  aUniqueKnots.SetValue(1, aKnots->Value(1));
+-  aUniqueKnotMultiplicities.SetValue(1, aKnotMultiplicities->Value(1));
+-  Standard_Integer aKnotPosition = 1;
+-  for (Standard_Integer i = 2; i <= NbKnots; i++)
+-  {
+-    if (aKnots->Value(i) - lastKnot > Epsilon(Abs(lastKnot)))
+-    {
+-      aKnotPosition++;
+-      aUniqueKnots.SetValue(aKnotPosition, aKnots->Value(i));
+-      aUniqueKnotMultiplicities.SetValue(aKnotPosition, aKnotMultiplicities->Value(i));
+-      lastKnot = aKnots->Value(i);
++  const Handle(StepGeom_HArray1OfCartesianPoint)& aControlPointsList =
++    aBSplineCurveWithKnots->ControlPointsList();
++  if (aKnotMultiplicities.IsNull() || aKnots.IsNull() || aControlPointsList.IsNull()
++      || aKnotMultiplicities->Length() != aKnots->Length())
++  {
++    return nullptr;
++  }
++  const int    aDegree  = aBSplineCurveWithKnots->Degree();
++  const size_t aNbPoles = static_cast<size_t>(aControlPointsList->Length());
++  if (aDegree < 1 || aDegree > TBSplineCurve::MaxDegree()
++      || aNbPoles <= static_cast<size_t>(aDegree))
++  {
++    return nullptr;
++  }
++  const size_t aNbKnots = static_cast<size_t>(aKnotMultiplicities->Length());
++  if (aNbKnots == 0)
++  {
++    return nullptr;
++  }
++
++  const size_t                     aMaxMultiplicity         = static_cast<size_t>(aDegree) + 1;
++  const size_t                     aMaxRelevantMultiplicity = aNbPoles + aMaxMultiplicity;
++  const size_t                     aMergeCapacity = std::min(aNbKnots, aMaxRelevantMultiplicity);
++  std::vector<double> aUniqueKnotValues;
++  std::vector<size_t> aMergedKnotMultiplicities;
++  aUniqueKnotValues.reserve(aMergeCapacity);
++  aMergedKnotMultiplicities.reserve(aMergeCapacity);
++  const double                     aFirstKnot = aKnots->Value(aKnots->Lower());
++  if (aKnotMultiplicities->Value(aKnotMultiplicities->Lower()) <= 0 || !isValidReal(aFirstKnot))
++  {
++    return nullptr;
++  }
++  aUniqueKnotValues.push_back(aFirstKnot);
++  aMergedKnotMultiplicities.push_back(
++    std::min(static_cast<size_t>(aKnotMultiplicities->Value(aKnotMultiplicities->Lower())), aMaxRelevantMultiplicity));
++  for (size_t aKnotIdx = 1; aKnotIdx < aNbKnots; ++aKnotIdx)
++  {
++    const Standard_Integer anOffset = static_cast<Standard_Integer>(aKnotIdx);
++    const Standard_Integer aKnotIndex = aKnots->Lower() + anOffset;
++    const double aKnot = aKnots->Value(aKnotIndex);
++    const double aLastUniqueKnot = aUniqueKnotValues.back();
++    const Standard_Integer aKnotMultiplicity =
++      aKnotMultiplicities->Value(aKnotMultiplicities->Lower() + anOffset);
++    if (aKnotMultiplicity <= 0 || !isValidReal(aKnot)
++        || aKnot < aKnots->Value(aKnotIndex - 1))
++    {
++      return nullptr;
++    }
++    if (aKnot - aLastUniqueKnot > Epsilon(std::abs(aLastUniqueKnot)))
++    {
++      aUniqueKnotValues.push_back(aKnot);
++      aMergedKnotMultiplicities.push_back(
++        std::min(static_cast<size_t>(aKnotMultiplicity), aMaxRelevantMultiplicity));
+     }
+     else
+     {
+       // Knot not unique, increase multiplicity
+-      Standard_Integer aCurrentMultiplicity = aUniqueKnotMultiplicities.Value(aKnotPosition);
+-      aUniqueKnotMultiplicities.SetValue(aKnotPosition, aCurrentMultiplicity + aKnotMultiplicities->Value(i));
+-    }
+-  }
+-
+-  Standard_Integer aFirstMuultypisityDifference = 0;
+-  Standard_Integer aLastMuultypisityDifference = 0;
+-  for (Standard_Integer i = 1; i <= NbUniqueKnots; ++i)
+-  {
+-    Standard_Integer aCurrentVal = aUniqueKnotMultiplicities.Value(i);
+-    if (aCurrentVal > aDegree + 1)
+-    {
+-      if (i == 1)
+-        aFirstMuultypisityDifference = aCurrentVal - aDegree - 1;
+-      if (i == NbUniqueKnots)
+-        aLastMuultypisityDifference = aCurrentVal - aDegree - 1;
++      const size_t aCurrentMultiplicity = aMergedKnotMultiplicities.back();
++      const size_t anAddedMultiplicity  = static_cast<size_t>(aKnotMultiplicity);
++      aMergedKnotMultiplicities.back() =
++        anAddedMultiplicity > aMaxRelevantMultiplicity - aCurrentMultiplicity
++          ? aMaxRelevantMultiplicity
++          : aCurrentMultiplicity + anAddedMultiplicity;
++    }
++  }
++
++  const size_t aNbUniqueKnots = aUniqueKnotValues.size();
++  if (aNbUniqueKnots <= 1)
++  {
++    return nullptr;
++  }
++  const Standard_Integer anUpperKnot = static_cast<Standard_Integer>(aNbUniqueKnots);
++  TColStd_Array1OfReal aUniqueKnots(1, anUpperKnot);
++  TColStd_Array1OfInteger aUniqueKnotMultiplicities(1, anUpperKnot);
++  size_t                        aFirstMultiplicityExcess = 0;
++  size_t                        aLastMultiplicityExcess  = 0;
++  size_t                        aMultiplicitySum         = 0;
++  for (size_t aKnotIdx = 0; aKnotIdx < aNbUniqueKnots; ++aKnotIdx)
++  {
++    const size_t aMultiplicity = aMergedKnotMultiplicities[aKnotIdx];
++    if (aMultiplicity > aMaxMultiplicity)
++    {
++      if (aKnotIdx == 0)
++      {
++        aFirstMultiplicityExcess = aMultiplicity - aMaxMultiplicity;
++      }
++      if (aKnotIdx == aNbUniqueKnots - 1)
++      {
++        aLastMultiplicityExcess = aMultiplicity - aMaxMultiplicity;
++      }
+ #ifdef OCCT_DEBUG
+-      std::cout << "\nWrong multiplicity " << aCurrentVal << " on " << i
+-        << " knot!" << "\nChanged to " << aDegree + 1 << std::endl;
++      std::cout << "\nWrong multiplicity " << aMultiplicity << " on " << aKnotIdx << " knot!"
++                << "\nChanged to " << aDegree + 1 << std::endl;
+ #endif
+-      aCurrentVal = aDegree + 1;
+-    }
+-    aUniqueKnotMultiplicities.SetValue(i, aCurrentVal);
+-  }
+-
+-  const Handle(StepGeom_HArray1OfCartesianPoint)& aControlPointsList = aBSplineCurveWithKnots->ControlPointsList();
+-  Standard_Integer aSummaryMuultypisityDifference = aFirstMuultypisityDifference + aLastMuultypisityDifference;
+-  Standard_Integer NbUniquePoles = NbPoles - aSummaryMuultypisityDifference;
+-  if (NbUniquePoles <= 0)
+-  {
+-    return 0;
+-  }
+-  TPntArray Poles(1, NbPoles - aSummaryMuultypisityDifference);
+-
+-  for (Standard_Integer i = 1 + aFirstMuultypisityDifference; i <= NbPoles - aLastMuultypisityDifference; ++i)
+-  {
+-    Handle(TCartesianPoint) aPoint = (*thePointMakerFunction)(aControlPointsList->Value(i));
+-    if (!aPoint.IsNull())
+-    {
+-      TCartesianPoint* pPoint = aPoint.get();
+-      TGpPnt aGpPnt = (pPoint->*thePntGetterFunction)();
+-      Poles.SetValue(i - aFirstMuultypisityDifference, aGpPnt);
+-    }
+-    else
+-    {
+-      return 0;
+-    }
+-  }
+-
+-  // --- Does the Curve descriptor LOOKS like a periodic descriptor ? ---
+-  Standard_Integer aSummaryMuultypisity = 0;
+-  for (Standard_Integer i = 1; i <= NbUniqueKnots; i++)
+-  {
+-    aSummaryMuultypisity += aUniqueKnotMultiplicities.Value(i);
+-  }
+-
+-  Standard_Boolean shouldBePeriodic;
+-  if (aSummaryMuultypisity == (NbPoles + aDegree + 1))
+-  {
+-    shouldBePeriodic = Standard_False;
+-  }
+-  else if ((aUniqueKnotMultiplicities.Value(1) == aUniqueKnotMultiplicities.Value(NbUniqueKnots)) &&
+-    ((aSummaryMuultypisity - aUniqueKnotMultiplicities.Value(1)) == NbPoles))
+-  {
+-    shouldBePeriodic = Standard_True;
++    }
++    const size_t aClampedMultiplicity = std::min(aMultiplicity, aMaxMultiplicity);
++    if (aClampedMultiplicity > aMaxRelevantMultiplicity - aMultiplicitySum)
++    {
++      return nullptr;
++    }
++    aMultiplicitySum += aClampedMultiplicity;
++    const Standard_Integer anIndex = static_cast<Standard_Integer>(aKnotIdx) + 1;
++    aUniqueKnots.SetValue(anIndex, aUniqueKnotValues[aKnotIdx]);
++    aUniqueKnotMultiplicities.SetValue(anIndex, static_cast<Standard_Integer>(aClampedMultiplicity));
++  }
++
++  if (aFirstMultiplicityExcess > aNbPoles
++      || aLastMultiplicityExcess > aNbPoles - aFirstMultiplicityExcess)
++  {
++    return nullptr;
++  }
++  const size_t aTotalMultiplicityExcess = aFirstMultiplicityExcess + aLastMultiplicityExcess;
++  const size_t aNbUniquePoles           = aNbPoles - aTotalMultiplicityExcess;
++  if (aNbUniquePoles <= static_cast<size_t>(aDegree))
++  {
++    return nullptr;
++  }
++  if (aMultiplicitySum > aNbUniquePoles + aMaxMultiplicity)
++  {
++    return nullptr;
++  }
++
++  // Match the descriptor against the same pole-count contract used by the curve constructors.
++  const int  aNbExpectedPoles = static_cast<int>(aNbUniquePoles);
++  const bool shouldBePeriodic =
++    BSplCLib::NbPoles(aDegree, false, aUniqueKnotMultiplicities) != aNbExpectedPoles;
++  if (shouldBePeriodic
++      && BSplCLib::NbPoles(aDegree, true, aUniqueKnotMultiplicities) != aNbExpectedPoles)
++  {
++    return nullptr;
++  }
++
++  Handle(TColStd_HArray1OfReal) aWeights;
++  if (!aBSplineCurveWithKnotsAndRationalBSplineCurve.IsNull())
++  {
++    aWeights = aBSplineCurveWithKnotsAndRationalBSplineCurve->WeightsData();
++    if (aWeights.IsNull() || static_cast<size_t>(aWeights->Length()) != aNbPoles)
++    {
++      return nullptr;
++    }
++    for (size_t aPoleIdx = 0; aPoleIdx < aNbPoles; ++aPoleIdx)
++    {
++      const double aWeight = aWeights->Value(aWeights->Lower() + static_cast<Standard_Integer>(aPoleIdx));
++      if (!isValidReal(aWeight) || aWeight <= gp::Resolution())
++      {
++        return nullptr;
++      }
++    }
++  }
++
++  const Standard_Integer anUpperPole = static_cast<Standard_Integer>(aNbUniquePoles);
++  TPntArray aPoles(1, anUpperPole);
++  for (size_t aPoleIdx = aFirstMultiplicityExcess; aPoleIdx < aNbPoles - aLastMultiplicityExcess;
++       ++aPoleIdx)
++  {
++    Handle(TCartesianPoint) aPoint =
++      (*thePointMakerFunction)(
++        aControlPointsList->Value(aControlPointsList->Lower() + static_cast<Standard_Integer>(aPoleIdx)));
++    if (aPoint.IsNull())
++    {
++      return nullptr;
++    }
++    const TGpPnt aPnt = (aPoint.get()->*thePntGetterFunction)();
++    if (!isValidPoint(aPnt))
++    {
++      return nullptr;
++    }
++    const Standard_Integer anIndex = static_cast<Standard_Integer>(aPoleIdx - aFirstMultiplicityExcess) + 1;
++    aPoles.SetValue(anIndex, aPnt);
++  }
++
++  Handle(TBSplineCurve) aBSplineCurve;
++  if (!aWeights.IsNull())
++  {
++    TColStd_Array1OfReal aUniqueWeights(1, anUpperPole);
++    for (size_t aPoleIdx = aFirstMultiplicityExcess; aPoleIdx < aNbPoles - aLastMultiplicityExcess;
++         ++aPoleIdx)
++    {
++      const Standard_Integer anIndex = static_cast<Standard_Integer>(aPoleIdx - aFirstMultiplicityExcess) + 1;
++      aUniqueWeights.SetValue(anIndex,
++        aWeights->Value(aWeights->Lower() + static_cast<Standard_Integer>(aPoleIdx)));
++    }
++    aBSplineCurve = new TBSplineCurve(aPoles,
++                                      aUniqueWeights,
++                                      aUniqueKnots,
++                                      aUniqueKnotMultiplicities,
++                                      aDegree,
++                                      shouldBePeriodic);
+   }
+   else
+-  {  
+-    // --- What is that ??? ---
+-    shouldBePeriodic = Standard_False;
+-  }
+-
+-  Handle(TBSplineCurve) aBSplineCurve;
+-  if (theStepGeom_BSplineCurve->IsKind(STANDARD_TYPE(StepGeom_BSplineCurveWithKnotsAndRationalBSplineCurve)))
+-  {
+-    const Handle(TColStd_HArray1OfReal)& aWeights = aBSplineCurveWithKnotsAndRationalBSplineCurve->WeightsData();
+-    TColStd_Array1OfReal aUniqueWeights(1, NbPoles - aSummaryMuultypisityDifference);
+-    for (Standard_Integer i = 1 + aFirstMuultypisityDifference; i <= NbPoles - aLastMuultypisityDifference; ++i)
+-      aUniqueWeights.SetValue(i - aFirstMuultypisityDifference, aWeights->Value(i));
+-    aBSplineCurve = new TBSplineCurve(Poles, aUniqueWeights, aUniqueKnots, aUniqueKnotMultiplicities, aDegree, shouldBePeriodic);
+-  }
+-  else
+-  {
+-    aBSplineCurve = new TBSplineCurve(Poles, aUniqueKnots, aUniqueKnotMultiplicities, aDegree, shouldBePeriodic);
++  {
++    aBSplineCurve =
++      new TBSplineCurve(aPoles, aUniqueKnots, aUniqueKnotMultiplicities, aDegree, shouldBePeriodic);
+   }
+ 
+   // abv 04.07.00 CAX-IF TRJ4: trj4_k1_top-md-203.stp #716 (face #581):
+   // force periodicity on closed curves
+-  if (theStepGeom_BSplineCurve->ClosedCurve() && aBSplineCurve->Degree() > 1 && aBSplineCurve->IsClosed())
++  if (theStepGeom_BSplineCurve->ClosedCurve() && aBSplineCurve->Degree() > 1
++      && aBSplineCurve->IsClosed())
+   {
+     aBSplineCurve->SetPeriodic();
+   }

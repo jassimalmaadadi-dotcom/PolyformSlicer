@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "source_root": "../..",
+  "files": [
+    {
+      "source": "Studio/Sources/StudioProjectFile.swift",
+      "copy": "Sources/StudioPrinterLinkCore/Generated/StudioProjectFile.swift",
+      "sha256": "7377614f7d2c1f81b82029a9615fa8a4d7d65827dc4c76104a0b02caf4ff3d66"
+    },
+    {
+      "source": "Studio/Sources/StudioMQTTCodec.swift",
+      "copy": "Sources/StudioPrinterLinkCore/Generated/StudioMQTTCodec.swift",
+      "sha256": "6e5e7aafe8c990b70e980d520513d6e6b78a8e9da7244340ccf8f34d347c5d89"
+    },
+    {
+      "source": "Studio/Sources/StudioPrinterTrust.swift",
+      "copy": "Sources/StudioPrinterLinkCore/Generated/StudioPrinterTrust.swift",
+      "sha256": "812edf23816f0d84d364611930c3bd89c6fd2d973f12edf7b73b42c747fb0e22"
+    },
+    {
+      "source": "Studio/Sources/StudioPrinterCertificatePolicy.swift",
+      "copy": "Sources/StudioPrinterLinkCore/Generated/StudioPrinterCertificatePolicy.swift",
+      "sha256": "86021956d22219b7ecd6e929ea24e5fc8f0f32669527b387300cbbaf8c60e1ae"
+    },
+    {
+      "source": "Studio/Sources/StudioPairingTransport.swift",
+      "copy": "Sources/StudioPrinterLinkCore/Generated/StudioPairingTransport.swift",
+      "sha256": "dd51d536e692e1cb3f00c4f8cee2222a3281698b9d8039cecd5d13394a417191"
+    },
+    {
+      "source": "Studio/Sources/StudioPairingHandoff.swift",
+      "copy": "Sources/StudioPrinterLinkCore/Generated/StudioPairingHandoff.swift",
+      "sha256": "a751692eb9559a76781e3a6e12ad2228edf6b2a3537fefdc1476c986306af2f4"
+    },
+    {
+      "source": "Studio/Sources/StudioPairingServerV3.swift",
+      "copy": "Sources/StudioPrinterLinkCore/Generated/StudioPairingServerV3.swift",
+      "sha256": "93b0515407476a1c6abaf5c7a6f457e468cf97ea3ad21226558d8590f104ef2e"
+    },
+    {
+      "source": "Studio/Sources/StudioPairingScanPayload.swift",
+      "copy": "Sources/StudioPrinterLinkCore/Generated/StudioPairingScanPayload.swift",
+      "sha256": "fb2d169d7a9d249b425fce6020c5cc57098b18f4086454e8acfb9d2051d809ee"
+    },
+    {
+      "source": "Packages/PrinterFileTransfer/Sources/CameraTrustPolicy/Resources/printer.cer",
+      "copy": "Resources/printer.cer",
+      "sha256": "36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0"
+    }
+  ],
+  "frozen_trees": [
+    {
+      "source": "Packages/PrinterFileTransfer",
+      "include": [
+        "Package.swift",
+        "Package.resolved",
+        "Sources",
+        "Binary"
+      ],
+      "file_count": 461,
+      "tree_sha256": "c6c0c88d3a9f1a69da79de229f74820f998adf2af2106a8b218f874387aff20f"
+    }
+  ],
+  "lockfile": {
+    "copy": "Package.resolved",
+    "reviewed_source": "Packages/PrinterFileTransfer/Package.resolved",
+    "pins_sha256": "9c88268f770b906756e2a2bf978ba41737f804a5b15f51303c7600afcb546123"
+  }
+}

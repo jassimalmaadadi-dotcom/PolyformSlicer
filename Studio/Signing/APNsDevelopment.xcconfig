@@ -1,0 +1,1 @@
+STUDIO_IOS_APP_ENTITLEMENTS = $(SRCROOT)/Signing/APNsDevelopment.entitlements

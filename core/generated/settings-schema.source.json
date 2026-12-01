@@ -1,0 +1,14 @@
+{
+  "source_commit": "56a57d00a591360cf41bf21383915ee5bf357be5",
+  "settings_schema_sha256": "6a00c38a16da910445c222306b0a6aa21e7d7e4840a65a81f40e0c644c8669b6",
+  "source_files_sha256": {
+    "src/libslic3r/PrintConfig.cpp": "aa1efa0428991a018f0b4b5bb8709a7d92563aeb505eec8860aca7b2815c17cd",
+    "src/libslic3r/PrintConfig.hpp": "93a8cd2a40ea394553981dce7656e2fd0f491eb59db2717316ea24499e5d4728",
+    "src/libslic3r/Config.cpp": "3b31822e0d70b23a920a825762ecb058b822f8eeb35aeabc2b8413c2d5cdd743",
+    "src/libslic3r/Config.hpp": "6bdef8ab541fa48b045fea81d5e7fa49a4fe44c351cc030a89a488230c21f9c7",
+    "src/libslic3r/Preset.cpp": "3a1b6a99f32cae8616289a8f087d964585e401e03c9ed0bda4d10a93c91141b1",
+    "src/libslic3r/Preset.hpp": "2b5892b0421cbefa11f06b7ece1bf16711f76fbbd54093634b4227290ea689af"
+  },
+  "raw_schema_sha256": "625c870b2aca4a0578ab9866efd2ec5ae79e0882596a2994d44a7c992046c8c8",
+  "documented_transform": "The HTTP documentation example uses the reserved example.invalid host."
+}

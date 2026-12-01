@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "source_root": "../..",
+  "files": [
+    {
+      "source": "Studio/Sources/StudioMQTTCodec.swift",
+      "copy": "Sources/StudioReportCore/Generated/StudioMQTTCodec.swift",
+      "sha256": "6e5e7aafe8c990b70e980d520513d6e6b78a8e9da7244340ccf8f34d347c5d89"
+    },
+    {
+      "source": "Studio/Sources/StudioPrinterTrust.swift",
+      "copy": "Sources/StudioReportCore/Generated/StudioPrinterTrust.swift",
+      "sha256": "812edf23816f0d84d364611930c3bd89c6fd2d973f12edf7b73b42c747fb0e22"
+    },
+    {
+      "source": "Studio/Sources/StudioPrinterCertificatePolicy.swift",
+      "copy": "Sources/StudioReportCore/Generated/StudioPrinterCertificatePolicy.swift",
+      "sha256": "86021956d22219b7ecd6e929ea24e5fc8f0f32669527b387300cbbaf8c60e1ae"
+    },
+    {
+      "source": "Packages/PrinterFileTransfer/Sources/CameraTrustPolicy/Resources/printer.cer",
+      "copy": "Resources/CoreResources/cert/printer.cer",
+      "sha256": "36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0"
+    },
+    {
+      "source": "Studio/Tests/TrustFixtures/root.der",
+      "copy": "Tests/StudioReportCoreTests/Fixtures/root.der",
+      "sha256": "9b373b903dfcd33948e12ace69a0f4dfe81d3e41f2fb9ea561f29ac77642eac7"
+    },
+    {
+      "source": "Studio/Tests/TrustFixtures/other.der",
+      "copy": "Tests/StudioReportCoreTests/Fixtures/other.der",
+      "sha256": "f65b6b0815a9d2a025b574862a79a350af72b165037e4916eb4577b6a75ff401"
+    },
+    {
+      "source": "Studio/Tests/TrustFixtures/legacy-ten-year.der",
+      "copy": "Tests/StudioReportCoreTests/Fixtures/legacy-ten-year.der",
+      "sha256": "aa1642672f50c475075c3b342c13de7d8ea442afac4279cafb532e38c8f72087"
+    },
+    {
+      "source": "Studio/Tests/TrustFixtures/san-mismatch.der",
+      "copy": "Tests/StudioReportCoreTests/Fixtures/san-mismatch.der",
+      "sha256": "3a8cf94fa32dab5c30184c5a79e354e85b89c0a45bddcf420c5690a46417edd4"
+    },
+    {
+      "source": "Studio/Tests/TrustFixtures/tampered-signature.der",
+      "copy": "Tests/StudioReportCoreTests/Fixtures/tampered-signature.der",
+      "sha256": "c25a682e2b62783ee221a0ba62599416703477b26802c08d9ed3278211f85c14"
+    },
+    {
+      "source": "Studio/Tests/TrustFixtures/weak-leaf.der",
+      "copy": "Tests/StudioReportCoreTests/Fixtures/weak-leaf.der",
+      "sha256": "86049c9efd1eb920e5ee8d0a09228d63684f01149344c93671e66668f9a08418"
+    },
+    {
+      "source": "Studio/Tests/TrustFixtures/client-only.der",
+      "copy": "Tests/StudioReportCoreTests/Fixtures/client-only.der",
+      "sha256": "794ccea5159f1fe017416b8a109fc84c485d3d2fa2f3aee66358507a894b26a4"
+    }
+  ]
+}

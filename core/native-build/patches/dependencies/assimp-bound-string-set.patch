@@ -1,0 +1,23 @@
+Bound the existing aiString C-string overload without changing its interface. Related upstream fix: https://github.com/assimp/assimp/pull/6073.
+
+diff --git a/include/assimp/types.h b/include/assimp/types.h
+--- a/include/assimp/types.h
++++ b/include/assimp/types.h
+@@ -304,11 +304,12 @@
+ 
+     /** Copy a const char* to the aiString */
+     void Set(const char *sz) {
+-        ai_int32 len = (ai_uint32)::strlen(sz);
+-        if (len > static_cast<ai_int32>(AI_MAXLEN - 1)) {
+-            len = static_cast<ai_int32>(AI_MAXLEN - 1);
+-        }
+-        length = len;
++        if (sz == nullptr)
++            return;
++        size_t len = 0;
++        while (len < AI_MAXLEN - 1 && sz[len] != '\0')
++            ++len;
++        length = static_cast<ai_uint32>(len);
+         memcpy(data, sz, len);
+         data[len] = 0;
+     }

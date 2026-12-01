@@ -1,0 +1,73 @@
+--- a/src/libslic3r/Format/bbs_3mf.cpp
++++ b/src/libslic3r/Format/bbs_3mf.cpp
+@@ -40,6 +40,7 @@
+ 
+ namespace pt = boost::property_tree;
+ 
++#include <atomic>
+ #include <tbb/blocked_range.h>
+ #include <tbb/parallel_for.h>
+ #include <tbb/parallel_reduce.h>
+@@ -9064,12 +9065,57 @@
+                     result = false;
+                 }
+                 boost::filesystem::ifstream ifs(src_gcode_file, std::ios::binary);
+-                std::string buf(64 * 1024, 0);
+-                while (ifs) {
+-                    ifs.read(buf.data(), buf.size());
+-                    mz_zip_writer_add_staged_data(&context, buf.data(), ifs.gcount());
++                // The G-code is compressed in pieces, several at a time. Each piece is a complete run of
++                // deflate blocks that starts with no history and ends on a byte boundary (a sync flush),
++                // so the pieces written one after another are one ordinary deflate stream. The staged
++                // writer then closes it with its own final block, as it always has: the entry has the
++                // same layout as before and unzips to the same bytes, at the same compression level.
++                // On a large print this compression was most of the time of making the package, on one core.
++                constexpr size_t piece_size = 4 * 1024 * 1024, pieces_at_once = 8;
++                std::vector<std::string> pieces(pieces_at_once);
++                std::vector<std::vector<unsigned char>> packed(pieces_at_once);
++                const int deflate_flags = int(tdefl_create_comp_flags_from_zip_params(MZ_DEFAULT_LEVEL, -15, MZ_DEFAULT_STRATEGY));
++                bool stored = true;
++                while (stored && ifs) {
++                    size_t count = 0;
++                    for (; count < pieces_at_once && ifs; ++ count) {
++                        pieces[count].resize(piece_size);
++                        ifs.read(pieces[count].data(), std::streamsize(piece_size));
++                        pieces[count].resize(size_t(ifs.gcount()));
++                        if (pieces[count].empty()) break;
++                    }
++                    std::atomic<bool> failed{false};
++                    tbb::parallel_for(tbb::blocked_range<size_t>(0, count, 1), [&pieces, &packed, &failed, deflate_flags](const tbb::blocked_range<size_t> &range) {
++                        for (size_t piece = range.begin(); piece < range.end(); ++ piece) {
++                            packed[piece].clear();
++                            packed[piece].reserve(pieces[piece].size() / 2);
++                            std::unique_ptr<tdefl_compressor> compressor(new tdefl_compressor);
++                            const auto collect = [](const void *data, int length, void *user) -> mz_bool {
++                                auto &out = *static_cast<std::vector<unsigned char>*>(user);
++                                const auto *from = static_cast<const unsigned char*>(data);
++                                out.insert(out.end(), from, from + length);
++                                return MZ_TRUE;
++                            };
++                            if (tdefl_init(compressor.get(), collect, &packed[piece], deflate_flags) != TDEFL_STATUS_OKAY ||
++                                tdefl_compress_buffer(compressor.get(), pieces[piece].data(), pieces[piece].size(), TDEFL_SYNC_FLUSH) != TDEFL_STATUS_OKAY)
++                                failed = true;
++                        }
++                    });
++                    stored = ! failed;
++                    // In file order, through the staged entry's own counters (what mz_zip_writer_add_staged_data keeps).
++                    for (size_t piece = 0; stored && piece < count; ++ piece) {
++                        if (context.file_ofs + pieces[piece].size() > context.max_size) { stored = false; break; }
++                        context.file_ofs += pieces[piece].size();
++                        context.uncomp_crc32 = (mz_uint32)mz_crc32(context.uncomp_crc32, (const mz_uint8*)pieces[piece].data(), pieces[piece].size());
++                        if (context.pZip->m_pWrite(context.pZip->m_pIO_opaque, context.add_state.m_cur_archive_file_ofs, packed[piece].data(), packed[piece].size()) != packed[piece].size()) { stored = false; break; }
++                        context.add_state.m_cur_archive_file_ofs += packed[piece].size();
++                        context.add_state.m_comp_size += packed[piece].size();
++                    }
+                 }
+-                mz_zip_writer_add_staged_finish(&context);
++                if (! mz_zip_writer_add_staged_finish(&context) || ! stored) {
++                    BOOST_LOG_TRIVIAL(error) << "Gcode could not be stored, filename = " << PathSanitizer::sanitize(src_gcode_file);
++                    result = false;
++                }
+             }
+             void *ppBuf; size_t pSize;
+             mz_zip_writer_finalize_heap_archive(&archive, &ppBuf, &pSize);

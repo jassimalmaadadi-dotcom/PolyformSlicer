@@ -1,0 +1,67 @@
+name: StudioCoreTests
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "2"
+    SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+    ARCHS: arm64
+    CLANG_CXX_LANGUAGE_STANDARD: c++17
+    GCC_ENABLE_CPP_EXCEPTIONS: YES
+    GCC_ENABLE_CPP_RTTI: YES
+    GCC_CHAR_IS_UNSIGNED: NO
+    SWIFT_STRICT_CONCURRENCY: complete
+    ENABLE_TESTABILITY: YES
+    CODE_SIGNING_ALLOWED: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  StudioCoreTestHost:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: ../bridge
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.polyform.StudioCoreTestHost
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridging.h
+        OTHER_LDFLAGS: $(inherited) $(STUDIO_CORE_LDFLAGS)
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Studio Core Tests
+        UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+    preBuildScripts:
+      - name: Stage pinned offline resources
+        script: 'python3 "$SRCROOT/../scripts/stage-resources.py"'
+        basedOnDependencyAnalysis: false
+  StudioCoreTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.polyform.StudioCoreTests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: StudioCoreTestHost
+schemes:
+  StudioCoreTests:
+    build:
+      targets:
+        StudioCoreTestHost: all
+        StudioCoreTests: [test]
+    test:
+      config: Release
+      targets:
+        - StudioCoreTests

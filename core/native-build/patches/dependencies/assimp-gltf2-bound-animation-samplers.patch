@@ -1,0 +1,18 @@
+Validate glTF 2 sampler counts before importing animation channels. Related upstream proposal: https://github.com/assimp/assimp/pull/7025.
+
+diff --git a/code/AssetLib/glTF2/glTF2Importer.cpp b/code/AssetLib/glTF2/glTF2Importer.cpp
+--- a/code/AssetLib/glTF2/glTF2Importer.cpp
++++ b/code/AssetLib/glTF2/glTF2Importer.cpp
+@@ -1455,7 +1455,11 @@
+             continue;
+         }
+ 
+-        if (animsampler.input->count > animsampler.output->count) {
++        // Cubic interpolation stores two tangents plus the value for each time.
++        // Divide the available count so validation cannot overflow.
++        const size_t values_per_key = animsampler.interpolation == Interpolation_CUBICSPLINE ? 3 : 1;
++        if (animsampler.input->count == 0 ||
++                animsampler.input->count > animsampler.output->count / values_per_key) {
+             ASSIMP_LOG_WARN("Animation ", anim.name, ": Number of keyframes in sampler input ", animsampler.input->count, " exceeds number of keyframes in sampler output ", animsampler.output->count);
+             continue;
+         }
