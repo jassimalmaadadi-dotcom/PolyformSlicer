@@ -1075,7 +1075,7 @@
     "scripts/audit-settings.py": "2ed292d61c394d736363f6781fb4d5c2f05368b44e60521de7f10f37d13f037f",
     "scripts/build-printer-openssl.py": "58fc30abe698049eaa1f5622d227a2b249a478d60f984244ed634b8d23e0eb53",
     "scripts/check-ui-spelling.py": "35e87d35352d10c43a074421193fb0ef30a5a656bd1b768ba6070ae4e8920466",
-    "scripts/check.py": "527d4ad801b963e09f67d59af6560d33a97ed272c21ead03a4f3d88229afc632",
+    "scripts/check.py": "ace51be69d6356a4bcd2e8584cb4b77d014fd3019ef56383e70c8098a2106a5f",
     "scripts/export-native.py": "a29f68d7c5bd7c76cc0faa2219d7d493f3a408f8b198789ce3d635cd4adf782c",
     "scripts/generate-desktop-settings-layout.py": "efbe1f1e810e49fccbddd6944ede7968f97c70b59e10236cede9b2f1a383ac73",
     "scripts/generate-help-pictures.py": "70e8e7934797c12cc2fade1e358fb1167b157d01548d72f3520b8110580d1257",

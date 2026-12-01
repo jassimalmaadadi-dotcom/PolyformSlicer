@@ -69,6 +69,16 @@ def run(command, *, cwd=NATIVE, limit, log, env=None):
 def record(part, ok, detail, log=None):
     results.append({"part": part, "ok": bool(ok), "detail": detail, "log": str(log) if log else None})
     print(f"{'PASS' if ok else 'FAIL'}  {part}: {detail}" + ("" if ok or not log else f"  (log: {log})"), flush=True)
+    if not ok and log and Path(log).is_file():
+        failures = 0
+        with Path(log).open(errors="replace") as report:
+            for line in report:
+                case = re.fullmatch(r"(FAIL|ERROR): (test_[A-Za-z0-9_]+) \(([A-Za-z_][A-Za-z0-9_.]+)\)\n", line)
+                if case:
+                    print(f"      {case[1]} {case[3]}", flush=True)
+                    failures += 1
+                    if failures == 12:
+                        break
 
 
 def companion_python():
