@@ -142,7 +142,7 @@ class WindowsArtifactTransfers(ArtifactTransfers):
             return
         os.close(descriptor)
         named = file_info(path)
-        require((named.st_dev, named.st_ino) == (row["device"], row["inode"]), "transfer_file_changed", 409)
+        require(self._stored_file_identity(named) == (row["device"], row["inode"]), "transfer_file_changed", 409)
         path.unlink()
 
 

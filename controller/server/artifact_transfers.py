@@ -66,6 +66,14 @@ class ArtifactTransfers:
         return info
 
     @staticmethod
+    def _stored_file_identity(info):
+        # Windows can return IDs wider than SQLite's signed 64-bit INTEGER.
+        # Bind oversized IDs as bytes so INTEGER affinity cannot round them.
+        # Ordinary IDs keep the same form as existing transfer rows.
+        return tuple(value if -(1 << 63) <= value < (1 << 63) else str(value).encode("ascii")
+                     for value in (info.st_dev, info.st_ino))
+
+    @staticmethod
     def _open_part(path, *, write):
         return os.open(path, (os.O_RDWR if write else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
 
@@ -84,7 +92,7 @@ class ArtifactTransfers:
         fd = self._open_part(self._path(row["id"]), write=write)
         try:
             info = self._file_info(fd)
-            require((info.st_dev, info.st_ino) == (row["device"], row["inode"]) and
+            require(self._stored_file_identity(info) == (row["device"], row["inode"]) and
                     row["offset"] <= info.st_size <= row["bytes"], "transfer_file_changed", 409)
             return fd
         except BaseException:
@@ -97,7 +105,7 @@ class ArtifactTransfers:
         except FileNotFoundError: return
         try:
             named = self._path(row["id"]).lstat()
-            require((named.st_dev, named.st_ino) == (row["device"], row["inode"]), "transfer_file_changed", 409)
+            require(self._stored_file_identity(named) == (row["device"], row["inode"]), "transfer_file_changed", 409)
             os.unlink(self._path(row["id"]))
         finally: os.close(fd)
 
@@ -148,8 +156,9 @@ class ArtifactTransfers:
                 require(info.st_size == 0, "transfer_file_changed", 409)
                 os.fsync(fd)
                 self._sync_directory()
+                device, inode = self._stored_file_identity(info)
                 self.db.execute("UPDATE artifact_transfers SET state='uploading',device=?,inode=? WHERE id=?",
-                                (info.st_dev, info.st_ino, identifier))
+                                (device, inode, identifier))
             finally: os.close(fd)
             return self._public(self._row(identifier))
 

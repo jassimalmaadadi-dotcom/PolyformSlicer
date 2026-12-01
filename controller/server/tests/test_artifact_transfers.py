@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 import uuid
 import zipfile
@@ -45,6 +46,28 @@ class ArtifactTransferTests(unittest.TestCase):
         self.assertEqual(self.transfers.complete(self.id), result)
         self.assertEqual(self.service.db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0], 0)
         self.assertFalse(self.transfers._path(self.id).exists())
+
+    def test_resume_preserves_full_windows_file_id(self):
+        from unittest.mock import patch
+
+        original_info = self.transfers._file_info
+        device = (1 << 64) + 17
+        inode = (1 << 107) + 39
+
+        def wide_identity(fd):
+            return SimpleNamespace(st_dev=device, st_ino=inode, st_size=original_info(fd).st_size)
+
+        with patch.object(self.transfers, "_file_info", side_effect=wide_identity):
+            self.assertEqual(self.begin()["committed_bytes"], 0)
+            self.assertEqual(self.put(0)["committed_bytes"], CHUNK_BYTES)
+            row = self.transfers._row(self.id)
+            self.assertEqual((row["device"], row["inode"]), (str(device).encode("ascii"), str(inode).encode("ascii")))
+
+            inode += 1
+            with self.assertRaises(ControllerError) as failure:
+                self.put(CHUNK_BYTES)
+            self.assertEqual(failure.exception.code, "transfer_file_changed")
+            self.assertEqual(self.transfers.get(self.id)["committed_bytes"], CHUNK_BYTES)
 
     def test_restart_resumes_committed_offset_and_discards_uncommitted_tail(self):
         self.begin(); self.put(0)
