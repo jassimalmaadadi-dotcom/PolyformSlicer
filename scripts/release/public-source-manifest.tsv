@@ -915,8 +915,8 @@
 0644	text	controller/windows/tests/test_artifacts.py
 0644	reviewed-text	controller/windows/tests/test_destinations.py	640ba8be1a6e0903ac3904265c27b2ad1e0e2a55d8d434639db964076d99b153
 0644	reviewed-text	controller/windows/tests/test_ftps.py	38d591ec80e4293044f87f651ea6cf126c7cb837c5ebb04046c52b06c3ebd8d3
-0644	reviewed-text	controller/windows/tests/test_jobs.py	d5a26a2cb4bcf4caf76d4cef912b0c6cae7f2e87e29d1ca0d500a2985dd9f78e
-0644	reviewed-text	controller/windows/tests/test_loopback.py	146fcadf65c90a84a0884b6a072472ceb0860776979b5ad0ee22119bd3305ece
+0644	reviewed-text	controller/windows/tests/test_jobs.py	d57e3c016ee20af04f465bdd72ab1ffa4fa290bdeed6bd6afd08585db1119da9
+0644	reviewed-text	controller/windows/tests/test_loopback.py	ee19f3e25ee217a75edbc184cc51e12e8b4bdab95af5f1789d21ec6945c22d9a
 0644	reviewed-text	controller/windows/tests/test_offline.py	355af328973df37155ad9656fe6cbf690edebe6af1fb5520c17f670c2bb1c028
 0644	text	controller/windows/vault.py
 0644	text	core/Attach.cmake

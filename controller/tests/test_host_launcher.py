@@ -1,6 +1,7 @@
 import hashlib
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -20,10 +21,17 @@ class HostLauncherTests(unittest.TestCase):
         self.manifest = self.root / 'manifest.json'
         self.manifest.write_text('{}'); self.manifest.chmod(0o600)
         self.launcher = Path(__file__).resolve().parents[1] / 'host_launcher.py'
+        # The production launcher requires an owned, non-writable-by-others executable.
+        # A CI toolcache may be owned by a different user. Use a private executable
+        # that forwards the same arguments to the already-running test interpreter.
+        test_python = shlex.quote(str(Path(sys.executable).resolve(strict=True)))
+        self.interpreter = self.root / 'test-python'
+        self.interpreter.write_text(f'#!/bin/sh\nexec {test_python} "$@"\n')
+        self.interpreter.chmod(0o700)
 
     def command(self, content):
         self.guardian.write_text(content)
-        return [sys.executable, '-I', '-B', str(self.launcher), '--interpreter', str(Path(sys.executable).resolve()),
+        return [sys.executable, '-I', '-B', str(self.launcher), '--interpreter', str(self.interpreter),
                 '--guardian', str(self.guardian), '--manifest', str(self.manifest),
                 '--guardian-sha256', hashlib.sha256(self.guardian.read_bytes()).hexdigest()]
 
@@ -55,6 +63,13 @@ class HostLauncherTests(unittest.TestCase):
         self.guardian.write_text('raise SystemExit(88)')
         result = subprocess.run(command, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 2); self.assertNotIn(b'88', result.stdout)
+
+    def test_group_writable_interpreter_is_rejected_before_launch(self):
+        command = self.command('raise SystemExit(99)')
+        self.interpreter.chmod(0o770)
+        result = subprocess.run(command, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b'sealed_runtime_unavailable', result.stdout)
 
     def test_symlink_and_writable_manifest_rejected(self):
         link = self.root / 'link'; link.symlink_to(self.manifest)

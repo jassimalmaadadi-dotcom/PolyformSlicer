@@ -1,4 +1,4 @@
-"""Run Windows artifact policy with local POSIX file primitives on the test host."""
+"""Exercise Windows artifact admission with the host platform's file primitives."""
 import hashlib
 import io
 import os
@@ -11,13 +11,22 @@ import zipfile
 
 from controller.server.service import ControllerService
 from controller.windows import artifacts, jobs
+from controller.windows.state import WindowsControllerService
 
 
 class WindowsArtifactTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
+        root = Path(temporary.name).resolve(strict=True)
+        if os.name == "nt":
+            self.service = WindowsControllerService(root / "state", str(uuid.uuid4()), storage_budget_bytes=1 << 20,
+                                                    free_space_reserve_bytes=0)
+            self.addCleanup(self.service.close)
+            self.transfers = self.service.transfers()
+            return
+
+        # The same artifact policy can run on POSIX with fixture file operations.
         root.chmod(0o700)
         self.service = ControllerService(root, str(uuid.uuid4()), free_space_reserve_bytes=0)
         self.addCleanup(self.service.close)

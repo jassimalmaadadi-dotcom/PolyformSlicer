@@ -19,6 +19,7 @@ from controller.server.lan_print import LARGE_TRANSFER_HELPER_VERSION, LanPrintJ
 from controller.server.printer_storage import PrinterStorageOperations
 from controller.server.service import ControllerError, ControllerService
 from controller.windows import jobs
+from controller.windows.state import WindowsControllerService
 
 
 SELECTED = {"name": "Fixture", "host": "192.168.0.18", "serial": "SYNTHETIC0123", "access_code": "test-only"}
@@ -159,9 +160,9 @@ class JobRoutesTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name).resolve(strict=True)
-        self.root.chmod(0o700)
-        self.service = ControllerService(self.root, str(uuid.uuid4()))
+        self.root = Path(directory.name).resolve(strict=True) / "state"
+        service_class = WindowsControllerService if os.name == "nt" else ControllerService
+        self.service = service_class(self.root, str(uuid.uuid4()))
         self.addCleanup(self.service.close)
         self.model_blocked = False
         self.report_model_checks = []
@@ -179,8 +180,8 @@ class JobRoutesTests(unittest.TestCase):
         )
 
     def attach(self, transport):
-        return jobs.attach(self.service, SELECTED, transport=transport,
-                           ledgers=(LanPrintJobs, PrinterStorageOperations))
+        ledgers = None if os.name == "nt" else (LanPrintJobs, PrinterStorageOperations)
+        return jobs.attach(self.service, SELECTED, transport=transport, ledgers=ledgers)
 
     def request(self, job_id=None):
         return dict(job_id=job_id or str(uuid.uuid4()), controller_id=self.service.controller_id,
@@ -279,12 +280,15 @@ class JobRoutesTests(unittest.TestCase):
             self.assertEqual([item["cmd"] for item in self.link.sent], ["storage"])
 
     def fixture_sender(self, printer):
+        file_options = {} if os.name == "nt" else {
+            "new_file": lambda path, **_: os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        }
         return jobs.WindowsPrinterTransport(
             SELECTED, None, self.service.artifacts,
             model_fence=lambda: self.service.model_write_block(SERIAL_HASH),
             printer_api=printer, ftp_type=printer.ftp,
             immutable=lambda *_: io.BytesIO(b"x"*100),
-            new_file=lambda path, **_: os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+            **file_options
         )
 
     def wait_for(self, path, payload_key, done):

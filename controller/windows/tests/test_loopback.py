@@ -1,9 +1,10 @@
 """Network qualification using ephemeral loopback peers and synthetic certificates."""
 import asyncio
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPSConnection
 import json
+import os
 from pathlib import Path
 from queue import Queue
 import socket
@@ -24,6 +25,7 @@ from controller.server.native_server import NativeControllerService
 from controller.windows import host, printer, relay
 from controller.windows.destinations import FurtherPrinterStore
 from controller.windows.selftest import PRINTER
+from controller.windows.vault import Vault as WindowsVault
 
 
 def identity(chain_path, key_path, serial):
@@ -119,11 +121,12 @@ class PrinterLoopbackTests(unittest.TestCase):
     def test_existing_https_handler_checks_controller_bearer(self):
         state = host.new_identity()
         with tempfile.TemporaryDirectory() as raw_path:
-            path = Path(raw_path)
+            path = Path(raw_path).resolve(strict=True)
             cert, key = path / "cert.pem", path / "key.pem"
             cert.write_text(state["certificate"])
             key.write_text(state["key"])
-            service = NativeControllerService(path / "state", state["controller_id"])
+            service_class = host.WindowsControllerService if os.name == "nt" else NativeControllerService
+            service = service_class(path / "state", state["controller_id"])
             try:
                 with host.WindowsHTTPServer(("127.0.0.1", 0), service, state["token"], cert, key) as server:
                     serving = threading.Thread(target=server.serve_forever)
@@ -157,9 +160,9 @@ class PrinterLoopbackTests(unittest.TestCase):
 
         state = dict(host.new_identity(), printer=PRINTER, activation={"synthetic": True})
         with tempfile.TemporaryDirectory() as raw_path:
-            root = Path(raw_path)
+            root = Path(raw_path).resolve(strict=True)
 
-            class Vault:
+            class FixtureVault:
                 def __init__(self):
                     self.root = root
                     self.records = {"installation": state}
@@ -198,18 +201,32 @@ class PrinterLoopbackTests(unittest.TestCase):
                 destinations.put(additional_targets)
                 notify(False, False)
 
-            normal_attach = jobs.attach
-            with (patch.object(host, "WindowsControllerService", NativeControllerService),
+            with (ExitStack() as platform_fixtures,
                   patch.object(host, "WindowsHTTPServer", LoopbackHTTPServer),
                   patch.object(host.lan, "advertise", no_discovery),
                   patch.object(host.relay, "run_carrier", no_relay),
-                  patch.object(host.printer, "reports", lambda *_: None),
-                  patch.object(jobs, "attach", lambda *args, **kwargs: normal_attach(
-                      *args, **kwargs, ledgers=(LanPrintJobs, PrinterStorageOperations)))):
-                companion = host.Host(Vault(), None, lambda *_: None)
+                  patch.object(host.printer, "reports", lambda *_: None)):
+                if os.name == "nt":
+                    vault = WindowsVault(root / "vault")
+                    vault.write("installation", state)
+                else:
+                    vault = FixtureVault()
+                    platform_fixtures.enter_context(patch.object(host, "WindowsControllerService", NativeControllerService))
+                    normal_attach = jobs.attach
+                    platform_fixtures.enter_context(patch.object(
+                        jobs, "attach", lambda *args, **kwargs: normal_attach(
+                            *args, **kwargs, ledgers=(LanPrintJobs, PrinterStorageOperations))))
+
+                failures = []
+
+                def notify(event, value):
+                    if event == "failure":
+                        failures.append(value)
+
+                companion = host.Host(vault, None, notify)
                 companion.start()
                 try:
-                    self.assertTrue(companion.ready.wait(5))
+                    self.assertTrue(companion.ready.wait(5), failures)
                     port = address.get(timeout=5)
                     trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
                     trust.load_verify_locations(cadata=state["certificate"])
@@ -231,6 +248,8 @@ class PrinterLoopbackTests(unittest.TestCase):
                         self.assertIsInstance(status["lan_print"], dict)
                         self.assertIsInstance(status["printer_storage"], dict)
                         self.assertTrue(status["native_companion"]["further_printers"])
+                        if os.name == "nt":
+                            self.assertEqual(status["native_companion"]["platform"], "windows")
 
                         document = {"schema_version": 1, "hosts": [extra]}
                         self.assertEqual(request("GET", api)[0], 401)
