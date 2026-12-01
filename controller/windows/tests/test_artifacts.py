@@ -44,6 +44,26 @@ class WindowsFileOwnerTests(unittest.TestCase):
                     adjustable.Close.assert_called_once_with()
 
 
+    def test_native_acl_and_dpapi_errors_keep_safe_failure_types(self):
+        class NativeError(Exception):
+            pass
+
+        crypto = Mock()
+        crypto.CryptProtectData.side_effect = NativeError
+        crypto.CryptUnprotectData.side_effect = NativeError
+        security = Mock(SE_FILE_OBJECT=1, OWNER_SECURITY_INFORMATION=1, DACL_SECURITY_INFORMATION=4)
+        security.GetNamedSecurityInfo.side_effect = NativeError
+        with (patch.object(vault, "pywintypes", Mock(error=NativeError), create=True),
+              patch.object(vault, "win32crypt", crypto, create=True),
+              patch.object(vault, "win32security", security, create=True)):
+            with self.assertRaisesRegex(OSError, "^unsafe_companion_acl$"):
+                vault.check_acl(Path("fixture"), sid=object(), system=object())
+            with self.assertRaisesRegex(OSError, "^companion_state_write_failed$"):
+                vault.protect(b"fixture")
+            with self.assertRaisesRegex(OSError, "^invalid_companion_secret$"):
+                vault.unprotect(b"fixture")
+
+
 class WindowsArtifactTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -86,6 +106,16 @@ class WindowsArtifactTests(unittest.TestCase):
         self.service.upload = lambda *args: artifacts.upload_artifact(self.service, *args)
         self.transfers = artifacts.WindowsArtifactTransfers(self.service)
         self.addCleanup(self.transfers.close)
+
+    @unittest.skipUnless(os.name == "nt", "requires native Windows file handles")
+    def test_native_exclusive_open_refuses_to_replace_private_file(self):
+        path = self.service.artifacts / "exclusive-open-check"
+        descriptor = artifacts.open_private_file(path, create=True, write=True)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(b"original")
+        with self.assertRaises(FileExistsError):
+            artifacts.open_private_file(path, create=True, write=True)
+        self.assertEqual(path.read_bytes(), b"original")
 
     def test_resume_admit_and_rehash_artifact_without_creating_printer_job(self):
         output = io.BytesIO()

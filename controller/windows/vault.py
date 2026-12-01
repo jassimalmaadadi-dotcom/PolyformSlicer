@@ -8,6 +8,7 @@ import stat
 
 if os.name == "nt":
     import ntsecuritycon
+    import pywintypes
     import win32api
     import win32con
     import win32crypt
@@ -64,9 +65,9 @@ def secure_directory(path, *, create=False, protected=False):
         )
         try:
             win32file.CreateDirectory(str(path), attributes)
-        except OSError as error:
+        except (OSError, pywintypes.error) as error:
             if getattr(error, "winerror", None) != 183:
-                raise
+                raise OSError("unsafe_companion_directory") from None
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise OSError("unsafe_companion_directory")
@@ -81,10 +82,13 @@ def secure_directory(path, *, create=False, protected=False):
 def check_acl(path, *, sid=None, system=None, protected=False):
     sid = sid or user_sid()
     system = system or win32security.CreateWellKnownSid(win32security.WinLocalSystemSid, None)
-    descriptor = win32security.GetNamedSecurityInfo(
-        str(path), win32security.SE_FILE_OBJECT,
-        win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION
-    )
+    try:
+        descriptor = win32security.GetNamedSecurityInfo(
+            str(path), win32security.SE_FILE_OBJECT,
+            win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION
+        )
+    except pywintypes.error:
+        raise OSError("unsafe_companion_acl") from None
     dacl = descriptor.GetSecurityDescriptorDacl()
     control, _ = descriptor.GetSecurityDescriptorControl()
     if descriptor.GetSecurityDescriptorOwner() != sid or dacl is None or (
@@ -115,11 +119,17 @@ def file_info(path, *, directory=False):
 
 
 def protect(payload):
-    return win32crypt.CryptProtectData(payload, VAULT_DESCRIPTION, None, None, None, 1)
+    try:
+        return win32crypt.CryptProtectData(payload, VAULT_DESCRIPTION, None, None, None, 1)
+    except pywintypes.error:
+        raise OSError("companion_state_write_failed") from None
 
 
 def unprotect(payload):
-    description, clear = win32crypt.CryptUnprotectData(payload, None, None, None, 1)
+    try:
+        description, clear = win32crypt.CryptUnprotectData(payload, None, None, None, 1)
+    except pywintypes.error:
+        raise OSError("invalid_companion_secret") from None
     if description != VAULT_DESCRIPTION:
         raise OSError("invalid_companion_secret")
     return clear
@@ -138,6 +148,8 @@ def write_private(path, payload):
             os.fsync(stream.fileno())
         file_info(temporary)
         win32file.MoveFileEx(str(temporary), str(path), win32con.MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+    except pywintypes.error:
+        raise OSError("companion_state_write_failed") from None
     finally:
         temporary.unlink(missing_ok=True)
 

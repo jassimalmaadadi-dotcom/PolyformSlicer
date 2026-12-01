@@ -15,10 +15,14 @@ from controller.server.storage import MAX_STORAGE_ENTRIES, StorageError, validat
 
 from .vault import MOVEFILE_WRITE_THROUGH, file_info, secure_directory
 
+FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000  # WinBase.h, omitted by win32con.
+
 
 def open_private_file(path, *, write=False, create=False, attributes=False):
     """Return an exclusive-to-writes Windows descriptor for our own regular file."""
     import msvcrt
+    import ntsecuritycon
+    import pywintypes
     import win32con
     import win32file
 
@@ -29,12 +33,12 @@ def open_private_file(path, *, write=False, create=False, attributes=False):
     if write:
         access |= win32con.GENERIC_WRITE
     if attributes:
-        access |= win32con.FILE_WRITE_ATTRIBUTES
+        access |= ntsecuritycon.FILE_WRITE_ATTRIBUTES
     try:
         handle = win32file.CreateFile(str(path), access, win32con.FILE_SHARE_READ, None,
                                       win32con.CREATE_NEW if create else win32con.OPEN_EXISTING,
-                                      win32con.FILE_FLAG_OPEN_REPARSE_POINT, None)
-    except OSError as error:
+                                      FILE_FLAG_OPEN_REPARSE_POINT, None)
+    except (OSError, pywintypes.error) as error:
         if getattr(error, "winerror", None) in (80, 183) and create:
             raise FileExistsError() from None
         if getattr(error, "winerror", None) in (2, 3):
@@ -163,12 +167,13 @@ def verify_immutable(path, expected_sha, count):
 
 
 def publish_immutable(temporary, target, expected_sha, count):
+    import pywintypes
     import win32file
 
     os.chmod(temporary, stat.S_IREAD)
     try:
         win32file.MoveFileEx(str(temporary), str(target), MOVEFILE_WRITE_THROUGH)
-    except OSError as error:
+    except (OSError, pywintypes.error) as error:
         if getattr(error, "winerror", None) not in (80, 183):
             raise
         # A crash after the move can leave the exact file before ledger commit.
