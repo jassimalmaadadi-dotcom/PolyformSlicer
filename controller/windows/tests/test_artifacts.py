@@ -5,13 +5,43 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 import uuid
 import zipfile
 
 from controller.server.service import ControllerService
-from controller.windows import artifacts, jobs
+from controller.windows import artifacts, jobs, vault
 from controller.windows.state import WindowsControllerService
+
+
+class WindowsFileOwnerTests(unittest.TestCase):
+    def test_only_the_owner_default_changes_and_must_match_the_user(self):
+        user = object()
+        group = object()
+        process = object()
+        for before, after in ((user, user), (group, user), (group, group)):
+            with self.subTest(owner_change_required=before is group, reset_succeeded=after is user):
+                query, adjustable = Mock(), Mock()
+                security = Mock(TokenOwner=4)
+                security.OpenProcessToken.side_effect = (query, adjustable)
+                security.GetTokenInformation.side_effect = (before, after)
+                with (patch.object(vault, "win32security", security, create=True),
+                      patch.object(vault, "win32api", Mock(GetCurrentProcess=Mock(return_value=process)), create=True),
+                      patch.object(vault, "win32con", Mock(TOKEN_QUERY=8, TOKEN_ADJUST_DEFAULT=128), create=True)):
+                    if after is user:
+                        vault._ensure_user_file_owner(user)
+                    else:
+                        with self.assertRaisesRegex(OSError, "^unsafe_companion_acl$"):
+                            vault._ensure_user_file_owner(user)
+                query.Close.assert_called_once_with()
+                if before is user:
+                    security.OpenProcessToken.assert_called_once_with(process, 8)
+                    security.SetTokenInformation.assert_not_called()
+                    adjustable.Close.assert_not_called()
+                else:
+                    self.assertEqual(security.OpenProcessToken.call_args_list, [call(process, 8), call(process, 136)])
+                    security.SetTokenInformation.assert_called_once_with(adjustable, security.TokenOwner, user)
+                    adjustable.Close.assert_called_once_with()
 
 
 class WindowsArtifactTests(unittest.TestCase):

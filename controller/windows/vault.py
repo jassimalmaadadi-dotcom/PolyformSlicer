@@ -27,6 +27,25 @@ def user_sid():
         token.Close()
 
 
+def _ensure_user_file_owner(sid):
+    # A child inherits its directory's ACL, but takes its owner from the
+    # process token. Elevated tokens may otherwise give it a group owner.
+    process = win32api.GetCurrentProcess()
+    token = win32security.OpenProcessToken(process, win32con.TOKEN_QUERY)
+    try:
+        if win32security.GetTokenInformation(token, win32security.TokenOwner) == sid:
+            return
+    finally:
+        token.Close()
+    token = win32security.OpenProcessToken(process, win32con.TOKEN_QUERY | win32con.TOKEN_ADJUST_DEFAULT)
+    try:
+        win32security.SetTokenInformation(token, win32security.TokenOwner, sid)
+        if win32security.GetTokenInformation(token, win32security.TokenOwner) != sid:
+            raise OSError("unsafe_companion_acl")
+    finally:
+        token.Close()
+
+
 def secure_directory(path, *, create=False, protected=False):
     """Require a real Windows directory whose DACL grants only this user and SYSTEM."""
     path = Path(path).absolute()
@@ -52,6 +71,10 @@ def secure_directory(path, *, create=False, protected=False):
     if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise OSError("unsafe_companion_directory")
     check_acl(path, sid=sid, system=system, protected=protected)
+    if create:
+        # SQLite opens its WAL and shared-memory files itself. Establish the
+        # owner before either it or our own writers can create children.
+        _ensure_user_file_owner(sid)
     return path
 
 
