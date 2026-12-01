@@ -11,6 +11,7 @@
 0644	text	CHANGELOG.md
 0644	text	CONTRIBUTING.md
 0644	text	LICENSE
+0644	reviewed-text	PRIVACY.md	2ef1f7f5568b22dbab6818e1f896979ca5afe78ec71da516149684533f44be1f
 0644	text	Packages/PrinterFileTransfer/.gitignore
 0644	text	Packages/PrinterFileTransfer/INTEGRATION.md
 0644	text	Packages/PrinterFileTransfer/Licenses/OpenSSL-LICENSE.txt
@@ -46,6 +47,7 @@
 0644	text	Packages/PrinterFileTransfer/Tests/PrinterFileTransferTests/Resources/transfer_server.py
 0644	text	README.md
 0644	text	SECURITY.md
+0644	reviewed-text	SUPPORT.md	1e35f16fdacb3d69842780af10bed9a24568bae2b5c49a6399831bcb5763c1b1
 0644	text	Studio/Info.plist
 0644	text	Studio/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
 0644	png	Studio/Resources/Assets.xcassets/AppIcon.appiconset/StudioIcon-Dark.png	d46515c67257116c3782fb21f2554a6c77f1880b38546b3d79016cc36efb2f9b
@@ -997,6 +999,7 @@
 0644	text	core/patches/package-gcode-pieces.patch
 0644	text	core/patches/retract-wall-distance.patch
 0644	text	core/patches/support-cooldown-overlap.patch
+0644	text	docs/release/APP_STORE_BUILD.md
 0644	text	docs/release/BUILD.md
 0644	text	docs/release/KNOWN_LIMITATIONS.md
 0644	text	docs/release/NATIVE_BUILD.md

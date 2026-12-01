@@ -14,7 +14,7 @@ PolyformSlicer is a landscape iPad slicer and a companion iPhone app for Bambu p
 | Windows Companion | Windows 11 x64 | Per-user desktop Companion with pairing, printer communication and non-local access |
 | Relay | Cloudflare Workers and Durable Objects | Connects a paired phone or tablet to its Companion across networks |
 
-The iPhone and iPad share an Apple app target. The independent source release number appears alongside platform-specific versions used for upgrades.
+The iPhone and iPad share an Apple app target. [Support](SUPPORT.md) · [Privacy policy](PRIVACY.md) The independent source release number appears alongside platform-specific versions used for upgrades.
 
 ## Get started
 

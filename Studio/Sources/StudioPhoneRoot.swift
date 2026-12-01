@@ -363,6 +363,7 @@ private struct StudioPhoneSettingsPage: View {
                 LabeledContent("Version", value: StudioBuildInfo.label)
                     .accessibilityIdentifier("app.settings.version")
                 StudioAboutNoticeButton()
+                StudioPrivacyPolicyLink()
             } header: { StudioFormHeader("About") }
         }
         .listRowBackground(StudioColor.surface).listRowSeparatorTint(StudioColor.divider)

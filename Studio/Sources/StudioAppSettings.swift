@@ -23,6 +23,15 @@ struct StudioAboutNoticeButton: View {
     }
 }
 
+struct StudioPrivacyPolicyLink: View {
+    var body: some View {
+        if let privacyPolicy = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/codex/app-store-1.1.0/PRIVACY.md") {
+            Link("Privacy policy", destination: privacyPolicy)
+                .accessibilityIdentifier("app.settings.privacy-policy")
+        }
+    }
+}
+
 private struct StudioAboutNotice: ViewModifier {
     @Binding var isPresented: Bool
     @Environment(\.openURL) private var openURL
@@ -148,6 +157,7 @@ struct StudioAppSettings: View {
                 Section {
                     LabeledContent("Version", value: StudioBuildInfo.label)
                     StudioAboutNoticeButton()
+                    StudioPrivacyPolicyLink()
                 } header: { StudioFormHeader("About") }
             }
             .studioFormRow().studioFormSheet()
