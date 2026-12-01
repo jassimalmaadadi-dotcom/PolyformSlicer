@@ -11,7 +11,7 @@
 0644	text	CHANGELOG.md
 0644	text	CONTRIBUTING.md
 0644	text	LICENSE
-0644	reviewed-text	PRIVACY.md	2ef1f7f5568b22dbab6818e1f896979ca5afe78ec71da516149684533f44be1f
+0644	reviewed-text	PRIVACY.md	1f799dfa16b9135c0f4a3466a66b8e1f89dce948918600295662fb95688b2eba
 0644	text	Packages/PrinterFileTransfer/.gitignore
 0644	text	Packages/PrinterFileTransfer/INTEGRATION.md
 0644	text	Packages/PrinterFileTransfer/Licenses/OpenSSL-LICENSE.txt
