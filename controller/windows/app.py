@@ -460,7 +460,8 @@ class CompanionWindow:
             self.status.set("Windows could not advertise Companion on this network.")
 
     def close_window(self):
-        if self.running or self.busy:
+        # HTTPS can already be serving while discovery or the next UI poll is pending.
+        if self.busy or not self.host.cancel.is_set():
             self.stop_invitation()
             self.root.iconify()
             return

@@ -54,9 +54,8 @@ def wait_closed():
     wait_for("main window did not close", lambda: not window())
 
 
-def interrupt_process(hwnd):
+def interrupt_process(pid):
     # The child belongs to this disposable launcher and is the only app touched.
-    _, pid = win32process.GetWindowThreadProcessId(hwnd)
     handle = win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_TERMINATE |
                                   win32con.SYNCHRONIZE | win32con.PROCESS_VM_READ, False, pid)
     try:
@@ -130,21 +129,30 @@ def main():
     for cycle in range(2):
         subprocess.run(command, timeout=15, check=True)
         hwnd = wait_for("sign-in launch did not create the window", window)
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+
+        def owned_window(minimized):
+            current = window()
+            if not current or win32process.GetWindowThreadProcessId(current)[1] != pid:
+                return None
+            return current if bool(win32gui.IsIconic(current)) == minimized else None
+
         try:
-            wait_for("sign-in did not minimize", lambda: win32gui.IsIconic(hwnd))
+            wait_for("sign-in did not minimize", lambda: owned_window(True))
             wait_for("controller health unavailable with saved pairing", lambda: Host.controller_healthy(state))
             launch()
-            wait_for("second launch did not restore the minimized app", lambda: not win32gui.IsIconic(hwnd))
-            win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
-            wait_for("running app did not stay minimized on close", lambda: win32gui.IsIconic(hwnd))
+            restored = wait_for("second launch did not restore the minimized app", lambda: owned_window(False))
+            win32gui.PostMessage(restored, win32con.WM_CLOSE, 0, 0)
+            wait_for("running app did not stay minimized on close", lambda: owned_window(True))
             if not Host.controller_healthy(state):
                 raise RuntimeError("background controller lost the paired connection")
             print(f"Sign-in, restore, background health and saved pairing passed (launch {cycle + 1})", flush=True)
         except Exception:
-            interrupt_process(hwnd)
+            if window():
+                interrupt_process(pid)
             diagnose_host(vault, state)
             raise
-        interrupt_process(hwnd)
+        interrupt_process(pid)
 
 
 if __name__ == "__main__":
