@@ -2091,6 +2091,10 @@ struct StudioControllerLanPrintStatus: Equatable, Sendable {
     var helperReady: Bool { !unreadable && enabled && helper == "ready" }
     /// The Mac has a print in flight or one the owner still has to check.
     var blocks: Bool { unreadable || blocking_job_id != nil || admission_blocker != nil }
+    /// A pre-print review can block a future print without a current print job.
+    var onlyNeedsPreprintReview: Bool {
+        !unreadable && blocking_job_id == nil && active == nil && admission_blocker?.code == "printer_action_unresolved"
+    }
     var blockingJobID: UUID? { blocking_job_id.flatMap(UUID.init(uuidString:)) }
 }
 

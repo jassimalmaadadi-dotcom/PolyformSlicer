@@ -18,7 +18,7 @@ enum StudioDeviceUIFixture {
     static let names = ["monitoring", "monitoring-expiring", "unknown", "sync", "task-controls"] + delayedSyncNames + motionFixtureNames + dropdownFixtureNames + phase3Names
     private static var phase3Names: [String] {
         #if targetEnvironment(simulator)
-        return ["phase3-printing", "phase3-overnight-printing", "phase3-paused", "phase3-idle", "phase3-finished", "phase3-remote-printing", "phase3-storage-endpoint", "saved-no-report", "phone-awaiting-report"]
+        return ["phase3-printing", "phase3-overnight-printing", "phase3-paused", "phase3-idle", "phase3-finished", "phase3-remote-printing", "phase3-storage-endpoint", "saved-no-report", "phone-awaiting-report", "first-local-setup"]
         #else
         return []
         #endif
@@ -61,6 +61,10 @@ enum StudioDeviceUIFixture {
     @MainActor static func application(testSession: UUID?, modelHistory: StudioModelRestrictionHistory) -> StudioDeviceStore? {
         guard let testSession, let name = selectedName(testSession: testSession, environment: ProcessInfo.processInfo.environment) else { return nil }
         #if targetEnvironment(simulator)
+        if name == "first-local-setup" {
+            return StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+                makeTransport: { StudioDeviceFixtureTransport(name: "monitoring") }, modelHistory: modelHistory)
+        }
         if name == "phase3-storage-endpoint" || name == "saved-no-report" {
             let endpoints = StudioPrinterMemoryEndpoint()
             try? endpoints.saveSetup(.init(name: "Synthetic UI printer", host: "192.0.2.20", serial: "STUDIOTEST0001"), reconnect: false)

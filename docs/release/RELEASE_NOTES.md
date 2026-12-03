@@ -1,24 +1,21 @@
-# PolyformSlicer v0.1 Beta
+# PolyformSlicer 1.1.0 · Apple build 124.65
 
-**Release tag** `v0.1.0-beta`
+Release tag `v1.1.0-beta.12465`. Mac Companion uses its own component version, v0.1 Beta (build 20). The previous source prerelease was `v0.1.0-beta`.
 
-**Beta status** · Source prerelease.
+## Downloads
 
-PolyformSlicer brings project preparation, slicing and toolpath preview to iPad. Its iPhone interface provides printer monitoring and controls. The Mac and Windows Companions pair with a mobile device using one code and support local and non-local access.
+- **Apple silicon Mac, macOS 14 or later.** Download `PolyformSlicer-Companion-macOS-arm64-build20.zip`, unzip it, move **PolyformSlicer Companion** to **Applications**, then open it. The extracted app passed Developer ID signature verification, stapled notarization validation, Gatekeeper assessment and the Companion installation check.
+- **Corresponding source.** Download `PolyformSlicer-1.1.0-build-124.65-source.tar.gz` for the Apple app, Mac and Windows Companions, relay, pinned dependency instructions and the Mac release packaging recipe.
+- **Checksums.** Save `SHA256SUMS.txt` beside both downloads. On Mac, run `shasum -a 256 -c SHA256SUMS.txt` from that folder. Both filenames should report `OK`.
+- **Windows 11 x64.** The Windows Companion is available as source for this release. Follow the Windows build instructions to create a local build. [Windows guide](../../controller/windows/README.md)
 
-## Included workflows
+[Release downloads](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12465)
 
-- Import, arrange, edit and slice projects on iPad. Review layers, materials, nozzle assignments and print-package readiness.
-- Save independent editable projects and sliced packages to Files. Existing copies survive filename collisions.
-- Monitor jobs and supported controls from an iPhone. The phone opens directly into the printer interface.
-- Pair a supported printer through a desktop Companion. Use the same mobile setup on a Mac or Windows PC. The release operator configures the relay for non-local access.
+## Changes
 
-## Installing the beta
+- Choose **Local connection** to connect directly to the printer on its network. Choose **Non-local connection** to pair with a Companion. Setup identifies the printer’s eight-character LAN access code and the computer’s six-digit pairing code.
+- On iPad, open **Settings → Connection**. On iPhone, open **Tools → Connection**. Both offer a reset path when you need to start setup again. [Connection guide](../../README.md#connect-a-printer)
+- On Mac, **Finish setup** closes the setup window. The Companion keeps running, and reopening it shows its current status.
+- The iPad settings include 30 infill pattern thumbnails and 39 setting diagrams in light and dark appearances.
 
-To build the iPad and iPhone app, use an Apple silicon Mac and follow the Apple build steps. The build guide also links to the Mac Companion instructions and the Windows x64 toolchain and packaging guide. Build from source for this beta. [Build guide](BUILD.md)
-
-## Known limitations and upcoming work
-
-The next qualification steps include installing on a clean Windows PC, verifying a notarized Mac download, and testing iPad upgrades and external Files providers on physical hardware. This beta updates the image and font libraries and includes fixes for glTF, FBX and STEP imports. Signed installers and the exact license record for their linked binaries are still pending. [Platform limitations](KNOWN_LIMITATIONS.md)
-
-To report a beta issue, include the platform, build number and steps that reproduce it. Keep access codes and personal project files private. [Contributing](../../CONTRIBUTING.md)
+[Build instructions](BUILD.md) · [Platform limitations](KNOWN_LIMITATIONS.md) · [Support](../../SUPPORT.md)

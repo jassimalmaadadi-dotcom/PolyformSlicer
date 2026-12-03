@@ -269,6 +269,7 @@ import PrinterFileTransfer
     /// Composition supplies cross-store upload/watch fences. Recovery after a
     /// real transport loss is separate and never waits for this elective gate.
     var automaticRouteChangeAllowed: () -> Bool = { false }
+    var connectionResetWork: () -> StudioConnectionReset.Work? = { nil }
     var canYieldAutomaticRoute: Bool {
         commandWaiters.isEmpty && controlCommandInFlight == nil && !skipObjects.loading && !skipObjects.sending
     }

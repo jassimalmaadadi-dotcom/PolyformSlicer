@@ -1,4 +1,4 @@
-# Exact files for the local v0.1 Beta source candidate.
+# Exact files for the PolyformSlicer 1.1.0 build 124.65 release.
 # Columns are mode, review type, path and SHA-256 when pinned.
 # reviewed-text pins synthetic test values, network masks and public attribution literals.
 # png pins rendering bytes after metadata removal. fixture and certificate pin the reviewed full bytes.
@@ -6,11 +6,13 @@
 0644	text	.github/ISSUE_TEMPLATE/feature.yml
 0644	text	.github/PULL_REQUEST_TEMPLATE.md
 0644	text	.github/workflows/checks.yml
+0644	text	.github/workflows/windows-package.yml
 0644	text	.gitignore
 0644	text	ARCHITECTURE.md
 0644	text	CHANGELOG.md
 0644	text	CONTRIBUTING.md
 0644	text	LICENSE
+0644	reviewed-text	PRIVACY.md	1f799dfa16b9135c0f4a3466a66b8e1f89dce948918600295662fb95688b2eba
 0644	text	Packages/PrinterFileTransfer/.gitignore
 0644	text	Packages/PrinterFileTransfer/INTEGRATION.md
 0644	text	Packages/PrinterFileTransfer/Licenses/OpenSSL-LICENSE.txt
@@ -46,11 +48,221 @@
 0644	text	Packages/PrinterFileTransfer/Tests/PrinterFileTransferTests/Resources/transfer_server.py
 0644	text	README.md
 0644	text	SECURITY.md
+0644	reviewed-text	SUPPORT.md	4bc09e41f1e70e5ed14ca1d363c7b1eeecaddc682f1f822d8b663f27f5346f78
 0644	text	Studio/Info.plist
 0644	text	Studio/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
 0644	png	Studio/Resources/Assets.xcassets/AppIcon.appiconset/StudioIcon-Dark.png	d46515c67257116c3782fb21f2554a6c77f1880b38546b3d79016cc36efb2f9b
 0644	png	Studio/Resources/Assets.xcassets/AppIcon.appiconset/StudioIcon.png	36b156c04272f29c1acf4ab043c3d4005961b8a218382dc5082a20ace8f65ecc
 0644	text	Studio/Resources/Assets.xcassets/Contents.json
+0644	text	Studio/Resources/Assets.xcassets/Help/Contents.json
+0644	text	Studio/Resources/Assets.xcassets/Help/alternate_extra_wall.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/alternate_extra_wall.imageset/alternate_extra_wall-dark.png	f229f68ce8bdfd2a6d0a970bad560f54e5f6a9ce2ac279fbd787348fdf540197
+0644	png	Studio/Resources/Assets.xcassets/Help/alternate_extra_wall.imageset/alternate_extra_wall.png	6bc49efd6eb07ffdebffbb6a6519f053e451f8e80972cd528de35129807f786a
+0644	text	Studio/Resources/Assets.xcassets/Help/bottom_color_penetration_layers.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/bottom_color_penetration_layers.imageset/bottom_color_penetration_layers-dark.png	99b769a271de19d4383e3ead59c5b7eb3745b05fd04f910a50d7b7d8405495f9
+0644	png	Studio/Resources/Assets.xcassets/Help/bottom_color_penetration_layers.imageset/bottom_color_penetration_layers.png	0274776970262100152f4cda17ee005447eecfb1045715f16f9d750158551d9f
+0644	text	Studio/Resources/Assets.xcassets/Help/bottom_shell_layers.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/bottom_shell_layers.imageset/bottom_shell_layers-dark.png	37ebe7b287909c3628d7f6368a74d49eeeab913dc746c34461c09c575e078906
+0644	png	Studio/Resources/Assets.xcassets/Help/bottom_shell_layers.imageset/bottom_shell_layers.png	2fc58d74cb6024e9f89128dd54f520ae010683c4198e5db7647f299b2779bbee
+0644	text	Studio/Resources/Assets.xcassets/Help/bottom_surface_pattern.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/bottom_surface_pattern.imageset/bottom_surface_pattern-dark.png	a27e42eaf71da9eaecdfd680c1f59be48521927163a377be5d808dc6ba46be51
+0644	png	Studio/Resources/Assets.xcassets/Help/bottom_surface_pattern.imageset/bottom_surface_pattern.png	c8f7a19349d64d5893b5af0348114d64971d892124d836e70a3236189fb5a624
+0644	text	Studio/Resources/Assets.xcassets/Help/brim_type.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/brim_type.imageset/brim_type-dark.png	16435b8987548e02466015e93c5c52679838f0878558e6988fe21a82df7be868
+0644	png	Studio/Resources/Assets.xcassets/Help/brim_type.imageset/brim_type.png	43099a830740734da4648f3326e2607cac5caafe7c2e5e5f09844ff15b3cdb43
+0644	text	Studio/Resources/Assets.xcassets/Help/brim_width.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/brim_width.imageset/brim_width-dark.png	14ce606bd4edf17eb28acbfbfcb6a504cb7f2e653b84394f3ab6020a204ece3f
+0644	png	Studio/Resources/Assets.xcassets/Help/brim_width.imageset/brim_width.png	b8ba6dba4cf61adf04a0b860e13e6130454410286f97c3579041bbbd3a36a559
+0644	text	Studio/Resources/Assets.xcassets/Help/embedding_wall_into_infill.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/embedding_wall_into_infill.imageset/embedding_wall_into_infill-dark.png	cd9f0a21170e98d4e113bb397398bd4973afdd7a4fe14f6eda1d6984c0d8564e
+0644	png	Studio/Resources/Assets.xcassets/Help/embedding_wall_into_infill.imageset/embedding_wall_into_infill.png	14a7799634e4fdc73372c8867fa39445ec321b3fcdef1ce6b04c8b18c09e1e05
+0644	text	Studio/Resources/Assets.xcassets/Help/enable_mixed_color_sublayer.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/enable_mixed_color_sublayer.imageset/enable_mixed_color_sublayer-dark.png	9177554970bffda6e7b0b402de5ad7493769aac1fbb5a07188da77f5d50afbae
+0644	png	Studio/Resources/Assets.xcassets/Help/enable_mixed_color_sublayer.imageset/enable_mixed_color_sublayer.png	70ab22f27afe5fbe9091f9490dac6308e4f491f7667af5c3ed9278ee8ee6d54c
+0644	text	Studio/Resources/Assets.xcassets/Help/enable_prime_tower.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/enable_prime_tower.imageset/enable_prime_tower-dark.png	969ee522d5d234d06840cf6a0a99029103aa357f7e3c6503ab1518fbfb840e1d
+0644	png	Studio/Resources/Assets.xcassets/Help/enable_prime_tower.imageset/enable_prime_tower.png	635ad96a618bdcb439391da3e2c3b07e1749dca2057341bd2e091351fbc8d4e8
+0644	text	Studio/Resources/Assets.xcassets/Help/enable_support.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/enable_support.imageset/enable_support-dark.png	d3d1a6e6d508db1fac42d78983b59ac1490a2162482e9c3a65d3b02379a1a754
+0644	png	Studio/Resources/Assets.xcassets/Help/enable_support.imageset/enable_support.png	456f6c5a0b72f834f6feae7387e9a0280e64684480aae8f5f31d62aa996dc326
+0644	text	Studio/Resources/Assets.xcassets/Help/fill_multiline.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/fill_multiline.imageset/fill_multiline-dark.png	37df850da12a987e85d577e784e28f8822e4e6865791bec1d91cb41729fd9af9
+0644	png	Studio/Resources/Assets.xcassets/Help/fill_multiline.imageset/fill_multiline.png	b94c5c1bc6713b2b80f9172a4a2dcf10da56eb91e7f40ff7bd57ff9647ff3eed
+0644	text	Studio/Resources/Assets.xcassets/Help/fuzzy_skin.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin.imageset/fuzzy_skin-dark.png	0c39462450c29eea8913875512b20ea34ec36333f7260660cb39ba5982839474
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin.imageset/fuzzy_skin.png	02d73a4f66dec9f5a30b7a8254e2b9c3f05f293cd1858b725907d8d66486ca63
+0644	text	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_first_layer.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_first_layer.imageset/fuzzy_skin_first_layer-dark.png	9b1ec45fceb50f0708bd98618f6ce066550ed4bbc83cd5c41b42a246724b59d4
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_first_layer.imageset/fuzzy_skin_first_layer.png	315dcfe2957fa7cff68fa526ecac0c094f71f62ad2560e5942adaaaa25a381e9
+0644	text	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_mode.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_mode.imageset/fuzzy_skin_mode-dark.png	ae49aa65cb0f59da8f53366d24a63814d2850ec9267f16aa839fae691e0863d0
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_mode.imageset/fuzzy_skin_mode.png	c841ebf0b7f2c63494e5fc445818800db264cabc29734f8125b08ce21ee554a4
+0644	text	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_noise_type.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_noise_type.imageset/fuzzy_skin_noise_type-dark.png	8da0083f7c18e0dfd75473d80e47240ae46fa8ae39c4241066fe3a43dbeea987
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_noise_type.imageset/fuzzy_skin_noise_type.png	f9a522908f3c501349ba7dea5f22d3b3a3695495edbf13541020f35c865faa3e
+0644	text	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_point_distance.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_point_distance.imageset/fuzzy_skin_point_distance-dark.png	0bb0dd91657082f37891057ed18fb8baf43e6d313b9fa28870b084ec734fe394
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_point_distance.imageset/fuzzy_skin_point_distance.png	ca3cf17d5efa32d15c008f4de427de746898f179a0985487f4e8436e8e1054fc
+0644	text	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_thickness.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_thickness.imageset/fuzzy_skin_thickness-dark.png	e22e51341451ddeb66c10c85a9c8d597788fc10ab577e719c7b92731135194fb
+0644	png	Studio/Resources/Assets.xcassets/Help/fuzzy_skin_thickness.imageset/fuzzy_skin_thickness.png	7e3e76f1b8f4e93270cb1d355ff800ff33e627a01e3c540f7a75e786560f63e3
+0644	text	Studio/Resources/Assets.xcassets/Help/initial_layer_print_height.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/initial_layer_print_height.imageset/initial_layer_print_height-dark.png	2d83cf468c6823d6a90a3ddde2208e5c9fe6e749c5859e94ae6de5f2ac40d5ce
+0644	png	Studio/Resources/Assets.xcassets/Help/initial_layer_print_height.imageset/initial_layer_print_height.png	9e303573e93a7dc38fd7842ccda7f99e8c59c71c3d3f85c55f3e8a4ce61432c8
+0644	text	Studio/Resources/Assets.xcassets/Help/internal_solid_infill_pattern.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/internal_solid_infill_pattern.imageset/internal_solid_infill_pattern-dark.png	407a8b11342b62a79c01ab82ea6522bc6b96ddd189a55ea621a55917a9947d2a
+0644	png	Studio/Resources/Assets.xcassets/Help/internal_solid_infill_pattern.imageset/internal_solid_infill_pattern.png	3b580b200733f91d3a9367040caec9b77e84d8e39ca4dc639759e1746ef9b1df
+0644	text	Studio/Resources/Assets.xcassets/Help/layer_height.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/layer_height.imageset/layer_height-dark.png	4eb4db19e221cfe505135df3248ed8d1ce49d80eaf75d816386a697c7e248976
+0644	png	Studio/Resources/Assets.xcassets/Help/layer_height.imageset/layer_height.png	10f4370159d08ff62beee0b84cf787aa6cae044a0f95261c843ba372f992f03d
+0644	text	Studio/Resources/Assets.xcassets/Help/prime_tower_rib_wall.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/prime_tower_rib_wall.imageset/prime_tower_rib_wall-dark.png	795834d6343e5cd6696d2426bf744574a7a359c27433a8922ce94a44fffcc2f5
+0644	png	Studio/Resources/Assets.xcassets/Help/prime_tower_rib_wall.imageset/prime_tower_rib_wall.png	3bf701f64272ef26040343526b7a4bf2abb216fd16270791ae6da61d79562f36
+0644	text	Studio/Resources/Assets.xcassets/Help/prime_tower_width.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/prime_tower_width.imageset/prime_tower_width-dark.png	85770f1c090a99471757ee9742cebb97684081591dde54fd560226f85991d368
+0644	png	Studio/Resources/Assets.xcassets/Help/prime_tower_width.imageset/prime_tower_width.png	52e7cb3703f815c32c87cdbbd5b98b989d610bc2578c6db051bf048c24248311
+0644	text	Studio/Resources/Assets.xcassets/Help/print_sequence.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/print_sequence.imageset/print_sequence-dark.png	3877cfe630af97c83c0ca896c4d88ef737e6dedb4950c9dba4b4813a26a10fb0
+0644	png	Studio/Resources/Assets.xcassets/Help/print_sequence.imageset/print_sequence.png	ce7b9b5185f94e3547c9edfc1eb9bbf17881c830231e92d54e80f1455ce9d4b5
+0644	text	Studio/Resources/Assets.xcassets/Help/seam_position.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/seam_position.imageset/seam_position-dark.png	fc8c645928a802df51d5bf7a5f0badd63b7b9f6b9b32887ce10f2ab7a6a7b70f
+0644	png	Studio/Resources/Assets.xcassets/Help/seam_position.imageset/seam_position.png	4fc6eaca3963c55e27b296b77f21797d39517ffc74fcdc6596686a2f834a8a09
+0644	text	Studio/Resources/Assets.xcassets/Help/skirt_height.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/skirt_height.imageset/skirt_height-dark.png	c7408ee3ef9bbc6d8b05bf651524385f49a569d5f732790a2d00431915295164
+0644	png	Studio/Resources/Assets.xcassets/Help/skirt_height.imageset/skirt_height.png	9d66c8934c0662d8e9cc921061aa9fc922c832f9a79ec2c58be63588b93d59b5
+0644	text	Studio/Resources/Assets.xcassets/Help/skirt_loops.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/skirt_loops.imageset/skirt_loops-dark.png	8a75278aa57007dd6556f0fda5c24e0713ab6041514b3e6ceac4ebaa8cfdefd8
+0644	png	Studio/Resources/Assets.xcassets/Help/skirt_loops.imageset/skirt_loops.png	c0bb1d81d5e46cd341a39be9c3600a96ad9661d90054cb030071904c1034dbff
+0644	text	Studio/Resources/Assets.xcassets/Help/sparse_infill_density.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/sparse_infill_density.imageset/sparse_infill_density-dark.png	5f623b4cc1e20176c442afe22cb645caf0865fa1331d981619f76b64ec0cb229
+0644	png	Studio/Resources/Assets.xcassets/Help/sparse_infill_density.imageset/sparse_infill_density.png	26e2a3242a7b286c4a58ec86fc32330b15023b26b0f9a0a25035f0483974b074
+0644	text	Studio/Resources/Assets.xcassets/Help/sparse_infill_pattern.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/sparse_infill_pattern.imageset/sparse_infill_pattern-dark.png	1742cf0d952cfddd97c865f1625c582d3cbd91ac860027b88c568badfdd1f127
+0644	png	Studio/Resources/Assets.xcassets/Help/sparse_infill_pattern.imageset/sparse_infill_pattern.png	2e20283bcdb3bfb1b12416050c3e28e5bed6e936c55ca1f1dabcb943fb43e84a
+0644	text	Studio/Resources/Assets.xcassets/Help/spiral_mode.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/spiral_mode.imageset/spiral_mode-dark.png	be5ee9647542b3c968dfb221f3880d309e149e2731e3f46ea425274965772d76
+0644	png	Studio/Resources/Assets.xcassets/Help/spiral_mode.imageset/spiral_mode.png	986790e5b95b4c1ab3dc85a32010a5800347e997698e7c2686a55ad620130d53
+0644	text	Studio/Resources/Assets.xcassets/Help/support_filament.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/support_filament.imageset/support_filament-dark.png	aebb46905d3a548dc7172810a54da1bb82b6b47178333155fb145a0fe47770e2
+0644	png	Studio/Resources/Assets.xcassets/Help/support_filament.imageset/support_filament.png	f8e3313c67b795ab776cc33b6dfc523970a3ebdfbc43180e7e761ceeed2cdb48
+0644	text	Studio/Resources/Assets.xcassets/Help/support_interface_filament.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/support_interface_filament.imageset/support_interface_filament-dark.png	581e44f3158192a776f8c2e35714e07bdcddd25b934c0954a4b5ef2c850d7858
+0644	png	Studio/Resources/Assets.xcassets/Help/support_interface_filament.imageset/support_interface_filament.png	d80e6e3b8f65fe059628d504140307a5ddbd527cbd357aceb9ae1d586c4d21a2
+0644	text	Studio/Resources/Assets.xcassets/Help/support_on_build_plate_only.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/support_on_build_plate_only.imageset/support_on_build_plate_only-dark.png	d5f314fe559c63fcf9fe5f4f12d5afc054fad4103a005334edd5df2fd4152a8b
+0644	png	Studio/Resources/Assets.xcassets/Help/support_on_build_plate_only.imageset/support_on_build_plate_only.png	992108caef69c86518419a88fc52ef538ffd83f63d884e6797d035fecc590f6c
+0644	text	Studio/Resources/Assets.xcassets/Help/support_threshold_angle.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/support_threshold_angle.imageset/support_threshold_angle-dark.png	dcfc02dce1cde0bc606e2fb0546609cde167c63ed60c2fa8b17f391fa6258aeb
+0644	png	Studio/Resources/Assets.xcassets/Help/support_threshold_angle.imageset/support_threshold_angle.png	ad9fbab1274e5e006a6f3701d404a6ca75fe2b5e4b3828a66aac41a582e4e326
+0644	text	Studio/Resources/Assets.xcassets/Help/support_type.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/support_type.imageset/support_type-dark.png	cb11d8a36356f3a00f4656bbcbef80c9d0c09e5f178ec3cedd81daf46ef337ee
+0644	png	Studio/Resources/Assets.xcassets/Help/support_type.imageset/support_type.png	1b805e599c7647cbe4cf7f1bfc058bb6d680af708b55d1710a9546f5fb5dde1a
+0644	text	Studio/Resources/Assets.xcassets/Help/top_color_penetration_layers.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/top_color_penetration_layers.imageset/top_color_penetration_layers-dark.png	7bd85be0c01d4236dfdcb584ffc93b0bfa2ffb94f990aa8c938d5371ed5dabd8
+0644	png	Studio/Resources/Assets.xcassets/Help/top_color_penetration_layers.imageset/top_color_penetration_layers.png	7d273b7bdbdcf5328b5e23d486a92bc7ac1a0373a093795bc5ec17b1c590907b
+0644	text	Studio/Resources/Assets.xcassets/Help/top_one_wall_type.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/top_one_wall_type.imageset/top_one_wall_type-dark.png	ff7bd0bb86727bd6a189cd7d077226bd0731ad213ebe36548c5e02b2319ab231
+0644	png	Studio/Resources/Assets.xcassets/Help/top_one_wall_type.imageset/top_one_wall_type.png	1361b6aeaa4ec3e94daf2bfad967f1c8244083a9d852585a88f3840e392ef35e
+0644	text	Studio/Resources/Assets.xcassets/Help/top_shell_layers.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/top_shell_layers.imageset/top_shell_layers-dark.png	fa4bcdb431045a2db99547258d70a763cc111d707f7f2fb7e5b1a298a6100de3
+0644	png	Studio/Resources/Assets.xcassets/Help/top_shell_layers.imageset/top_shell_layers.png	da9a9ea11d3c43653908fdc603ff6539950fc99f8a6c915d50c63ce41c11af02
+0644	text	Studio/Resources/Assets.xcassets/Help/top_surface_pattern.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/top_surface_pattern.imageset/top_surface_pattern-dark.png	d1a405f908e26f42d62a85b9c98d6f6d060fff47986e3e880b6c907a01e782a6
+0644	png	Studio/Resources/Assets.xcassets/Help/top_surface_pattern.imageset/top_surface_pattern.png	85bf565662ce2a9b0d1ebac1569d7cffcecf92a39c74034ce6ab6fb2c37505a1
+0644	text	Studio/Resources/Assets.xcassets/Help/wall_loops.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Help/wall_loops.imageset/wall_loops-dark.png	90a55c9d53b0a990888fc26f76151de8d82f2c38f72c7cd0f7a2900f0e04d1cc
+0644	png	Studio/Resources/Assets.xcassets/Help/wall_loops.imageset/wall_loops.png	47994b3e2dd469fdaf8ac8e3b4b70d4f9c94deb1a5fd491b40e06361b6690424
+0644	png	Studio/Resources/Assets.xcassets/Patterns/2dlattice.imageset/2dlattice-dark.png	c2fa142e15f4d6ae12bc3336733d46d56b07aecc92b1ef11235ffbf91452109f
+0644	png	Studio/Resources/Assets.xcassets/Patterns/2dlattice.imageset/2dlattice.png	a5c98b8eca3e3d9d968f3c3fec371d36c0de3cbcec3bfe9f66c2f6445257a7cd
+0644	text	Studio/Resources/Assets.xcassets/Patterns/2dlattice.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/3dhoneycomb.imageset/3dhoneycomb-dark.png	89be84152e262f12808aced895cc28952e18c62b6a1712e9e5557cb7c7001f32
+0644	png	Studio/Resources/Assets.xcassets/Patterns/3dhoneycomb.imageset/3dhoneycomb.png	0c612cae796021d5c3a427ab31122ece83556ce5b67fcb705d394296ce13bd50
+0644	text	Studio/Resources/Assets.xcassets/Patterns/3dhoneycomb.imageset/Contents.json
+0644	text	Studio/Resources/Assets.xcassets/Patterns/Contents.json
+0644	text	Studio/Resources/Assets.xcassets/Patterns/adaptivecubic.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/adaptivecubic.imageset/adaptivecubic-dark.png	b1dcdd4c93c39765200b7a1d238c67edc977ef8ec66b5e52a85bc1ca3c35ad02
+0644	png	Studio/Resources/Assets.xcassets/Patterns/adaptivecubic.imageset/adaptivecubic.png	4e1bc5a63b884e1336c22f478bbb338e8a3d6f084f4d662b7d736e79828cd1f4
+0644	text	Studio/Resources/Assets.xcassets/Patterns/alignedrectilinear.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/alignedrectilinear.imageset/alignedrectilinear-dark.png	96c3bf7af3953b7bc2f8bb9090c40a1aaf69655d2840e45a0f79133a263c8947
+0644	png	Studio/Resources/Assets.xcassets/Patterns/alignedrectilinear.imageset/alignedrectilinear.png	b9ee4850b12fdfb8f73887f031be8094585f028ed6aaa88f503ee1057becde93
+0644	text	Studio/Resources/Assets.xcassets/Patterns/archimedeanchords.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/archimedeanchords.imageset/archimedeanchords-dark.png	3de3d1053c8b6e8a3d3af86f57916f5651595444969a8778fbb299eb275a5564
+0644	png	Studio/Resources/Assets.xcassets/Patterns/archimedeanchords.imageset/archimedeanchords.png	98f7a3d65abe862507609741768060976aa7849f582f2667d4ccf06578e9d237
+0644	text	Studio/Resources/Assets.xcassets/Patterns/concentric.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/concentric.imageset/concentric-dark.png	20227227b29e212bbea4b693319e33eb14d2c177f5f1be1aee2cdaa4b6dea902
+0644	png	Studio/Resources/Assets.xcassets/Patterns/concentric.imageset/concentric.png	899a68bb633e393f85cd15fa8d6897ee298eb7f01b2d10b07ff877ac8d62864f
+0644	text	Studio/Resources/Assets.xcassets/Patterns/crosshatch.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/crosshatch.imageset/crosshatch-dark.png	087c0746246097e628fdf0aab644cb062dfc786599b6cdd04b9cd1519e4d6632
+0644	png	Studio/Resources/Assets.xcassets/Patterns/crosshatch.imageset/crosshatch.png	855c80c908a6e975f1f20ca9145bf1511b729ec1d79e0ac76a8e924c26f0ae9d
+0644	text	Studio/Resources/Assets.xcassets/Patterns/crosszag.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/crosszag.imageset/crosszag-dark.png	1b505e3a9da58e7bfe8f886d261f709e7fc77f16dae17478316682a69bb97e73
+0644	png	Studio/Resources/Assets.xcassets/Patterns/crosszag.imageset/crosszag.png	e540b10e8d810de1b6e67e7ca8165ada58de1d6078dd2191dbe0386df5bcd5cf
+0644	text	Studio/Resources/Assets.xcassets/Patterns/cubic.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/cubic.imageset/cubic-dark.png	64d404726440e26fbed040bc5e3437464a02191b05ee5b1de233c31de932e6c8
+0644	png	Studio/Resources/Assets.xcassets/Patterns/cubic.imageset/cubic.png	928c85505b5c641f20c41a19d09b56def67b3f47b861235cc844ec910509e32d
+0644	text	Studio/Resources/Assets.xcassets/Patterns/globalmonotonicline.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/globalmonotonicline.imageset/globalmonotonicline-dark.png	4ab4ed2c14c93765616d0ed49eec0b35c551068686088f5167f2956564c0eb80
+0644	png	Studio/Resources/Assets.xcassets/Patterns/globalmonotonicline.imageset/globalmonotonicline.png	b897b9651cc832d907d95d28614c4041351e7836fa5af52b1629995f12fed83a
+0644	text	Studio/Resources/Assets.xcassets/Patterns/grid.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/grid.imageset/grid-dark.png	efbbde9d83e7d6161e61de58d06526a0587c915ecef9522c814db361dc7c07e4
+0644	png	Studio/Resources/Assets.xcassets/Patterns/grid.imageset/grid.png	e995c962da4f9e63a03900f6c1f6782e16267253aeff5786ecdfb4aa83392502
+0644	text	Studio/Resources/Assets.xcassets/Patterns/gyroid.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/gyroid.imageset/gyroid-dark.png	2f8fb97fcc6c4dd3a3851986a341de8d9c458fb876c850f0675874c686139b69
+0644	png	Studio/Resources/Assets.xcassets/Patterns/gyroid.imageset/gyroid.png	26a3d4d1918921863d8065bc37790cc2a5a8c2cd031e010a5eab923d0b660813
+0644	text	Studio/Resources/Assets.xcassets/Patterns/hilbertcurve.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/hilbertcurve.imageset/hilbertcurve-dark.png	0212e32aabe79757ab633736fd6fd144002c0dad07cafcce975058747dd86a45
+0644	png	Studio/Resources/Assets.xcassets/Patterns/hilbertcurve.imageset/hilbertcurve.png	fa9a8ce449d91ebbbdf902e3534c7ca1259d0340df59caa0770fae2eadb17706
+0644	text	Studio/Resources/Assets.xcassets/Patterns/hollow.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/hollow.imageset/hollow-dark.png	ae837a49f90af24d5aac88ebfee8da61a2d97677a5f31b15ce0df14155db3df3
+0644	png	Studio/Resources/Assets.xcassets/Patterns/hollow.imageset/hollow.png	7e82d10453c60373b545b1f8a40ed4e267d17a0b6d1064962f6f94a5ffe61b19
+0644	text	Studio/Resources/Assets.xcassets/Patterns/honeycomb.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/honeycomb.imageset/honeycomb-dark.png	89be84152e262f12808aced895cc28952e18c62b6a1712e9e5557cb7c7001f32
+0644	png	Studio/Resources/Assets.xcassets/Patterns/honeycomb.imageset/honeycomb.png	0c612cae796021d5c3a427ab31122ece83556ce5b67fcb705d394296ce13bd50
+0644	text	Studio/Resources/Assets.xcassets/Patterns/ironingarchimedeanspiral.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/ironingarchimedeanspiral.imageset/ironingarchimedeanspiral-dark.png	3de3d1053c8b6e8a3d3af86f57916f5651595444969a8778fbb299eb275a5564
+0644	png	Studio/Resources/Assets.xcassets/Patterns/ironingarchimedeanspiral.imageset/ironingarchimedeanspiral.png	98f7a3d65abe862507609741768060976aa7849f582f2667d4ccf06578e9d237
+0644	text	Studio/Resources/Assets.xcassets/Patterns/lightning.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/lightning.imageset/lightning-dark.png	3ca1a19b746ebda497ced2762281a46671afb1a84918671be687d201b78f8b6e
+0644	png	Studio/Resources/Assets.xcassets/Patterns/lightning.imageset/lightning.png	142135b1d6c607517fd31379d0bc07c988a55d8469e492bf33e8a27afb405f89
+0644	text	Studio/Resources/Assets.xcassets/Patterns/line.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/line.imageset/line-dark.png	811ca37de6558293af7f480d272e64655815d71d678d2be4e6260717eb9beb86
+0644	png	Studio/Resources/Assets.xcassets/Patterns/line.imageset/line.png	964787e52448e8a1b0140bc8c47ee7103d4594e08cd86892afb224e41181a284
+0644	text	Studio/Resources/Assets.xcassets/Patterns/lockedzag.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/lockedzag.imageset/lockedzag-dark.png	2942e4118115d5a43696ca95fa00464c3516579408815ce1e97426f3e0119fa1
+0644	png	Studio/Resources/Assets.xcassets/Patterns/lockedzag.imageset/lockedzag.png	c05c4685a1ec754176ccb707eea3a1112dbc828b76ecb60fc2be3af28dcd5880
+0644	text	Studio/Resources/Assets.xcassets/Patterns/monotonic.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/monotonic.imageset/monotonic-dark.png	9919540b7e35154501d36e27fe8f09e0d687488e9f781f8a310d7da213ecf9ff
+0644	png	Studio/Resources/Assets.xcassets/Patterns/monotonic.imageset/monotonic.png	8219f6916dd86c229a83e5332c84f6e37f814a82257bdb52fc69eba1ea0d24d1
+0644	text	Studio/Resources/Assets.xcassets/Patterns/monotonicline.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/monotonicline.imageset/monotonicline-dark.png	4ab4ed2c14c93765616d0ed49eec0b35c551068686088f5167f2956564c0eb80
+0644	png	Studio/Resources/Assets.xcassets/Patterns/monotonicline.imageset/monotonicline.png	b897b9651cc832d907d95d28614c4041351e7836fa5af52b1629995f12fed83a
+0644	text	Studio/Resources/Assets.xcassets/Patterns/octagramspiral.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/octagramspiral.imageset/octagramspiral-dark.png	7dca52f4d5c3b26a6b7ca0db6dc3064e74939561040c37ade5bf9c5010607ea3
+0644	png	Studio/Resources/Assets.xcassets/Patterns/octagramspiral.imageset/octagramspiral.png	4f864c194a6deb7396dd31dbb11460b96acb3e331a0935c626337a428152c366
+0644	text	Studio/Resources/Assets.xcassets/Patterns/rectilinear-grid.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/rectilinear-grid.imageset/rectilinear-grid-dark.png	3cbbb5159e2972dde04a55df9a742c2128c67ea1edc6e8657d04f7e59246a6d6
+0644	png	Studio/Resources/Assets.xcassets/Patterns/rectilinear-grid.imageset/rectilinear-grid.png	96d99930b3621eb7d3ed57bdff158ce6c81cdb7fdf78cb7e236213aa798058c5
+0644	text	Studio/Resources/Assets.xcassets/Patterns/rectilinear.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/rectilinear.imageset/rectilinear-dark.png	96c3bf7af3953b7bc2f8bb9090c40a1aaf69655d2840e45a0f79133a263c8947
+0644	png	Studio/Resources/Assets.xcassets/Patterns/rectilinear.imageset/rectilinear.png	b9ee4850b12fdfb8f73887f031be8094585f028ed6aaa88f503ee1057becde93
+0644	text	Studio/Resources/Assets.xcassets/Patterns/rectilinear_interlaced.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/rectilinear_interlaced.imageset/rectilinear_interlaced-dark.png	30451937678d587cc1d0020e986353c58c6a83b35cfb734fe180f8628dde41d1
+0644	png	Studio/Resources/Assets.xcassets/Patterns/rectilinear_interlaced.imageset/rectilinear_interlaced.png	82c02afdd9a72d54b3dd1581df8a6284dfb80ebc83b0c937729437a3cbdd281f
+0644	text	Studio/Resources/Assets.xcassets/Patterns/supportcubic.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/supportcubic.imageset/supportcubic-dark.png	64d404726440e26fbed040bc5e3437464a02191b05ee5b1de233c31de932e6c8
+0644	png	Studio/Resources/Assets.xcassets/Patterns/supportcubic.imageset/supportcubic.png	928c85505b5c641f20c41a19d09b56def67b3f47b861235cc844ec910509e32d
+0644	text	Studio/Resources/Assets.xcassets/Patterns/tri-hexagon.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/tri-hexagon.imageset/tri-hexagon-dark.png	256bdf2c723410471ecdfed31355513e7caf5046cb5f644dd6fcfec9c5e096b7
+0644	png	Studio/Resources/Assets.xcassets/Patterns/tri-hexagon.imageset/tri-hexagon.png	bd49277e2f08f760a8ebd2dd381300c9ec91e0c426182f388e4b9f72077c5060
+0644	text	Studio/Resources/Assets.xcassets/Patterns/triangles.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/triangles.imageset/triangles-dark.png	7c66c2093b31c7f66f3b04f624d1b3f56ef07a1c5243a27160bf35f5757b342e
+0644	png	Studio/Resources/Assets.xcassets/Patterns/triangles.imageset/triangles.png	30457e74de589ccf8e75bf45a349bcffb1f26ba59537cc23a1f16745f774dab9
+0644	text	Studio/Resources/Assets.xcassets/Patterns/zig-zag.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/zig-zag.imageset/zig-zag-dark.png	5790f07066d47b69560be29381080e3dba8031169f6d68da975b86485b3a885c
+0644	png	Studio/Resources/Assets.xcassets/Patterns/zig-zag.imageset/zig-zag.png	30d79a66e05e7bf313cf7507a073e5cae5f1d417d5ff1e3393c728584f89292a
+0644	text	Studio/Resources/Assets.xcassets/Patterns/zigzag.imageset/Contents.json
+0644	png	Studio/Resources/Assets.xcassets/Patterns/zigzag.imageset/zigzag-dark.png	a80469fed8a21beec420405c2bc2c8e34f881a3695f6735216fbdc199a106fe9
+0644	png	Studio/Resources/Assets.xcassets/Patterns/zigzag.imageset/zigzag.png	b906c62c320ee6dd03e897359fdceb7b1d1f8145f88a42904d4b72a1615163fb
 0644	text	Studio/Resources/Assets.xcassets/PolyformPrinterMark.imageset/Contents.json
 0644	png	Studio/Resources/Assets.xcassets/PolyformPrinterMark.imageset/Mark-Dark.png	24a5fbe0d0aed70afe2a24e6329ef7d9f0ae45c6067da4284a3a21764c318a19
 0644	png	Studio/Resources/Assets.xcassets/PolyformPrinterMark.imageset/Mark.png	3a28193b2e208345ea7d297b8382b43b73496ecd43505019aef0655d566f1d5e
@@ -95,7 +307,7 @@
 0644	text	Studio/Sources/StudioComputerDiscovery.swift
 0644	text	Studio/Sources/StudioConnectionCleanupPlan.swift
 0644	text	Studio/Sources/StudioConnectionDetails.swift
-0644	reviewed-text	Studio/Sources/StudioConnectionPage.swift	9e07890314f2b734b31d7484c57b55fe3c4c298eccae371548ef071498542c52
+0644	reviewed-text	Studio/Sources/StudioConnectionPage.swift	791679ee299447751bcf0089994bd69c5a6ce708f9d31a09ab606ff30af04d77
 0644	text	Studio/Sources/StudioConnectionRecovery.swift
 0644	text	Studio/Sources/StudioConnectionRecoveryCard.swift
 0644	text	Studio/Sources/StudioConnectionRecoveryFlow.swift
@@ -127,7 +339,7 @@
 0644	text	Studio/Sources/StudioDevicePresentation.swift
 0644	text	Studio/Sources/StudioDeviceStageAtoms.swift
 0644	text	Studio/Sources/StudioDeviceStore.swift
-0644	reviewed-text	Studio/Sources/StudioDeviceUIFixture.swift	256d0415a8ddd9c6e3b1adeda2dec0244146fb80ed7dbd6f224b5952cf8b9158
+0644	reviewed-text	Studio/Sources/StudioDeviceUIFixture.swift	915747d2bbf6633cade4a8a632dc9b7ccc7701524f286f090e0fb8d0194a3bcb
 0644	text	Studio/Sources/StudioDeviceView.swift
 0644	text	Studio/Sources/StudioDirectLink.swift
 0644	text	Studio/Sources/StudioDirectLinkDependencies.swift
@@ -243,7 +455,7 @@
 0644	text	Studio/Sources/StudioRTPH264.swift
 0644	text	Studio/Sources/StudioRecent.swift
 0644	text	Studio/Sources/StudioRecentUIFixture.swift
-0644	reviewed-text	Studio/Sources/StudioRemoteAccess.swift	738d25ec17c141fc7d5c95f3c6d8ddb9902cea19fe67bcd1230fae8d10f95786
+0644	reviewed-text	Studio/Sources/StudioRemoteAccess.swift	8f116866ccead74e73aff1d48e8163eff7e394f70b5a128252150379cc4f8911
 0644	text	Studio/Sources/StudioRemoteDownloadJournal.swift
 0644	text	Studio/Sources/StudioRemotePrint.swift
 0644	text	Studio/Sources/StudioRemoteStorage.swift
@@ -295,7 +507,7 @@
 0644	text	Studio/Tests/StudioActionQueueTests.swift
 0644	text	Studio/Tests/StudioAlignmentTests.swift
 0644	text	Studio/Tests/StudioApplicationHostTests.swift
-0644	reviewed-text	Studio/Tests/StudioAutomaticRoutingAuthorityTests.swift	c5dc44b6b1a5d976f4654056368696077e4fdef940949634206a1e6fb955b7a5
+0644	reviewed-text	Studio/Tests/StudioAutomaticRoutingAuthorityTests.swift	1cdaa166fc7ec28d7248e2fa776aaf30fbfc36263829502d397cd5eda798e530
 0644	text	Studio/Tests/StudioAutosaveScheduleTests.swift
 0644	text	Studio/Tests/StudioAwayImprovementsTests.swift
 0644	reviewed-text	Studio/Tests/StudioBackgroundGraceAuthorityTests.swift	18e03b69bff62f3f263db9ee4a30565b99b6233f397ac85b0bda160e2d56b839
@@ -312,14 +524,14 @@
 0644	text	Studio/Tests/StudioCombinedWorkflowTests.swift
 0644	text	Studio/Tests/StudioComputerDiscoveryTests.swift
 0644	text	Studio/Tests/StudioConnectionCleanupPlanTests.swift
-0644	reviewed-text	Studio/Tests/StudioConnectionPairingDecisionTests.swift	c9ed703e07d82bebb1e580377ee35af153acca0b84e53ee7df22d79d766d2337
+0644	reviewed-text	Studio/Tests/StudioConnectionPairingDecisionTests.swift	b473a4ffb8cc255bd501e67c166869b70818d945d2b857d7734a5f4756376b67
 0644	text	Studio/Tests/StudioConnectionRecoveryFlowTests.swift
 0644	reviewed-text	Studio/Tests/StudioConnectivitySpeedTests.swift	2d85549b9f9f05fdd875a42c2552c8b3642af038072cb346ff0f049b6daa5c7d
 0644	reviewed-text	Studio/Tests/StudioControllerClientTests.swift	50d443432917abb9c57875efce851c436800e7a00be49aecadecd0f5a70ebf9c
 0644	text	Studio/Tests/StudioControllerMotionIntegrationTests.swift
 0644	text	Studio/Tests/StudioControllerMotionStatusTests.swift
 0644	reviewed-text	Studio/Tests/StudioControllerRequestSessionTests.swift	c111f038097473cc6b2b17e5665b71e29723a33f75fbd69174afc27e6d6f4510
-0644	reviewed-text	Studio/Tests/StudioControllerStoreTests.swift	9a5e2cda028147bee9ecf85e82bba9d1b0471f5844c60436c8054ba08123f6ea
+0644	reviewed-text	Studio/Tests/StudioControllerStoreTests.swift	3a6e77b724e4139e6b656025df874e85c5b9437297c1eeab87bc7a22336a5c76
 0644	text	Studio/Tests/StudioControllerTestFixture.swift
 0644	text	Studio/Tests/StudioCutTests.swift
 0644	text	Studio/Tests/StudioDataUIRecoveryBindingTests.swift
@@ -438,7 +650,7 @@
 0644	text	Studio/Tests/StudioProjectPrinterPresenceTests.swift
 0644	text	Studio/Tests/StudioProjectThumbnailRasterTests.swift
 0644	text	Studio/Tests/StudioRecentProjectsTests.swift
-0644	reviewed-text	Studio/Tests/StudioRecoveryAdapterConnectionTests.swift	f48b7f40249ac17846b6d4578d75604719a64501254805e6e437f6f9b25546f1
+0644	reviewed-text	Studio/Tests/StudioRecoveryAdapterConnectionTests.swift	c6dc874802e122cb47417622a940ebe9d8b7747363eec3bc41f7a838923e6c1b
 0644	reviewed-text	Studio/Tests/StudioRemoteAccessTests.swift	50b4d5bb9571c4cd6b9450f06babd1e249924fcfb819f3dd875a06c428dba31b
 0644	reviewed-text	Studio/Tests/StudioRemotePrintTests.swift	2bfc3f359872d70c2f301c0b64caae350d55a4c6ae6d23dd86a2bdcfd4342b26
 0644	text	Studio/Tests/StudioRemoteStorageTests.swift
@@ -458,7 +670,7 @@
 0644	text	Studio/Tests/StudioSettingsTests.swift
 0644	text	Studio/Tests/StudioSettingsTypographyTests.swift
 0644	text	Studio/Tests/StudioSettingsVirtualizationTests.swift
-0644	reviewed-text	Studio/Tests/StudioSetupBundleTests.swift	b73304c33de29bad508511c0d28230591912609f5a18ebd0a7a937b2a4cdbb49
+0644	reviewed-text	Studio/Tests/StudioSetupBundleTests.swift	38ed2c4527d06e80906dc6e5a1628d5925093ce83b91ee2b6b47ebe2b3274cd4
 0644	text	Studio/Tests/StudioSeveralSizesTests.swift
 0644	text	Studio/Tests/StudioSkipObjectsTests.swift
 0644	text	Studio/Tests/StudioSliceOutputTests.swift
@@ -573,7 +785,7 @@
 0644	text	Studio/UITests/StudioRedesignPreviewUITests.swift
 0644	text	Studio/UITests/StudioRedesignShellUITests.swift
 0644	text	Studio/UITests/StudioRedesignSidebarUITests.swift
-0644	reviewed-text	Studio/UITests/StudioRobustnessUITests.swift	04ad9bc44076c7f353e0c9bf9a5edeb4e0abdacc7265b3363fe5aa95b6ee4558
+0644	reviewed-text	Studio/UITests/StudioRobustnessUITests.swift	f8d7db0d41538ebac02737ac2287d31ad464d5ff696cc5eda72300f47e6afe7e
 0644	text	Studio/UITests/StudioScenarioUITests.swift
 0644	text	Studio/UITests/StudioSettingsAccessibilityLargeUITests.swift
 0644	text	Studio/UITests/StudioSlicerFeaturesUITests.swift
@@ -634,6 +846,7 @@
 0644	reviewed-text	controller/lifecycle.py	71cdc6ff867c23c7f319af81503252b32a1555133b2f58bba9f9b12e886d96cd
 0644	reviewed-text	controller/prepare_setup_context.py	7731f862f3a54ce4b8e61c9ffaf06b6195c32b82b735d2fdb0bf5e2538c55d6c
 0644	text	controller/printer-link/.gitignore
+0644	text	controller/printer-link/CORRESPONDING-SOURCE.md
 0644	text	controller/printer-link/Package.resolved
 0644	text	controller/printer-link/Package.swift
 0644	text	controller/printer-link/README.md
@@ -651,7 +864,7 @@
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetup.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupFlow.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupPreparation.swift
-0644	reviewed-text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupPreview.swift	0ba3131c87a327fb350c16dcddcbcd03ca47c6bf7a32d2c718404df84567c3a2
+0644	reviewed-text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupPreview.swift	675da815059bd291cfeb4cfa035fa93f9031d25db2cff1b9cecfccfbcf44ba83
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupWindow.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/FreshCompanionSetup.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/Generated/StudioMQTTCodec.swift
@@ -676,7 +889,7 @@
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionHeaderMarkTests.swift
 0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionMomEasyTests.swift	b364af1a6122c3321d9dc53e3fd9c04c24a4065b6602ff9b6a9fe824f185ac4c
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionPairingPresentationTests.swift
-0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupFlowTests.swift	541d6d634d91c814bdd59aedecff51fbdf596c332559e6ec625c154f275df405
+0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupFlowTests.swift	b0a8199f302c6b80ccde9fda01a49ee524621ef240b4de83c79c76e02c4c74ae
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupPreparationTests.swift
 0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupTests.swift	804bc89bc1bc745a27761df8872a7cab40cdc51c07c956156a3d9b6f99517eaa
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupWizardTests.swift
@@ -696,6 +909,7 @@
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/WatchQueryAndSecrecyTests.swift
 0755	text	controller/printer-link/build.sh
 0644	text	controller/printer-link/generate_sources.py
+0644	text	controller/printer-link/package_release.py
 0644	text	controller/printer-link/source-manifest.json
 0644	text	controller/release_version.py
 0644	reviewed-text	controller/remote_access.py	3b6d4f4655547dfe6b673ac9ce91fb4399fb2bf5bcfd6939a5ac64ffd79937b9
@@ -895,6 +1109,9 @@
 0644	text	controller/windows/artifacts.py
 0644	text	controller/windows/build.py
 0644	text	controller/windows/build_installer.py
+0644	text	controller/windows/ci/build-fixture.sh
+0644	text	controller/windows/ci/lifecycle.py
+0644	text	controller/windows/ci/verify-package.ps1
 0644	text	controller/windows/destinations.py
 0644	text	controller/windows/ftps.py
 0644	text	controller/windows/host.py
@@ -909,7 +1126,7 @@
 0644	text	controller/windows/relay.py
 0644	text	controller/windows/requirements-wheels.sha256
 0644	text	controller/windows/requirements.txt
-0644	reviewed-text	controller/windows/selftest.py	3f7bce55a23a3e7d667fe10f0f93546e1396f249dfdacb41ac11dc089c931a73
+0644	reviewed-text	controller/windows/selftest.py	f0476bc05f6717446ce548f3682ca231b2af92b6d41d33e582396ca65a23c1f7
 0644	text	controller/windows/sender.py
 0644	text	controller/windows/state.py
 0644	text	controller/windows/tests/test_artifacts.py
@@ -917,7 +1134,7 @@
 0644	reviewed-text	controller/windows/tests/test_ftps.py	38d591ec80e4293044f87f651ea6cf126c7cb837c5ebb04046c52b06c3ebd8d3
 0644	reviewed-text	controller/windows/tests/test_jobs.py	d57e3c016ee20af04f465bdd72ab1ffa4fa290bdeed6bd6afd08585db1119da9
 0644	reviewed-text	controller/windows/tests/test_loopback.py	ee19f3e25ee217a75edbc184cc51e12e8b4bdab95af5f1789d21ec6945c22d9a
-0644	reviewed-text	controller/windows/tests/test_offline.py	355af328973df37155ad9656fe6cbf690edebe6af1fb5520c17f670c2bb1c028
+0644	reviewed-text	controller/windows/tests/test_offline.py	6481da9806115477eaec5280aeb7f72a46f2afaf2c2ca1f01c97d8a405d4fd9c
 0644	text	controller/windows/vault.py
 0644	text	core/Attach.cmake
 0644	text	core/DocumentSession.cpp
@@ -997,6 +1214,7 @@
 0644	text	core/patches/package-gcode-pieces.patch
 0644	text	core/patches/retract-wall-distance.patch
 0644	text	core/patches/support-cooldown-overlap.patch
+0644	text	docs/release/APP_STORE_BUILD.md
 0644	text	docs/release/BUILD.md
 0644	text	docs/release/KNOWN_LIMITATIONS.md
 0644	text	docs/release/NATIVE_BUILD.md
@@ -1007,6 +1225,7 @@
 0644	text	fixtures/generic-components.provenance.json
 0644	fixture	fixtures/painted-two-material-bridge.3mf	10bfc07c547480873982cd75272572f7d7b12cc90859a5dd1d0b85cf94064067
 0644	text	fixtures/painted-two-material-bridge.manifest.json
+0644	text	licenses/distributions/mac-companion-build20/THIRD_PARTY_NOTICES.md
 0644	text	licenses/native/Assimp/LICENSE
 0644	reviewed-text	licenses/native/Blosc/LICENSES/BITSHUFFLE.txt	ef357c2061cf67db298f9f1565572ee229ad9263582a9f9d0ebff5094f5d10ac
 0644	reviewed-text	licenses/native/Blosc/LICENSES/BLOSC.txt	05cc09a42b9ec8ba3e8b33b605f940a302d171df103753d5809791ce3cef3271

@@ -12,7 +12,7 @@ import unittest
 
 from cryptography.exceptions import InvalidTag
 
-from controller.windows import host, pairing, printer, relay
+from controller.windows import host, lan, pairing, printer, relay
 from controller.windows.selftest import pairing_check
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -81,6 +81,12 @@ class PairingTests(unittest.TestCase):
 
 
 class HostTests(unittest.TestCase):
+    def test_controller_and_pairing_dns_sd_types_fit_the_service_label_limit(self):
+        from zeroconf import service_type_name
+        for kind in (lan.CONTROLLER_SERVICE, pairing.SERVICE):
+            with self.subTest(kind=kind):
+                self.assertEqual(service_type_name("companion." + kind, strict=True), kind)
+
     def test_bundle_preserves_shared_identity(self):
         identity = host.new_identity()
         state = dict(identity, printer=PRINTER,
@@ -146,7 +152,7 @@ class HostTests(unittest.TestCase):
                 secret = pending[role + "_secret"]
                 self.assertEqual(params[role + "_verifier"], relay.verifier(role, secret))
                 self.assertNotIn(secret, payload.decode())
-            work = relay.url_unb64(params["work"], 8)
+            work = relay.url_unb64(params["work"], 16)
             candidate = hashlib.sha256(b"studio-relay/3/enroll-work" + challenge + work
                                        + (params["app_verifier"] + params["host_verifier"]).encode()).digest()
             self.assertEqual(candidate[:2], b"\0\0")
@@ -158,6 +164,11 @@ class HostTests(unittest.TestCase):
         activation = relay.enroll(storage, "relay.example.test", threading.Event(), request=fake_request)
         self.assertEqual(activation["app_username"], "sr3a-" + route)
         self.assertEqual(activation["remote_protocol"], 3)
+        # Resume a pending enrollment produced by an earlier Windows preview.
+        storage.data["pending"]["work"] = relay.url_b64(bytes(8))
+        recovered = relay.enroll(storage, "relay.example.test", threading.Event(), request=fake_request)
+        self.assertEqual(recovered["app_secret"], activation["app_secret"])
+        self.assertEqual(recovered["host_secret"], activation["host_secret"])
 
     def test_ssdp_uses_verified_socket_source_as_candidate(self):
         sample = (b"NOTIFY * HTTP/1.1\r\nNT: urn:bambulab-com:device:3dprinter:1\r\n"

@@ -1,8 +1,45 @@
 # PolyformSlicer
 
-PolyformSlicer is a landscape iPad slicer and a companion iPhone app for Bambu printers. On iPad you can open an editable 3MF, arrange and modify the parts, adjust process and filament settings, slice on the device, and inspect the resulting toolpaths. On iPhone you can monitor and control a supported printer. The phone opens the printer interface directly.
+Prepare, slice, and preview 3D prints on **iPad**. Use **iPhone** to follow a print, see the live camera, and adjust supported printer controls. Both interfaces ship in one Apple app. A compatible Bambu Lab printer is optional for slicing and required for live monitoring and control.
 
-**v0.1 Beta** is the first public source release. Source build instructions, platform checks and outstanding distribution requirements are recorded below. No public installer, App Store listing or TestFlight invitation is supplied by this repository. [Build instructions](docs/release/BUILD.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md)
+## Get the Mac Companion
+
+[Download Mac Companion build 20 for Apple silicon](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-Companion-macOS-arm64-build20.zip). It requires macOS 14 or later. Unzip the download, move **PolyformSlicer Companion** to **Applications**, then open it. Apple notarized this build. The Windows 11 x64 Companion is available as source. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12465) · [Build the Windows Companion](controller/windows/README.md)
+
+## Try your first slice
+
+1. On iPad, open an editable workspace and choose **Open sample project** from the Project menu. You can also import your own editable 3MF.
+2. In **Prepare**, select the printer profile, arrange your parts and set the filament and print settings.
+3. Tap **Slice plate** and open **Preview**. Step through layers to inspect the toolpaths, estimated time and material use.
+4. To print, open **Print** and review the selected plate, spool assignments and nozzles before sending it to the printer.
+
+## Connect a printer
+
+On **iPad**, open **Settings → Connection**. On **iPhone**, open **Tools → Connection** for initial setup. Allow Local Network access when prompted.
+
+### Local connection
+
+Use this when your phone or tablet and printer are on the same network.
+
+1. On the printer, open its LAN settings. Enable LAN Only Mode and Developer Mode where the printer and firmware require them. The printer shows its **eight-character LAN access code** here.
+2. In PolyformSlicer, choose **Local connection**, select the discovered printer and enter that access code.
+3. Open **Device** on iPad or **Printer** on iPhone to see status. Turn on the camera to check the live view. A local connection works without a desktop Companion.
+
+### Non-local connection with Companion
+
+Use this to reach the printer when the phone or tablet moves to another network. Start pairing while the printer, computer and mobile device can reach each other on the printer’s network.
+
+1. Open **PolyformSlicer Companion** on the Mac or Windows PC that will stay with the printer. Start pairing so the computer displays a **six-digit pairing code**.
+2. In the mobile app’s connection settings, choose **Non-local connection**. If this is the first time the printer is being set up, follow the printer step using its LAN access code. When a configured Companion is available, the iPad can use its existing printer setup.
+3. Select the computer and enter the **six digits shown by Companion**. Wait for **Connected**, then open the printer dashboard.
+4. Leave the computer awake, online and running Companion. On Mac, **Finish setup** closes the setup window and keeps the connection running. Reopen Companion to see its status.
+
+| Prompt | Where to look | What it connects |
+| --- | --- | --- |
+| Printer access code · 8 characters | Printer screen, under LAN settings | The app or Companion to the printer |
+| Pairing code · 6 digits | PolyformSlicer Companion on the computer | The phone or iPad to that computer |
+
+For a printer that does not appear in discovery, use the manual option in **Connection** and follow the app’s prompts. To pair from scratch, use **Reset connection** in the same settings. [Setup help and troubleshooting](SUPPORT.md)
 
 ## Platforms
 
@@ -10,24 +47,16 @@ PolyformSlicer is a landscape iPad slicer and a companion iPhone app for Bambu p
 | --- | --- | --- |
 | iPad app | iPadOS 26 or later, landscape | Project library, Prepare, Preview, Print review and Device |
 | iPhone app | iOS 26 or later | Printer status, camera, files, temperatures, fans, materials and supported printer controls |
-| Mac Companion | Apple silicon Mac, macOS 14 or later, with the required signing identity | Pairing, local printer communication and non-local access |
-| Windows Companion | Windows 11 x64 | Per-user desktop Companion with pairing, printer communication and non-local access |
+| Mac Companion | Apple silicon Mac, macOS 14 or later | Pairing, local printer communication and non-local access |
+| Windows Companion (source only) | Windows 11 x64 | Per-user desktop Companion with pairing, printer communication and non-local access |
 | Relay | Cloudflare Workers and Durable Objects | Connects a paired phone or tablet to its Companion across networks |
 
 The iPhone and iPad share an Apple app target. The independent source release number appears alongside platform-specific versions used for upgrades.
-
-## Get started
-
-1. On iPad, open **Projects**, import an editable model or 3MF project, and select the intended printer profile. A connected printer with a different model can be offered as a one-tap profile change.
-2. In **Prepare**, review the plate, materials and settings. Slice and open **Preview** to check layers, print time, and material use. Open **Print** to review spool and nozzle assignments before sending a job.
-3. For local printer access, enable the printer’s supported LAN Only and Developer Mode settings. Choose **Local connection** in the mobile app and follow its setup steps. Hardware and firmware determine which controls appear.
-4. For non-local access, run the Companion on a computer on the printer’s network. Choose **Pair a device** on the computer and **Pair a computer** on the phone or iPad. Enter the temporary code there. The release operator supplies the relay configuration when building the Companion. Customers do not need Cloudflare accounts.
-5. For an independent file copy on iPad, choose **Save on this iPad**. Files places the copy under **On My iPad → PolyformSlicer → Exports**. A repeated name creates a separate file. The original project and its undo history stay available.
 
 Printer commands can move or heat hardware. The app checks model, connection, and compatibility and requires the relevant confirmation. An uncertain print submission must be reconciled against the printer before another submission. [Architecture](ARCHITECTURE.md) · [Security and privacy](SECURITY.md)
 
 ## Install and contribute
 
-Build the Apple app from source using the Apple toolchain and pinned engine inputs. A Mac Companion for other users needs valid signing and notarization. On Windows, use an approved release’s per-user installer or extract its entire portable ZIP. An operator building from source supplies the deployment host. [Apple and desktop builds](docs/release/BUILD.md) · [Windows instructions](controller/windows/README.md) · [Contributing](CONTRIBUTING.md)
+The release includes the complete curated source tree, the Mac download and a SHA-256 checksum list. To build from source, follow the pinned dependency and native-engine instructions. [Build instructions](docs/release/BUILD.md) · [Windows setup](controller/windows/README.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md)
 
 Polyform-authored source is licensed under GNU AGPL version 3 only. Retained third-party materials have their own terms. Project and vendor marks remain reserved. The native slicer incorporates Bambu Studio, which descends from PrusaSlicer and Slic3r. [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Release notes](docs/release/RELEASE_NOTES.md)

@@ -309,10 +309,7 @@ import UIKit
         if manualFallback.exists {
             tap("connection.manualFallback", app)
         } else if !host.exists {
-            let setup = element("connection.tab", app)
-            let manual = setup.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Manual")).firstMatch
-            XCTAssertTrue(manual.waitForExistence(timeout: 5))
-            manual.tap()
+            tap("connection.editPrinter", app)
         }
         XCTAssertTrue(host.waitForExistence(timeout: 10))
         stop("away-light-printer-setup", app)

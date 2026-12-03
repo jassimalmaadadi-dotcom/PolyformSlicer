@@ -156,6 +156,7 @@ final class StudioControllerPeerVerification: @unchecked Sendable {
 /// Separate control/upload sessions per trusted endpoint. No redirects, cookies, shared credential
 /// store, automatic command replay, fallback HTTP, or certificate exceptions.
 @MainActor final class StudioControllerClient: StudioControllerAPI {
+    private let pairingGeneration = StudioPairAgain.currentGeneration
     private var activeRequests = 0
     private let peerVerification: StudioControllerPeerVerification
     private var invalidated = false
@@ -303,7 +304,7 @@ final class StudioControllerPeerVerification: @unchecked Sendable {
             case 401, 403:
                 // 401 from the pinned, paired Mac: it no longer takes this iPad's token (a printer
                 // switch or "Sign Out All iPads", design §3.10). Pairing again fixes it.
-                if http.statusCode == 401 { StudioPairAgain.reportFromAnyThread(.tokenRefused) }
+                if http.statusCode == 401 { StudioPairAgain.reportFromAnyThread(.tokenRefused, generation: pairingGeneration) }
                 throw StudioControllerError.denied
             case 404: throw StudioControllerError.notFound
             case 400, 409, 413, 422: throw StudioControllerError.rejected

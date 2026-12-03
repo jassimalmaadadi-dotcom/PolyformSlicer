@@ -363,6 +363,7 @@ private struct StudioPhoneSettingsPage: View {
                 LabeledContent("Version", value: StudioBuildInfo.label)
                     .accessibilityIdentifier("app.settings.version")
                 StudioAboutNoticeButton()
+                StudioPrivacyPolicyLink()
             } header: { StudioFormHeader("About") }
         }
         .listRowBackground(StudioColor.surface).listRowSeparatorTint(StudioColor.divider)
@@ -688,6 +689,10 @@ private struct StudioPhoneEngineEvidence: View {
             connection.device.fastPhoneRecoveryIsActive = { [weak self] in self?.active == true && self?.generation == token }
             let deviceProof = connection.device.automaticRouteChangeAllowed
             let controllerProof = connection.controller.automaticRouteChangeAllowed
+            let pairingProof = connection.controller.canPairWithPendingPrintReview
+            connection.controller.canPairWithPendingPrintReview = { [weak self] device in
+                self?.active == true && self?.generation == token && pairingProof(device)
+            }
             connection.device.automaticRouteChangeAllowed = { [weak self] in
                 self?.active == true && self?.generation == token && deviceProof()
             }

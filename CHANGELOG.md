@@ -1,6 +1,12 @@
 # Changelog
 
-## v0.1 Beta — unreleased
+## Apple 1.1.0 build 124.65 · Mac Companion build 20
+
+- Updated local printer setup and non-local Companion pairing on iPad and iPhone.
+- Restored light and dark settings diagrams and infill pattern thumbnails.
+- Added the signed and notarized Apple silicon Mac Companion download, its packaging recipe and corresponding source. Windows Companion remains available as source.
+
+## v0.1 Beta
 
 - Prepared the first public source layout for the iPad slicer, iPhone device interface, desktop Companions and relay.
 - Added portable native build recipes, exact component version checks, third-party notices and an explicit source export that excludes private Git history and review evidence.

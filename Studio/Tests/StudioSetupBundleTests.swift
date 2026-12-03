@@ -495,14 +495,24 @@ extension StudioSetupBundleTests {
         XCTAssertEqual(f.endpoints.preference, false); XCTAssertEqual(f.ledger.state.reconnectAutomatically, false)
     }
 
-    func testConnectionCheckHonorsGlobalFenceAndStalePendingCommand() async throws {
+    func testConnectionCheckRestoresSavedTransportsWhileSetupEditsAreBlocked() async throws {
         let f = try SetupRecoveryHarness(setup: decode(fixture()))
+        StudioPrinterConnectionAction.disconnect(device: f.device, controller: f.controller)
         f.controller.automaticRouteChangeAllowed = { false }
-        do { _ = try await StudioConnectionSettingsActions.check(device: f.device, controller: f.controller); XCTFail("Global work fence") }
-        catch { XCTAssertEqual(error as? StudioSetupError, .busy) }
-        XCTAssertTrue(f.transports.isEmpty); XCTAssertEqual(f.controllerConnections, 0)
-        f.controller.automaticRouteChangeAllowed = { true }
-        XCTAssertTrue(f.device.connect(name: "Synthetic", host: f.setup.printer.host, serial: f.setup.printer.serial, accessCode: f.setup.accessCode, remember: true))
+        XCTAssertFalse(StudioSetupTransaction.isIdle(device: f.device, controller: f.controller))
+        let outcome = try await StudioConnectionSettingsActions.check(device: f.device, controller: f.controller)
+        XCTAssertEqual(outcome, .started)
+        XCTAssertEqual(f.controllerConnections, 1)
+        XCTAssertEqual(f.transports.count, 1)
+        XCTAssertEqual(f.device.endpoint?.serial, f.setup.printer.serial)
+        XCTAssertTrue(f.transports.allSatisfy { $0.commands.isEmpty })
+        f.device.disconnect()
+        f.controller.disconnect()
+    }
+
+    func testConnectionCheckKeepsStalePendingCommandOnItsOriginalSession() async throws {
+        let f = try SetupRecoveryHarness(setup: decode(fixture()))
+        XCTAssertTrue(f.device.reconnectSavedConnection())
         let transport = try XCTUnwrap(f.transports.last)
         transport.emit(.subscribed); transport.emit(.message(Self.setupReport)); await drainSetupCallbacks()
         let query = Task {
@@ -514,9 +524,10 @@ extension StudioSetupBundleTests {
         f.uptime += 31; f.device.checkFreshness()
         XCTAssertEqual(f.device.phase, .stale)
         let disconnected = transport.disconnects
-        do { _ = try await StudioConnectionSettingsActions.check(device: f.device, controller: f.controller); XCTFail("Pending command fence") }
-        catch { XCTAssertEqual(error as? StudioSetupError, .busy) }
-        XCTAssertEqual(transport.disconnects, disconnected); XCTAssertEqual(f.transports.count, 1)
+        let outcome = try await StudioConnectionSettingsActions.check(device: f.device, controller: f.controller)
+        XCTAssertEqual(outcome, .needsAttention)
+        XCTAssertEqual(transport.disconnects, disconnected)
+        XCTAssertEqual(f.transports.count, 1)
         let envelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: sent) as? [String: Any])
         let request = try XCTUnwrap(envelope["print"] as? [String: Any])
         transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": ["command": "get_auto_nozzle_mapping",
@@ -690,6 +701,49 @@ extension StudioSetupBundleTests {
         // A recovery record that cannot be read needs support, not another pairing.
         XCTAssertFalse(StudioConnectionPresentation.showsPairingSteps(hasRoute: false, needsSupport: true))
         XCTAssertFalse(StudioConnectionPresentation.canPair(needsSupport: true))
+    }
+
+    func testResetDescribesPendingTransferWithoutClearingPairing() async throws {
+        let f = try SetupRecoveryHarness(setup: decode(fixture()))
+        f.device.connectionResetWork = { .files }
+        f.device.automaticRouteChangeAllowed = { false }
+        do {
+            try await StudioConnectionReset.performAfterClosingCamera(device: f.device, controller: f.controller,
+                routes: f.routes, records: f.records)
+            XCTFail("An unresolved transfer must prevent Reset")
+        } catch StudioSetupError.busy {}
+        XCTAssertEqual(StudioConnectionReset.busyMessage(device: f.device, controller: f.controller),
+                       "Check the earlier transfer in printer storage before resetting.")
+        XCTAssertNotNil(f.device.endpoint)
+        XCTAssertNotNil(f.controller.configuration)
+        XCTAssertTrue(f.transports.isEmpty)
+        XCTAssertEqual(f.controllerConnections, 0)
+    }
+
+    func testResetAndNewPairingPreserveUnresolvedPrintHistory() async throws {
+        let f = try SetupRecoveryHarness(setup: decode(fixture()))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let journal = root.appendingPathComponent("StudioLANPrint/jobs.json")
+        try FileManager.default.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let earlier = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .uncertain, taskName: "Earlier print")
+        try JSONEncoder().encode([earlier]).write(to: journal)
+        let printer = StudioLANPrinter(storageRoot: root)
+        let storage = StudioStorageStore(downloadsRoot: root.appendingPathComponent("storage"))
+        StudioAutomaticConnectionRouting.installIdlePredicate(device: f.device, controller: f.controller,
+                                                               lanPrinter: printer, storage: storage)
+        let saved = try Data(contentsOf: journal)
+        XCTAssertFalse(StudioSetupTransaction.isIdle(device: f.device, controller: f.controller))
+        try await StudioConnectionReset.performAfterClosingCamera(device: f.device, controller: f.controller,
+                                                                 routes: f.routes, records: f.records)
+        XCTAssertNil(f.device.endpoint)
+        XCTAssertNil(f.controller.configuration)
+        try StudioSetupTransaction.save(f.setup, device: f.device, controller: f.controller, routeStore: f.routes, recordStore: f.records)
+        XCTAssertEqual(f.device.endpoint?.serial, f.setup.printer.serial)
+        XCTAssertEqual(printer.blockingJob?.id, earlier.id)
+        XCTAssertEqual(try Data(contentsOf: journal), saved)
+        XCTAssertTrue(f.transports.isEmpty)
+        XCTAssertEqual(f.controllerConnections, 0)
     }
 
     func testResetForgetsPrinterMacAndRouteAndKeepsHistory() throws {

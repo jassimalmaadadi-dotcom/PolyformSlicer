@@ -80,8 +80,15 @@ def validate(root):
         errors.append("Apple app and Mac Companion have inconsistent Swift pins")
     if swift_pins(app) != {x["name"]: (x["version"], x["revision"]) for x in inventory["swift_packages"]}:
         errors.append("Dependency inventory differs from the Swift lockfiles")
-    if f"v{version}" not in (root / "docs/release/RELEASE_NOTES.md").read_text():
-        errors.append("Release notes do not name the proposed tag")
+    marketing = re.search(r"^\s*MARKETING_VERSION: (\d+\.\d+\.\d+)\s*$", spec, re.M)
+    build = re.search(r"^\s*CURRENT_PROJECT_VERSION: (\d+(?:\.\d+)*)\s*$", spec, re.M)
+    notes = (root / "docs/release/RELEASE_NOTES.md").read_text()
+    if not marketing or not build:
+        errors.append("Apple release version and build must be numeric")
+    else:
+        tag = f"v{marketing[1]}-beta.{build[1].replace('.', '')}"
+        if f"Release tag `{tag}`" not in notes:
+            errors.append("Release notes do not name the current Apple build tag")
     entries = parse_manifest((root / "scripts/release/public-source-manifest.tsv").read_bytes())
     selected = {root / entry.path for entry in entries}
     public_paths = selected | {parent for path in selected for parent in path.parents if parent.is_relative_to(root)}

@@ -15,6 +15,7 @@ import XCTest
         app.launchEnvironment["STUDIO_UI_TEST_COMPUTER_DISCOVERY"] = discovery
         if foundPrinter { app.launchEnvironment["STUDIO_UI_TEST_FOUND_PRINTER"] = "1" }
         if let outcome { app.launchEnvironment["STUDIO_UI_TEST_PAIRING_V3"] = outcome }
+        if outcome == "saved" { app.launchEnvironment["STUDIO_UI_TEST_GUIDED_COMPANION"] = "1" }
         if let scan { app.launchEnvironment["STUDIO_UI_TEST_PAIRING_SCAN"] = scan }
         if let device { app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = device }
         if let surface { app.launchEnvironment["STUDIO_UI_TEST_AWAY_SURFACE"] = surface }
@@ -130,7 +131,7 @@ import XCTest
     private func showManualMacCode(_ app: XCUIApplication) {
         let manual = app.buttons["pairing.scan.manual"]
         if manual.exists {
-            let page = app.scrollViews.containing(.any, identifier: "connection.tab").firstMatch
+            let page = app.scrollViews["connection.scroll"].firstMatch
             for _ in 0..<6 where !manual.isHittable { page.swipeUp(velocity: .slow) }
             XCTAssertTrue(manual.isHittable); manual.tap()
         }
@@ -139,7 +140,7 @@ import XCTest
     private func openScanner(_ app: XCUIApplication) {
         let scan = app.buttons["pairing.scan.open"]
         XCTAssertTrue(scan.waitForExistence(timeout: 10))
-        let page = app.scrollViews.containing(.any, identifier: "connection.tab").firstMatch
+        let page = app.scrollViews["connection.scroll"].firstMatch
         for _ in 0..<6 where !scan.isHittable { page.swipeUp(velocity: .slow) }
         XCTAssertTrue(scan.isHittable); scan.tap()
         XCTAssertTrue(element("pairing.scan.preview", app).waitForExistence(timeout: 10))
@@ -147,7 +148,7 @@ import XCTest
 
     private func typeMacCode(_ app: XCUIApplication) {
         showManualMacCode(app)
-        let page = app.scrollViews.containing(.any, identifier: "connection.tab").firstMatch
+        let page = app.scrollViews["connection.scroll"].firstMatch
         for digit in ["3", "8", "1", "0", "4", "2"] {
             let key = app.buttons["pairing.key." + digit]
             for _ in 0..<6 where !(key.exists && key.isHittable) { page.swipeUp(velocity: .slow) }
@@ -157,7 +158,7 @@ import XCTest
 
     /// I-1, I-2 (with the second-iPad shortcut), I-3 with the Mac found, then step 3 running.
     func testAtHomeAndAwaySetsUpThePrinterThenPairsTheMac() {
-        let app = launch(discovery: "found-v3-ready", outcome: "setting-up")
+        let app = launch(discovery: "found-v3", outcome: "setting-up")
         XCTAssertTrue(app.buttons["selection.more"].waitForExistence(timeout: 120))
         app.buttons["workspace.device"].tap()
         let connect = app.buttons["device.empty.connect"]
@@ -169,15 +170,14 @@ import XCTest
         away.tap()
         // I-2: the printer first; a Mac that is set up offers the shortcut on one line.
         XCTAssertTrue(app.textFields["setup.find.code"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["setup.pairInstead"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["setup.pairInstead"].exists)
         XCTAssertFalse(app.buttons["pairing.key.1"].exists, "No Mac code before the printer")
         attach("ipad-02-printer-first", app)
         typePrinterCode(app)
         // I-3: the one Mac on the network is picked; its six digits on the page's own keypad.
         XCTAssertTrue(app.staticTexts["Pair a computer"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["pairing.scan.open"].waitForExistence(timeout: 10))
-        showManualMacCode(app)
-        XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10), "A v3 Mac starts with six-digit entry")
+        XCTAssertFalse(element("pairing.scan.preview", app).exists)
         XCTAssertTrue(app.staticTexts["Workshop Mac"].exists)
         XCTAssertTrue(app.staticTexts["Your computer sets itself up"].exists)
         XCTAssertEqual(element("pairing.code", app).value as? String, "0 of 6 digits entered")
@@ -192,17 +192,70 @@ import XCTest
 
     /// The second-iPad shortcut: no printer here; the Mac that is set up hands over its own.
     func testShortcutPairsAMacThatIsSetUpWithoutAPrinter() {
-        let app = launch(discovery: "found-v3-ready", outcome: "setting-up", foundPrinter: false)
+        let app = launch(discovery: "found-v3-ready", outcome: "saved", foundPrinter: false, pairAgain: true)
         openPrinterFirst(app)
-        let shortcut = app.buttons["setup.pairInstead"]
-        XCTAssertTrue(shortcut.waitForExistence(timeout: 10)); shortcut.tap()
-        XCTAssertTrue(app.buttons["pairing.scan.open"].waitForExistence(timeout: 10))
-        showManualMacCode(app)
-        XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10), "The code can be typed without a printer")
+        XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Enter the 6-digit Companion code"].exists)
+        XCTAssertFalse(app.textFields["setup.find.code"].exists)
         XCTAssertTrue(app.staticTexts["On your computer, open PolyformSlicer Companion. If it doesn’t show a code, click Pair a device."].exists)
-        attach("ipad-05-shortcut", app)
-        app.buttons["pairing.back"].tap()
-        XCTAssertTrue(shortcut.waitForExistence(timeout: 10), "Back returns to the printer")
+        attach("ipad-05-configured-companion", app)
+        typeMacCode(app)
+        XCTAssertTrue(element("phone.received.setup.saved", app).waitForExistence(timeout: 15))
+        let reason = element("connection.reason", app)
+        XCTAssertFalse(reason.exists && reason.label.contains("again"))
+        XCTAssertFalse(app.buttons["connection.pairMac"].exists)
+        XCTAssertFalse(app.textFields["setup.find.code"].exists)
+        attach("ipad-06-companion-saved", app)
+    }
+
+    func testCleanFirstLaunchHasNoUserProjectsOrPrinter() throws {
+        #if targetEnvironment(simulator)
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["STUDIO_DISPOSABLE_CLEAN_LAUNCH"] == "1",
+                          "This check requires a freshly created simulator.")
+        let app = XCUIApplication()
+        app.activate()
+        XCTAssertTrue(element("home.empty", app).waitForExistence(timeout: 90))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.project.'")).count, 0)
+        attach("clean-install-empty-projects", app)
+        app.buttons["home.settings"].tap()
+        let connection = app.buttons["app.settings.connection"]
+        XCTAssertTrue(connection.waitForExistence(timeout: 10))
+        XCTAssertTrue(connection.label.contains("Set up your printer"), connection.label)
+        XCTAssertFalse(app.buttons["app.settings.printer"].exists)
+        attach("clean-install-no-printer", app)
+        connection.tap()
+        XCTAssertTrue(app.buttons["setup.way.home"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["setup.way.homeAndAway"].exists)
+        XCTAssertFalse(element("connection.headline", app).exists)
+        XCTAssertFalse(app.buttons["connection.reset"].exists)
+        attach("clean-install-connection-choices", app)
+        #else
+        throw XCTSkip("Disposable simulator only.")
+        #endif
+    }
+
+    func testLocalSetupSavesPrinterCodeAndReopensWithoutAskingAgain() {
+        let app = launch(discovery: "none", device: "first-local-setup")
+        XCTAssertTrue(app.buttons["selection.more"].waitForExistence(timeout: 120))
+        app.buttons["app.settings.open"].tap()
+        app.buttons["app.settings.connection"].tap()
+        app.buttons["setup.way.home"].tap()
+        XCTAssertTrue(app.textFields["setup.find.code"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["pairing.key.1"].exists)
+        attach("ipad-local-printer-code", app)
+        typePrinterCode(app)
+        let headline = element("connection.headline", app)
+        let connected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == 'Connected'"), object: headline)
+        XCTAssertEqual(XCTWaiter.wait(for: [connected], timeout: 15), .completed)
+        attach("ipad-local-connected", app)
+        app.buttons["connection.page.done"].tap()
+        app.buttons["app.settings.open"].tap()
+        app.buttons["app.settings.connection"].tap()
+        XCTAssertTrue(headline.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["setup.find.code"].exists)
+        app.buttons["connection.editPrinter"].tap()
+        XCTAssertTrue(element("device.saved-code", app).waitForExistence(timeout: 10))
+        XCTAssertFalse(app.secureTextFields["device.access-code"].exists)
     }
 
     private func openProvedMacDialog(outcome: String, title: String, confirm: String, screenshot: String) throws
@@ -210,8 +263,6 @@ import XCTest
         let app = launch(discovery: "found-v3", outcome: outcome)
         openPrinterFirst(app)
         try enterPrinterCodeForMacDialog(app)
-        XCTAssertTrue(app.buttons["pairing.scan.open"].waitForExistence(timeout: 10))
-        showManualMacCode(app)
         XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
         typeMacCode(app)
         let alert = app.alerts[title]
@@ -242,8 +293,6 @@ import XCTest
         let app = launch(discovery: "found-v3", outcome: "failed:printer_refused")
         openPrinterFirst(app)
         typePrinterCode(app)
-        XCTAssertTrue(app.buttons["pairing.scan.open"].waitForExistence(timeout: 10))
-        showManualMacCode(app)
         XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
         let card = element("pairing.code", app)
         let before = card.frame
@@ -263,8 +312,7 @@ import XCTest
         app.buttons["app.settings.open"].tap()
         let connection = app.buttons["app.settings.connection"]
         XCTAssertTrue(connection.waitForExistence(timeout: 10)); connection.tap()
-        let automatic = app.segmentedControls["connection.tab"].buttons["Automatic"]
-        XCTAssertTrue(automatic.waitForExistence(timeout: 10)); automatic.tap()
+        XCTAssertFalse(app.segmentedControls["connection.tab"].exists)
         let pair = app.buttons["setup.pairMac"]
         XCTAssertTrue(pair.waitForExistence(timeout: 10)); pair.tap()
         XCTAssertTrue(element("pairing.printerFirst", app).waitForExistence(timeout: 10))
@@ -302,11 +350,9 @@ import XCTest
         let app = launch(discovery: "found-v3", large: true)
         openPrinterFirst(app)
         typePrinterCode(app)
-        XCTAssertTrue(app.buttons["pairing.scan.open"].waitForExistence(timeout: 10))
-        showManualMacCode(app)
         let key = app.buttons["pairing.key.1"]
         XCTAssertTrue(key.waitForExistence(timeout: 10))
-        let page = app.scrollViews.containing(.any, identifier: "connection.tab").firstMatch
+        let page = app.scrollViews["connection.scroll"].firstMatch
         for _ in 0..<8 where !key.isHittable { page.swipeUp(velocity: .slow) }
         XCTAssertTrue(key.isHittable)
         attach("ipad-12-largest-text", app)

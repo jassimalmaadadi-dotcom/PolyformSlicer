@@ -28,15 +28,12 @@ struct CompanionCodeScreen: Equatable {
         case paused(guessing: Bool)
         /// After "Show a code", until the wait is over.
         case waiting
-        /// The server consumed this code; no QR/manual code remains on screen.
+        /// The server consumed this code; no digits remain on screen.
         case claimed
     }
     var line: Line
     var digits: String?
     var firstSetup: Bool
-    var scanPayload: StudioPairingScanPayload? = nil
-    /// Inert QA snapshots only: never set by the live pairing flow.
-    var scanPreview = false
 }
 
 struct CompanionReadyScreen: Equatable {
@@ -308,7 +305,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
                 })
             guard mine == generation else { server.cancel(); return }
             guard let digits = CompanionPairingCode.display(session.sixDigitCode),
-                  let scan = StudioPairingScanPayload(sessionID: session.sessionID, code: session.sixDigitCode) else {
+                  StudioPairingV3.validSessionID(session.sessionID) else {
                 server.cancel()
                 screen = .code(.init(line: .networkUnavailable, digits: nil, firstSetup: firstSetup))
                 return
@@ -316,7 +313,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
             // A fast client can claim the offer as soon as Bonjour advertises it.
             if case let .code(model) = screen, model.line == .claimed { return }
             if screen == .settingUp { return }
-            screen = .code(.init(line: shownLine, digits: digits, firstSetup: firstSetup, scanPayload: scan))
+            screen = .code(.init(line: shownLine, digits: digits, firstSetup: firstSetup))
         } catch {
             guard mine == generation else { return }
             showNetworkFailure()
@@ -353,7 +350,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
         case .claimed:
             // The authenticated exchange continues; remove only the consumed display material.
             if case var .code(model) = screen {
-                model.scanPayload = nil; model.digits = nil; model.line = .claimed; screen = .code(model)
+                model.digits = nil; model.line = .claimed; screen = .code(model)
             }
         case .localNetworkDenied:
             screen = .code(.init(line: .needsNetwork, digits: nil, firstSetup: firstSetup))
@@ -635,9 +632,7 @@ enum CompanionWords {
     static let pairHeading = "Pair your iPhone or iPad"
     static let pairAgain = "Pair your device again"
     static let tryAgain = "Try pairing again"
-    static let typeCode = "In PolyformSlicer, choose Pair your Mac and enter this code."
-    static let scanCode = "Or tap Scan your Mac"
-    static let manualCode = "Six-digit code"
+    static let typeCode = "Select this Mac in PolyformSlicer, then enter the six digits."
     static let startingCode = "Getting a pairing code…"
     static let pairing = "Pairing with your device…"
     static let sameWiFi = "Keep your Mac and mobile device on the same local network."
@@ -657,7 +652,9 @@ enum CompanionWords {
     static let worksAtHome = "You can connect through this Mac on your local network."
     static let keepOn = "Keep this Mac awake and connected. Keep Mac laptops open and plugged in."
     static let awayLater = "Non-local access is currently unavailable."
-    static let done = "Done"
+    static let finishSetup = "Finish setup"
+    static let backgroundService = "You can close this window. Companion will keep running in the background."
+    static let reopenStatus = "To check the connection, reopen PolyformSlicer Companion from Applications."
     static let pairADevice = "Pair a device"
     static let localAccess = "Local access"
     static let nonLocalAccess = "Non-local access"
@@ -681,9 +678,9 @@ enum CompanionWords {
 
     static var all: [String] {
         [appName, wrongPlace, anotherCopy, olderCompanion, quit, gettingReady, offline, relayBusy, pairHeading, pairAgain, tryAgain, typeCode,
-         scanCode, manualCode, startingCode, pairing, sameWiFi, allowPrompt, needsNetwork, networkUnavailable, openSettings, tryAgainAction,
+         startingCode, pairing, sameWiFi, allowPrompt, needsNetwork, networkUnavailable, openSettings, tryAgainAction,
          paused, tooManyWrong, newCodeSoon, showCode, settingUp, keepOpen, allSet, worksEverywhere, worksAtHome, keepOn, awayLater,
-         done, pairADevice, localAccess, nonLocalAccess, available, unavailable, connectPrinter,
+         finishSetup, backgroundService, reopenStatus, pairADevice, localAccess, nonLocalAccess, available, unavailable, connectPrinter,
          connectMac, checkService, checkStatus, keepAwake, finishingUpdate, updateNeedsAttention, tryUpdate,
          signOutMenu, signOutTitle, signOutMessage, signOutFailure, signOut, signingOut, cancel]
     }

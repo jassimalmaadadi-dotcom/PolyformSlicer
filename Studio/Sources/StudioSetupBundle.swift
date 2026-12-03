@@ -120,7 +120,10 @@ enum StudioSetupError: LocalizedError, Equatable {
                      recordStore suppliedRecordStore: (any StudioConnectionRecoveryPersistence)? = nil,
                      allowNewMac: Bool = false) throws {
         try setup.validateDestination(printer: device.endpoint, controller: controller.configuration, allowNewMac: allowNewMac)
-        guard isIdle(device: device, controller: controller) else { throw StudioSetupError.busy }
+        let firstPairing = controller.configuration == nil && (device.endpoint == nil || device.endpoint?.serial == setup.printer.serial)
+        guard isIdle(device: device, controller: controller) || (firstPairing && controller.canPairWithPendingPrintReview(device)) else {
+            throw StudioSetupError.busy
+        }
         guard device.setupRecovery === controller.setupRecovery else { throw StudioSetupError.saveFailed }
         let replacesMac = allowNewMac && controller.configuration.map { $0 != setup.controller.configuration } == true
         let recovery = device.setupRecovery, target = StudioSetupRecoveryTarget(setup)
@@ -184,5 +187,6 @@ enum StudioSetupError: LocalizedError, Equatable {
             throw quarantine(error, device: device, controller: controller)
         }
         changes.forEach { $0.publish() }
+        StudioPairAgain.shared.paired()
     }
 }

@@ -211,6 +211,7 @@ final class StudioRemoteAccessUnavailableTransport: StudioLANTransport {
 /// A private per-client HTTP CONNECT listener. Only the outer carrier changes;
 /// URLSession / Network.framework still negotiate and validate the inner TLS.
 final class StudioWebSocketProxy: @unchecked Sendable {
+    private let pairingGeneration = StudioPairAgain.currentGeneration
     private let queue = DispatchQueue(label: "org.polyform.studio.remote.websocket")
     private let route: StudioRemoteAccess
     private let username = UUID().uuidString.lowercased()
@@ -277,7 +278,7 @@ final class StudioWebSocketProxy: @unchecked Sendable {
                     // its hold with its first stream after the switch is on again.
                     if self.direct == nil { self.takeDirectLease() }
                     let id = UUID()
-                    let stream = StudioWebSocketStream(connection: connection, route: self.route,
+                    let stream = StudioWebSocketStream(connection: connection, route: self.route, pairingGeneration: self.pairingGeneration,
                         localAuthorization: Self.authorization(self.username, self.secret),
                         signalingAuthorization: self.signalingAuthorization, direct: self.direct, queue: self.queue) { [weak self] in
                             self?.streams.removeValue(forKey: id)
@@ -428,6 +429,7 @@ struct StudioRelayStreamMeter {
 
 private final class StudioWebSocketStream: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private let connection: NWConnection
+    private let pairingGeneration: UUID
     private let route: StudioRemoteAccess
     private let localAuthorization: String
     private let signalingAuthorization: String?
@@ -463,9 +465,10 @@ private final class StudioWebSocketStream: NSObject, URLSessionWebSocketDelegate
     private var targetPort = "?"
     private static let log = Logger(subsystem: "org.polyform.Studio", category: "remote-relay")
 
-    init(connection: NWConnection, route: StudioRemoteAccess, localAuthorization: String,
+    init(connection: NWConnection, route: StudioRemoteAccess, pairingGeneration: UUID, localAuthorization: String,
          signalingAuthorization: String? = nil, direct: StudioDirectLink.Lease? = nil,
          queue: DispatchQueue, finished: @escaping () -> Void) {
+        self.pairingGeneration = pairingGeneration
         self.connection = connection; self.route = route; self.localAuthorization = localAuthorization
         self.signalingAuthorization = signalingAuthorization; self.direct = direct
         self.queue = queue; self.finished = finished
@@ -596,7 +599,7 @@ private final class StudioWebSocketStream: NSObject, URLSessionWebSocketDelegate
         let refused = status == 403
         // 410: the relay no longer has this route (design §4.7). The saved setup stays; the
         // Connection page asks for one new pairing.
-        if status == 410, route.schemaVersion == 3 { StudioPairAgain.reportFromAnyThread(.routeGone) }
+        if status == 410, route.schemaVersion == 3 { StudioPairAgain.reportFromAnyThread(.routeGone, generation: pairingGeneration) }
         queue.async {
             // A retired attempt's late callback must not end the retry.
             guard task === self.socket else { return }

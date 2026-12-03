@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import StudioPrinterLinkCore
@@ -11,7 +12,6 @@ final class FakeFlowServer: CompanionPairingServing, @unchecked Sendable {
     private(set) var offer: StudioPairingServerV3.Offer?
     private(set) var cancelled = false
     let code: String
-    var scanPayload: StudioPairingScanPayload { .init(sessionID: String(repeating: "a", count: 32), code: code)! }
     init(code: String) { self.code = code }
     func start(displayName: String, offer: StudioPairingServerV3.Offer, state: StudioPairingAdvert.State, advertise: Bool,
                handler: @escaping StudioPairingServerV3.Handler,
@@ -186,21 +186,78 @@ final class FlowGate: @unchecked Sendable {
         let flow = await make(env)
         XCTAssertEqual(env.events, ["enroll", "enroll-finished"])
         XCTAssertEqual(env.fakeInstaller.calls, ["prepare-identity+activation"])
-        XCTAssertEqual(flow.screen, .code(.init(line: .pair, digits: "381 042", firstSetup: true, scanPayload: env.servers[0].scanPayload)))
+        XCTAssertEqual(flow.screen, .code(.init(line: .pair, digits: "381 042", firstSetup: true)))
         XCTAssertEqual(env.servers.first?.state, .new); XCTAssertNil(env.servers.first?.offer?.printerSerialSHA256)
         XCTAssertEqual(env.servers.first?.offer?.certificateSHA256, env.fakeInstaller.pin)
     }
 
-    func testClaimClearsTheScanWithoutCancellingAuthenticatedSetup() async {
+    func testPairingWindowShowsSixDigitsWithoutAScanCode() throws {
+        let screen = CompanionScreen.code(.init(line: .pair, digits: "381 042", firstSetup: true))
+        let view = CompanionScreenView.make(screen, actions: CompanionScreenActions())
+        defer { CompanionScreenView.release(view) }
+        func descendants(_ node: NSView) -> [NSView] { [node] + node.subviews.flatMap(descendants) }
+        let views = descendants(view)
+        let code = try XCTUnwrap(views.compactMap { $0 as? NSTextField }
+            .first { $0.accessibilityIdentifier() == "companion.pairingCode" })
+        XCTAssertEqual(code.stringValue, "381 042")
+        XCTAssertFalse(views.contains { $0.accessibilityIdentifier() == "companion.scanCode" })
+    }
+
+    func testFinishSetupClosesTheWindowAndReopeningShowsConnectionStatus() async throws {
+        _ = NSApplication.shared
+        for awayReady in [true, false] {
+            let env = FakeFlowEnvironment()
+            env.state = installed
+            env.away = awayReady
+            env.status = awayReady ? .working : .awayOff
+            let flow = await make(env)
+            let owner = CompanionSetupWindow(flow: flow)
+            let window = try XCTUnwrap(owner.window)
+            defer { if window.isVisible { window.close() } }
+            flow.pairADevice()
+            await settle(flow) { digits(flow) != nil }
+            let server = try XCTUnwrap(env.servers.first)
+            guard case .setup = await server.handoff(.init(printer: nil, confirmsSwitch: false)) else {
+                return XCTFail("Expected a successful pairing")
+            }
+            server.send(.finished(.received))
+            await settle(flow) { flow.screen == .done(awayReady: awayReady) }
+            let view = try XCTUnwrap(window.contentView)
+            func text(_ id: String) -> String? { (view.descendant(id) as? NSTextField)?.stringValue }
+            XCTAssertEqual(text("companion.message"), "Device paired")
+            XCTAssertEqual(text("companion.backgroundService"), "You can close this window. Companion will keep running in the background.")
+            XCTAssertEqual(text("companion.reopenStatus"), "To check the connection, reopen PolyformSlicer Companion from Applications.")
+            XCTAssertEqual(text("companion.detail"), awayReady ? CompanionWords.worksEverywhere : CompanionWords.worksAtHome)
+            XCTAssertEqual(text("companion.awayLater"), awayReady ? nil : CompanionWords.awayLater)
+            let finish = try XCTUnwrap(view.descendant("companion.done") as? NSButton)
+            XCTAssertEqual(finish.title, "Finish setup")
+            view.layoutSubtreeIfNeeded()
+            let header = try XCTUnwrap(view.subviews.first as? NSStackView)
+            let column = try XCTUnwrap(finish.superview)
+            let footer = try XCTUnwrap(view.descendant("companion.pairAnIPad"))
+            let bodyFrame = column.convert(column.bounds, to: view)
+            XCTAssertTrue(view.bounds.contains(bodyFrame))
+            XCTAssertFalse(bodyFrame.intersects(header.convert(header.bounds, to: view)))
+            XCTAssertFalse(bodyFrame.intersects(footer.convert(footer.bounds, to: view)))
+            XCTAssertTrue(window.isVisible)
+            finish.performClick(nil)
+            XCTAssertFalse(window.isVisible)
+            let reopened = await make(env)
+            XCTAssertEqual(reopened.screen, .ready(.init(status: env.status, printerName: "Synthetic H2C", serialSuffix: "2345", keepAwake: true)))
+            XCTAssertEqual(env.servers.count, 1)
+            XCTAssertTrue(env.fakeInstaller.calls.isEmpty)
+        }
+    }
+
+    func testClaimClearsTheDigitsWithoutCancellingAuthenticatedSetup() async {
         let env = FakeFlowEnvironment()
         let candidate = await make(env)
         guard case let .code(before) = candidate.screen else { return XCTFail("Expected pairing display") }
-        XCTAssertEqual(before.scanPayload, env.servers[0].scanPayload)
-        XCTAssertNotNil(CompanionScreenView.scanImage(env.servers[0].scanPayload))
+        XCTAssertEqual(before.digits, "381 042")
         env.servers[0].send(.claimed)
         await settle(candidate) { if case let .code(model) = candidate.screen { return model.line == .claimed }; return false }
         guard case let .code(claimed) = candidate.screen else { return XCTFail("Expected claimed display") }
-        XCTAssertNil(claimed.scanPayload); XCTAssertNil(claimed.digits)
+        XCTAssertNil(claimed.digits)
         XCTAssertFalse(env.servers[0].cancelled, "Claimed PAKE/setup must continue; clearing display is not cancellation")
         env.servers[0].send(.settingUp)
         await settle(candidate) { candidate.screen == .settingUp }
@@ -208,11 +265,11 @@ final class FlowGate: @unchecked Sendable {
         candidate.close()
     }
 
-    func testClosingTheWindowDropsTheOwnedScanPayload() async {
+    func testClosingTheWindowDropsTheOwnedCode() async {
         let env = FakeFlowEnvironment()
         let candidate = await make(env)
         candidate.close()
-        if case let .code(model) = candidate.screen { XCTAssertNil(model.scanPayload) }
+        if case let .code(model) = candidate.screen { XCTAssertNil(model.digits) }
         XCTAssertTrue(env.servers[0].cancelled)
     }
 

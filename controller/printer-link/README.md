@@ -261,3 +261,34 @@ Activation and a later separately authorized real print remain distinct steps.
 The temporary UI/Data
 buffers are cleared on exit, but Swift/AppKit may retain copies until released;
 this is not a promise of complete process-memory zeroization.
+
+## Customer release packaging
+
+Build the reviewed PrinterOpenSSL framework with `python3 scripts/build-printer-openssl.py --jobs 1` from the source root. Set `STUDIO_RELAY_HOST` to your public deployment hostname. Run `controller/printer-link/build.sh` with `STUDIO_PRINTER_LINK_CONFIGURATION=release` and fresh absolute `STUDIO_PRINTER_LINK_APP_OUTPUT` and `STUDIO_PRINTER_LINK_SCRATCH` paths. The app output must end in `StudioPrinterLink.app`.
+
+Build 20 used a relocatable Apple silicon CPython 3.13.18 runtime with OpenSSL 3.5.9 and the wheels pinned in `controller/requirements-macos-runtime.txt`. The interpreter resides at `bin/python3.13` below the runtime root. The stage checks exercise the relocated standard library, package imports and dynamic-library dependencies. Run these commands from the repository root, supplying the paths and Developer ID identity for your build.
+
+~~~sh
+python3.12 controller/printer-link/package_release.py --app "$STUDIO_PRINTER_LINK_APP_OUTPUT" \
+  --python-payload "$COMPANION_PYTHON_PAYLOAD" --identity "$DEVELOPER_ID_APPLICATION" \
+  --team "$DEVELOPER_TEAM_ID" --output "$COMPANION_RELEASE_OUTPUT"
+xcrun notarytool submit "$COMPANION_RELEASE_OUTPUT/notarization-input.zip" \
+  --keychain-profile "$NOTARY_PROFILE" --wait
+~~~
+
+After Apple accepts the submission, staple the ticket to the signed app, archive it, then extract and verify the customer copy. Run these commands with a new extraction directory.
+
+~~~sh
+companion_app="$COMPANION_RELEASE_OUTPUT/staged/PolyformSlicer Companion.app"
+download="$COMPANION_RELEASE_OUTPUT/PolyformSlicer-Companion-macOS-arm64-build20.zip"
+xcrun stapler staple "$companion_app"
+ditto -c -k --norsrc --keepParent "$companion_app" "$download"
+ditto -x -k "$download" "$COMPANION_RELEASE_OUTPUT/verify"
+extracted="$COMPANION_RELEASE_OUTPUT/verify/PolyformSlicer Companion.app"
+xcrun stapler validate "$extracted"
+codesign --verify --deep --strict "$extracted"
+spctl --assess --type execute --verbose=4 "$extracted"
+"$extracted/Contents/MacOS/studio-printer-link" --check-installation
+~~~
+
+The notarization service needs the exact signed package. An Xcode export that re-signs the runtime binaries changes the file hashes in the sealed manifest. Build 20 used Xcode to submit the unchanged signed ZIP as a nested payload, then validated the ticket on the extracted customer app.

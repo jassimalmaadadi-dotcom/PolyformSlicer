@@ -232,14 +232,24 @@ import XCTest
         XCTAssertEqual(shared.reason, .routeGone)
         var state = StudioPrinterConnectionAction.State(devicePhase: .connected, monitoringFresh: true); state.pairAgain = shared.reason != nil
         XCTAssertEqual(StudioPrinterConnectionAction.presentation(state).level, .attention)
+        let oldGeneration = StudioPairAgain.currentGeneration
         shared.paired(); XCTAssertNil(shared.reason)
+        StudioPairAgain.reportFromAnyThread(.tokenRefused, generation: oldGeneration)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertNil(shared.reason, "An old connection cannot request pairing after setup succeeds")
     }
 
     func testTheShortcutNeedsAMacThatIsSetUp() {
         XCTAssertFalse(StudioMacPairingRules.offersShortcut([mac("a")]))
         XCTAssertFalse(StudioMacPairingRules.offersShortcut([mac("a", version: 2)]))
         XCTAssertTrue(StudioMacPairingRules.offersShortcut([mac("a", ready: true)]))
-        XCTAssertEqual(StudioConnectionWay.homeAndAway.needs, "Your printer’s access code and a Mac or Windows PC on the printer’s network")
+        if StudioPhoneLaunch.isPhone {
+            XCTAssertEqual(StudioConnectionWay.homeAndAway.needs, "Your printer’s access code and a Mac or Windows PC on the printer’s network")
+        } else {
+            XCTAssertTrue(StudioConnectionWay.home.needs.contains("8-character"))
+            XCTAssertTrue(StudioConnectionWay.homeAndAway.needs.contains("6-digit code from Companion"))
+            XCTAssertTrue(StudioConnectionWay.homeAndAway.needs.contains("A new Companion"))
+        }
     }
 }
 

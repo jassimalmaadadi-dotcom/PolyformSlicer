@@ -39,6 +39,29 @@ extension StudioControllerStoreTests {
             binding_sha256: confirmation.binding_sha256, resolved_at: Date()))
     }
 
+    func testResetWhileCompanionRequiresPreprintReviewDoesNotConfirmPlateOrSendPrint() async throws {
+        let f = try ControllerStoreFixture(identity: .init(id: UUID(), createdAt: Date()))
+        f.api.report = motionReport(f)
+        await f.connect()
+        let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+                                       makeTransport: { StudioRecoveryAdapterConnectionTests.OfflinePrinter() },
+                                       setupRecovery: f.store.setupRecovery, modelHistory: f.modelHistory)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let printer = StudioLANPrinter(storageRoot: root)
+        let storage = StudioStorageStore(downloadsRoot: root.appendingPathComponent("downloads"))
+        StudioAutomaticConnectionRouting.installIdlePredicate(device: device, controller: f.store, lanPrinter: printer, storage: storage)
+        XCTAssertTrue(f.store.status?.lan_print?.onlyNeedsPreprintReview == true)
+        XCTAssertFalse(StudioSetupTransaction.isIdle(device: device, controller: f.store))
+        try await StudioConnectionReset.performAfterClosingCamera(device: device, controller: f.store,
+            routes: StudioRecoveryAdapterConnectionTests.Routes(), records: StudioConnectionRecoveryMemory())
+        XCTAssertNil(f.store.configuration)
+        XCTAssertTrue(f.api.report.lan_print?.blocks == true)
+        XCTAssertTrue(f.api.motionAcknowledgments.isEmpty)
+        XCTAssertTrue(f.api.submissions.isEmpty)
+        XCTAssertTrue(f.api.uploads.isEmpty)
+    }
+
     func testMotionReviewSavesOnceRefreshesOnlyAndNeverStartsOrResumesPrinting() async throws {
         let f = try ControllerStoreFixture(identity: .init(id: UUID(), createdAt: Date())); f.api.report = motionReport(f); await f.connect()
         let sha = StudioControllerConfiguration.sha256(Data("SYNTHETIC12345".utf8))

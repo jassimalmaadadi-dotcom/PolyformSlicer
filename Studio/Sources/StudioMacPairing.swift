@@ -1,3 +1,4 @@
+import os
 import Combine
 import Foundation
 
@@ -258,13 +259,20 @@ enum StudioMacPairingRules {
         #endif
     }
     func report(_ reason: Reason) { if self.reason == nil { self.reason = reason } }
-    func paired() { if reason != nil { reason = nil } }
+    nonisolated private static let generation = OSAllocatedUnfairLock(initialState: UUID())
+    nonisolated static var currentGeneration: UUID { generation.withLock { $0 } }
+    func paired() {
+        if self === Self.shared { Self.generation.withLock { $0 = UUID() } }
+        if reason != nil { reason = nil }
+    }
     /// Unit tests answer 401 on purpose (the controller client's own tests); the app-wide signal
     /// must not carry that into other tests. A test of this hook switches it on for itself.
     nonisolated(unsafe) static var acceptsReports = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
-    nonisolated static func reportFromAnyThread(_ reason: Reason) {
+    nonisolated static func reportFromAnyThread(_ reason: Reason, generation: UUID = currentGeneration) {
         guard acceptsReports else { return }
-        Task { @MainActor in shared.report(reason) }
+        Task { @MainActor in
+            if generation == currentGeneration { shared.report(reason) }
+        }
     }
 }
 

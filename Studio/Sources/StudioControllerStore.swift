@@ -224,6 +224,7 @@ import Foundation
     private var pendingNetworkWake = false
     @Published private(set) var connectionUsesRemoteAccess = false
     var automaticRouteChangeAllowed: () -> Bool = { false }
+    var canPairWithPendingPrintReview: (StudioDeviceStore?) -> Bool = { _ in false }
     var canYieldAutomaticRoute: Bool {
         !isBusy && client?.hasActiveRequests != true && pendingPrintSubmissionID == nil && pendingDeviceControlReviewID == nil &&
             attempt == nil && taskControlAttempt == nil && lampAcknowledgmentPending == nil && printAcknowledgmentPending == nil &&
@@ -795,7 +796,7 @@ import Foundation
     /// Manual fields/import may replace the Mac session or its target. Require
     /// the composed app-wide idle fence; GET-only recovery keeps using connect.
     func connectEditedConfiguration(_ selected: StudioControllerConfiguration, token: String, remember: Bool) async -> Bool {
-        guard canYieldAutomaticRoute, automaticRouteChangeAllowed() else {
+        guard canYieldAutomaticRoute, automaticRouteChangeAllowed() || (configuration == nil && canPairWithPendingPrintReview(nil)) else {
             message = StudioSetupError.busy.localizedDescription; return false
         }
         let intent = UUID()

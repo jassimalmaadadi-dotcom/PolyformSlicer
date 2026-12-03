@@ -113,8 +113,8 @@ final class CompanionPreviewServer: CompanionPairingServing, @unchecked Sendable
     static let screens: [(String, CompanionScreen)] = [
         ("m0-wrong-place", .wrongPlace), ("m0b-another-copy", .anotherCopy), ("m0c-older-companion", .olderCompanion),
         ("m1-getting-ready", .gettingReady(nil)), ("m1-offline", .gettingReady(.offline)), ("m1-relay-busy", .gettingReady(.relayBusy)),
-        ("m2-code-first-setup", .code(.init(line: .pair, digits: "381 042", firstSetup: true, scanPreview: true))),
-        ("m2-code-try-again", .code(.init(line: .tryAgain, digits: "381 042", firstSetup: true, scanPreview: true))),
+        ("m2-code-first-setup", .code(.init(line: .pair, digits: "381 042", firstSetup: true))),
+        ("m2-code-try-again", .code(.init(line: .tryAgain, digits: "381 042", firstSetup: true))),
         ("m2-starting-code", .code(.init(line: .starting, digits: nil, firstSetup: true))),
         ("m2-code-claimed", .code(.init(line: .claimed, digits: nil, firstSetup: true))),
         ("m2-network-unavailable", .code(.init(line: .networkUnavailable, digits: nil, firstSetup: true))),
@@ -127,11 +127,11 @@ final class CompanionPreviewServer: CompanionPairingServing, @unchecked Sendable
         ("m6-working", .ready(.init(status: .working, printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
         ("m6-printer-unreachable", .ready(.init(status: .printerUnreachable, printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
         ("m6-away-off", .ready(.init(status: .awayOff, printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: false))),
-        ("m6-pair-an-ipad-code", .code(.init(line: .pair, digits: "507 219", firstSetup: false, scanPreview: true))),
+        ("m6-pair-an-ipad-code", .code(.init(line: .pair, digits: "507 219", firstSetup: false))),
         ("m6-service-unavailable", .ready(.init(status: .serviceUnavailable, printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
         ("m6-signing-out", .signingOut),
         ("m7-finishing-update", .finishingUpdate), ("m7-update-needs-attention", .updateNeedsAttention),
-        ("m8-pair-again", .code(.init(line: .pairAgain, digits: "507 219", firstSetup: false, scanPreview: true))),
+        ("m8-pair-again", .code(.init(line: .pairAgain, digits: "507 219", firstSetup: false))),
     ]
 
     /// Writes mac-<name>.png (light) and mac-<name>-dark.png into `directory`.

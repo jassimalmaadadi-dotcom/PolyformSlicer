@@ -155,6 +155,7 @@ struct StudioView: View {
     }
     /// One-shot: the next App Settings sheet opens on its backup page.
     @State private var appSettingsOpensBackup = false
+    @State private var appSettingsOpensConnection = false
     @State private var printPlateIntent: UUID?
     @State private var claimedPrintPlateIntent: UUID?
     /// A slice started only because Preview was opened (spec 2.4). Leaving
@@ -280,6 +281,25 @@ struct StudioView: View {
         }
         .background(StudioColor.window)
         .background { openingPrinterCheck(wide: wide) }
+        .onReceive(device.$showsConnection.removeDuplicates().filter { $0 }) { _ in
+            // The store also receives setup requests from the printer picker and sidebar.
+            Task { @MainActor in
+                device.showsConnection = false
+                if sheet != nil && sheet != .appSettings {
+                    opensPrinterSetupAfterDismissal = true; sheet = nil
+                } else {
+                    appSettingsOpensConnection = true; sheet = .appSettings
+                }
+            }
+        }
+    }
+
+    private func appSettings(size: CGSize) -> some View {
+        StudioAppSettings(model: model, device: device, controller: controller, parentColorScheme: rootColorScheme, close: { sheet = nil }, startOnBackup: $appSettingsOpensBackup, startOnConnection: $appSettingsOpensConnection)
+        .presentationSizing(StudioSettingsPresentationSizing(availableSize: size))
+        .presentationBackground(StudioColor.window)
+        // Links, switches and row icons in the app's accent, as in the other sheets.
+        .tint(StudioPalette.accentForeground)
     }
 
     private func openingPrinterCheck(wide: Bool) -> StudioOpeningPrinterCheck {
@@ -362,8 +382,7 @@ struct StudioView: View {
                 finishNavigatorImportAfterDismissal()
                 if opensPrinterSetupAfterDismissal {
                     opensPrinterSetupAfterDismissal = false
-                    model.workspace = .device
-                    device.showsConnection = true
+                    appSettingsOpensConnection = true; sheet = .appSettings
                 }
             }) { item in
                 switch item {
@@ -419,11 +438,7 @@ struct StudioView: View {
                     }
                 #endif
                 case .appSettings:
-                    StudioAppSettings(model: model, device: device, controller: controller, parentColorScheme: rootColorScheme, close: { sheet = nil }, startOnBackup: $appSettingsOpensBackup)
-                    .presentationSizing(StudioSettingsPresentationSizing(availableSize: geometry.size))
-                    .presentationBackground(StudioColor.window)
-                    // Links, switches and row icons in the app's accent, as in the other sheets.
-                    .tint(StudioPalette.accentForeground)
+                    appSettings(size: geometry.size)
                 case .controller:
                     NavigationStack {
                         controllerPanelContent
@@ -2335,7 +2350,7 @@ struct StudioView: View {
                     if sheet != nil {
                         opensPrinterSetupAfterDismissal = true; sheet = nil
                     } else {
-                        model.workspace = .device; device.showsConnection = true
+                        appSettingsOpensConnection = true; sheet = .appSettings
                     }
                 },
                 resizeSidebar: wideLayout && model.workspace == .prepare && sheet != .inspector && dynamicTypeSize <= .large ? {

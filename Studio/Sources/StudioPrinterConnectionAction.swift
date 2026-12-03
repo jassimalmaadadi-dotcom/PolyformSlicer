@@ -106,7 +106,10 @@ import Foundation
     /// This gate is separate from reconnecting the same target after real loss.
     static func connectEditedPrinter(device: StudioDeviceStore, controller: StudioControllerStore?,
                                      name: String, host: String, serial: String, accessCode: String, remember: Bool) -> Bool {
-        let idle = controller.map { StudioSetupTransaction.isIdle(device: device, controller: $0) }
+        let idle = controller.map {
+            StudioSetupTransaction.isIdle(device: device, controller: $0) ||
+                (device.endpoint == nil && $0.configuration == nil && $0.canPairWithPendingPrintReview(device))
+        }
             ?? (!device.isBusy && device.canYieldAutomaticRoute && device.automaticRouteChangeAllowed())
         guard idle else { device.refuseElectiveConnectionChange(); return false }
         return device.connect(name: name, host: host, serial: serial, accessCode: accessCode, remember: remember)

@@ -39,16 +39,13 @@ struct StudioDeviceView: View {
     @State var showsPrinterDetails = false
     /// The app's printers; nil in galleries and previews (one printer, no dropdown).
     @Environment(\.studioPrinterFleet) var fleet
-    @State private var showsMacSetup = false
     @State private var showsCameraSetup = false
     private enum CameraSetupContinuation {
         case companion(controller: UUID, session: UUID, printer: String)
         case direct(session: UUID, url: String)
-        case check
+        case check, connection
     }
     @State private var cameraSetupContinuation: CameraSetupContinuation?
-    /// Device › ⋯ › Connection settings: the shared Printer & connection page.
-    @State var showsConnectionPage = false
     @State private var opensPrintSettingsAfterDetails = false
     @State var connectingSavedPrinter = false
     @State private var confirmingStop = false
@@ -350,11 +347,8 @@ struct StudioDeviceView: View {
                 .onDisappear { if !isWorkspaceActive() { lanCamera.stop() } }
         }
         // Every way into connection setup opens the one Connection page.
-        .sheet(isPresented: $device.showsConnection, onDismiss: { fleet?.settle() }) {
+        .sheet(isPresented: phone ? $device.showsConnection : .constant(false), onDismiss: { fleet?.settle() }) {
             StudioConnectionSheet(device: device, controller: controller)
-        }
-        .sheet(isPresented: $showsMacSetup) {
-            StudioConnectionSheet(device: device, controller: controller, start: .automatic)
         }
         .sheet(isPresented: $showsCameraSetup, onDismiss: continueCameraSetup) {
             StudioCameraSetupSheet(device: device, controller: controller, request: requestCameraSetup)
@@ -370,9 +364,6 @@ struct StudioDeviceView: View {
             }, onCheckingChanged: { cameraCheckInProgress = $0 }))
         .sheet(isPresented: $showsCalibration) {
             StudioCalibrationSheet(device: device, filamentChoices: filamentChoices, flowDynamics: flowDynamics)
-        }
-        .sheet(isPresented: $showsConnectionPage) {
-            StudioConnectionSheet(device: device, controller: controller)
         }
         .sheet(isPresented: $showsPrinterDetails, onDismiss: {
             if opensPrintSettingsAfterDetails { opensPrintSettingsAfterDetails = false; openPrintConnectionSettings() }
@@ -399,25 +390,26 @@ struct StudioDeviceView: View {
                             } header: { StudioFormHeader(StudioDevicePresentation.isActiveJob(snapshot) ? "Printing now" : "Last print") }
                         }
                     }
-                    // Connections live on one page (App Settings opens the same one).
-                    Section {
-                        NavigationLink {
-                            StudioConnectionPage(device: device, controller: controller)
-                                .toolbar {
-                                    ToolbarItem(placement: .confirmationAction) {
-                                        Button("Done") { showsPrinterDetails = false }
-                                            .accessibilityIdentifier("connection.page.done")
+                    if phone {
+                        Section {
+                            NavigationLink {
+                                StudioConnectionPage(device: device, controller: controller)
+                                    .toolbar {
+                                        ToolbarItem(placement: .confirmationAction) {
+                                            Button("Done") { showsPrinterDetails = false }
+                                                .accessibilityIdentifier("connection.page.done")
+                                        }
                                     }
-                                }
-                        } label: {
-                            // The same words as the chip on the Device screen, never the session's inner state.
-                            connectionSettingsLabel("Connection",
-                                                    status: device.endpoint == nil && controller.configuration == nil ? "Not set up" : connection.summary)
+                            } label: {
+                                // The same words as the chip on the Device screen, never the session's inner state.
+                                connectionSettingsLabel("Connection",
+                                                        status: device.endpoint == nil && controller.configuration == nil ? "Not set up" : connection.summary)
+                            }
+                            .frame(minHeight: StudioSize.minimumTarget)
+                            .accessibilityIdentifier("device.details.connection")
+                        } header: {
+                            StudioFormHeader("Connections")
                         }
-                        .frame(minHeight: StudioSize.minimumTarget)
-                        .accessibilityIdentifier("device.details.connection")
-                    } header: {
-                        StudioFormHeader("Connections")
                     }
                     #if targetEnvironment(simulator)
                     // Screen tests only: the earlier Mac print panel has no row of its own any more.
@@ -628,7 +620,7 @@ struct StudioDeviceView: View {
                          hasSession: StudioPrinterConnectionAction.hasConnection(device: device, controller: controller),
                          canCheckCamera: device.localPrintAccess() != nil),
             alerts: phone ? nil : alerts,
-            actions: .init(connectionSettings: { showsConnectionPage = true },
+            actions: .init(connectionSettings: { device.showsConnection = true },
                            printOptions: { showsPrintOptions = true }, calibration: { showsCalibration = true },
                            checkCamera: { cameraCheckRequested = true },
                            disconnect: { StudioPrinterConnectionAction.disconnect(device: device, controller: controller) },
@@ -673,7 +665,7 @@ struct StudioDeviceView: View {
             if connection.level != .connected || connectsMac {
                 Button {
                     switch connection.level {
-                    case .attention, .connecting: showsConnectionPage = true
+                    case .attention, .connecting: device.showsConnection = true
                     case .disconnected, .connected: reconnect()
                     }
                 } label: { Color.clear.contentShape(Rectangle()) }
@@ -809,7 +801,7 @@ struct StudioDeviceView: View {
             return part {
                 errorBanner
                 StudioStoragePage(device: device, lanPrinter: lanPrinter, controller: controller,
-                                  openConnectionSetup: { showsMacSetup = true })
+                                  openConnectionSetup: { device.showsConnection = true })
             }
         }
         if let snapshot = device.snapshot, deviceTab == "Hotends" {
@@ -833,7 +825,7 @@ struct StudioDeviceView: View {
             StudioAssistantPage(device: device, displayOnlySnapshot: snapshot).disabled(true).opacity(0.65)
         } else if deviceTab == "Storage" {
             StudioStoragePage(device: device, lanPrinter: lanPrinter, controller: controller,
-                openConnectionSetup: { showsMacSetup = true }, displayOnly: true).disabled(true).opacity(0.65)
+                openConnectionSetup: { device.showsConnection = true }, displayOnly: true).disabled(true).opacity(0.65)
         } else if deviceTab == "Hotends" {
             StudioHotendsPage(device: device, snapshot: snapshot, displayOnly: true).disabled(true).opacity(0.65)
         }
@@ -1280,6 +1272,8 @@ struct StudioDeviceView: View {
 
     private func requestCameraSetup(_ action: StudioCameraSetupAction) {
         switch action {
+        case .connection:
+            cameraSetupContinuation = .connection
         case .check:
             cameraSetupContinuation = .check
         case .view:
@@ -1298,6 +1292,8 @@ struct StudioDeviceView: View {
         cameraSetupContinuation = nil
         guard scenePhase == .active, isWorkspaceActive() else { return }
         switch continuation {
+        case .connection:
+            device.showsConnection = true
         case .companion(let controllerID, let session, let printer):
             guard let report = controller.status, report.controller_id == controllerID,
                   report.session_id == session, report.printer?.id == printer else { return }
@@ -2243,8 +2239,10 @@ extension StudioDeviceView {
                 stagePageRow("Firmware", page: "Update")
                 Divider().overlay(StudioColor.divider)
                 stagePageRow(noticeCodes.isEmpty ? "Assistant" : "Assistant · \(noticeCodes.count)", page: "Assistant")
-                Divider().overlay(StudioColor.divider)
-                stageRow("Connection", detail: connection.summary, identifier: "device.connection.open") { showsConnectionPage = true }
+                if phone {
+                    Divider().overlay(StudioColor.divider)
+                    stageRow("Connection", detail: connection.summary, identifier: "device.connection.open") { device.showsConnection = true }
+                }
             }
     }
 
@@ -2806,7 +2804,7 @@ private struct StudioDeviceActionsMenu: View {
     fileprivate func content(alerts: StudioPrintAlerts?) -> some View {
         typealias Item = StudioNativeMenuButton.Item
         var sections: [[Item]] = []
-        var navigation = [Item(id: "device.connection.settings", title: "Connection settings", systemImage: "wifi")]
+        var navigation: [Item] = phone ? [Item(id: "device.connection.settings", title: "Connection settings", systemImage: "wifi")] : []
         var handlers: [String: () -> Void] = ["device.connection.settings": actions.connectionSettings]
         if state.hasSnapshot {
             navigation += [Item(id: "device.printOptions.open", title: "Print options", systemImage: "slider.horizontal.3")]
@@ -2820,7 +2818,7 @@ private struct StudioDeviceActionsMenu: View {
                 handlers["phone.printer.alerts"] = open
             }
         }
-        sections.append(navigation)
+        if !navigation.isEmpty { sections.append(navigation) }
         if let alerts {
             var preferences = [Item(id: "device.alerts.enabled", title: "Print alerts", systemImage: "bell", selected: alerts.enabled)]
             handlers["device.alerts.enabled"] = { alerts.setEnabled(!alerts.enabled) }

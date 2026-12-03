@@ -1,5 +1,4 @@
 import AppKit
-import CoreImage
 import Foundation
 
 /// What the screen's buttons do. The renderer itself holds no state.
@@ -139,7 +138,9 @@ import Foundation
                      label(awayReady ? CompanionWords.worksEverywhere : CompanionWords.worksAtHome, size: 13, id: "companion.detail"),
                      label(CompanionWords.keepOn, size: 11, color: .secondaryLabelColor)]
             if !awayReady { views.append(label(CompanionWords.awayLater, size: 11, color: .secondaryLabelColor, id: "companion.awayLater")) }
-            views.append(button(CompanionWords.done, primary: true, id: "companion.done", actions.done))
+            views.append(label(CompanionWords.backgroundService, size: 13, id: "companion.backgroundService"))
+            views.append(label(CompanionWords.reopenStatus, size: 12, color: .secondaryLabelColor, id: "companion.reopenStatus"))
+            views.append(button(CompanionWords.finishSetup, primary: true, id: "companion.done", actions.done))
             footer = button(CompanionWords.pairADevice, link: true, id: "companion.pairAnIPad", actions.pairADevice)
         case let .ready(model):
             func accessRow(_ title: String, available: Bool, id: String) -> NSStackView {
@@ -229,53 +230,11 @@ import Foundation
             }
             let heading = label(title, 22, .semibold, .labelColor, "companion.message")
             let instructions = label(CompanionWords.typeCode, 14, .regular, .secondaryLabelColor, "companion.detail")
-            let manual = NSStackView(views: [
-                label(CompanionWords.manualCode, 12, .medium, .secondaryLabelColor, nil),
-                digits(model.digits ?? "––– –––")
-            ])
-            manual.orientation = .vertical; manual.alignment = .centerX; manual.spacing = 6
-            var views: [NSView] = [heading, instructions]
-            if let image = model.scanPayload.flatMap(scanImage) ?? (model.scanPreview ? previewScanImage() : nil) {
-                let qr = NSImageView(); qr.image = image; qr.imageScaling = .scaleProportionallyUpOrDown
-                qr.wantsLayer = true; qr.layer?.magnificationFilter = .nearest
-                qr.setAccessibilityLabel("Pairing scan code"); qr.setAccessibilityIdentifier("companion.scanCode")
-                let border = NSView(); border.wantsLayer = true; border.layer?.backgroundColor = NSColor.white.cgColor
-                border.layer?.cornerRadius = 8; border.addSubview(qr); qr.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([border.widthAnchor.constraint(equalToConstant: 128), border.heightAnchor.constraint(equalToConstant: 128),
-                    qr.centerXAnchor.constraint(equalTo: border.centerXAnchor), qr.centerYAnchor.constraint(equalTo: border.centerYAnchor),
-                    qr.widthAnchor.constraint(equalToConstant: 112), qr.heightAnchor.constraint(equalToConstant: 112)])
-                let scan = NSStackView(views: [label(CompanionWords.scanCode, 12, .medium, .secondaryLabelColor, nil), border])
-                scan.orientation = .vertical; scan.alignment = .centerX; scan.spacing = 8
-                let methods = NSStackView(views: [manual, scan])
-                methods.orientation = .horizontal; methods.alignment = .centerY; methods.spacing = 38
-                views.append(methods)
-            } else {
-                views.append(manual)
-            }
+            var views: [NSView] = [heading, digits(model.digits ?? "––– –––"), instructions]
             views.append(label(CompanionWords.sameWiFi, 12, .regular, .secondaryLabelColor, nil))
             if model.firstSetup { views.append(label(CompanionWords.allowPrompt, 12, .regular, .secondaryLabelColor, nil)) }
             return views
         }
-    }
-
-    /// The live QR stays in memory only. Its payload is never an accessibility value or a log.
-    static func scanImage(_ payload: StudioPairingScanPayload) -> NSImage? {
-        scanImage(data: Data(payload.encoded.utf8))
-    }
-
-    /// Not a pairing envelope; safe to show in the existing offline whole-window QA captures.
-    static func previewScanImage() -> NSImage? {
-        scanImage(data: Data("Studio pairing preview".utf8))
-    }
-
-    private static func scanImage(data: Data) -> NSImage? {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
-        filter.setValue(data, forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let image = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
-        return NSImage(cgImage: image, size: NSSize(width: 128, height: 128))
     }
 
     /// Header (icon and name) always in the same place; the screen's column centred below it.

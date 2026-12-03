@@ -460,7 +460,8 @@ class CompanionWindow:
             self.status.set("Windows could not advertise Companion on this network.")
 
     def close_window(self):
-        if self.running or self.busy:
+        # HTTPS can already be serving while discovery or the next UI poll is pending.
+        if self.busy or not self.host.cancel.is_set():
             self.stop_invitation()
             self.root.iconify()
             return
@@ -479,7 +480,7 @@ def main():
         return run()
     with instance() as first:
         if not first:
-            window = ctypes.windll.user32.FindWindowW(None, TITLE)
+            window = ctypes.windll.user32.FindWindowW(None, f"{TITLE} {identity()['version']}")
             if window:
                 ctypes.windll.user32.ShowWindow(window, 9)
                 ctypes.windll.user32.SetForegroundWindow(window)

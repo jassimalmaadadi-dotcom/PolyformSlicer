@@ -23,6 +23,15 @@ struct StudioAboutNoticeButton: View {
     }
 }
 
+struct StudioPrivacyPolicyLink: View {
+    var body: some View {
+        if let privacyPolicy = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/codex/app-store-1.1.0/PRIVACY.md") {
+            Link("Privacy policy", destination: privacyPolicy)
+                .accessibilityIdentifier("app.settings.privacy-policy")
+        }
+    }
+}
+
 private struct StudioAboutNotice: ViewModifier {
     @Binding var isPresented: Bool
     @Environment(\.openURL) private var openURL
@@ -63,6 +72,9 @@ struct StudioAppSettings: View {
     let close: () -> Void
     /// Set by the caller to open straight on the backup page; cleared once used.
     var startOnBackup: Binding<Bool> = .constant(false)
+    var startOnConnection: Binding<Bool> = .constant(false)
+    @State private var showsConnection = false
+    @State private var firstSetupShortcut = false
     @State private var showsBackup = false
     @AppStorage(StudioAppearance.storageKey) private var appearance = StudioAppearance.dark.rawValue
     @AppStorage(StudioDeviceLayoutPreference.key) private var newDeviceScreen = StudioDeviceLayoutPreference.defaultIsNew
@@ -100,30 +112,29 @@ struct StudioAppSettings: View {
                         .accessibilityIdentifier("app.settings.appearance")
                     }
                 } header: { StudioFormHeader("Appearance") }
-                if let fleet, fleet.firstController != nil, fleet.homeController != nil, device.endpoint != nil || fleet.printers.count > 0 {
-                    Section { StudioPrinterSettingsRows(fleet: fleet, close: close)
-                    } header: { StudioFormHeader("Printers") }
-                } else {
                 Section {
-                    // The one Connection page; Device opens the same page.
-                    NavigationLink {
-                        StudioConnectionPage(device: device, controller: controller)
-                            .toolbar {
-                                ToolbarItem(placement: .confirmationAction) {
-                                    Button("Done", action: close).accessibilityIdentifier("connection.page.done")
-                                }
-                            }
+                    Button {
+                        firstSetupShortcut = false
+                        showsConnection = true
                     } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Connection")
-                                Text(device.endpoint?.displayName ?? "Set up your printer")
-                                    .font(.subheadline).foregroundStyle(StudioColor.textSecondary)
-                            }
-                        } icon: { Image(systemName: "printer") }
-                    }.accessibilityIdentifier("app.settings.connection")
-                } header: { StudioFormHeader("Connections") }
-                }
+                        HStack {
+                            Label {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Connection").foregroundStyle(StudioColor.textPrimary)
+                                    Text(device.endpoint?.displayName ?? "Set up your printer")
+                                        .font(.subheadline).foregroundStyle(StudioColor.textSecondary)
+                                }
+                            } icon: { Image(systemName: "printer") }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                                .foregroundStyle(StudioColor.textTertiary).accessibilityHidden(true)
+                        }
+                    }
+                    .accessibilityIdentifier("app.settings.connection")
+                    if let fleet, fleet.firstController != nil, fleet.homeController != nil {
+                        StudioPrinterSettingsRows(fleet: fleet, close: close, excluding: device)
+                    }
+                } header: { StudioFormHeader("Printers") }
                 Section {
                     Toggle("New Device screen", isOn: $newDeviceScreen)
                         .accessibilityIdentifier("app.settings.deviceLayout")
@@ -148,9 +159,26 @@ struct StudioAppSettings: View {
                 Section {
                     LabeledContent("Version", value: StudioBuildInfo.label)
                     StudioAboutNoticeButton()
+                    StudioPrivacyPolicyLink()
                 } header: { StudioFormHeader("About") }
             }
             .studioFormRow().studioFormSheet()
+            .navigationDestination(isPresented: $showsConnection) {
+                StudioConnectionPage(device: device, controller: controller, hasFirstSetupDismissal: firstSetupShortcut)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(firstSetupShortcut ? "Not now" : "Done") { fleet?.settle(); close() }
+                                .accessibilityIdentifier(firstSetupShortcut ? "setup.close" : "connection.page.done")
+                        }
+                    }
+            }
+            .onChange(of: startOnConnection.wrappedValue, initial: true) { _, requested in
+                if requested {
+                    startOnConnection.wrappedValue = false
+                    firstSetupShortcut = device.endpoint == nil && controller.configuration == nil
+                    showsConnection = true
+                }
+            }
             .navigationDestination(isPresented: $showsBackup) { backupPage }
             .onAppear { if startOnBackup.wrappedValue { startOnBackup.wrappedValue = false; showsBackup = true } }
             .navigationTitle("App Settings")
@@ -275,10 +303,11 @@ struct StudioSpoolsSettingsLabel: View {
 struct StudioPrinterSettingsRows: View {
     @ObservedObject var fleet: StudioPrinterFleet
     var close: (() -> Void)? = nil
+    var excluding: StudioDeviceStore? = nil
     @State private var adding: UUID?
 
     var body: some View {
-        ForEach(fleet.members.filter { $0.first || $0.store.endpoint != nil }) { member in
+        ForEach(fleet.members.filter { $0.store !== excluding && ($0.first || $0.store.endpoint != nil) }) { member in
             if let controller = fleet.controller(for: member) {
                 NavigationLink {
                     StudioConnectionPage(device: member.store, controller: controller).toolbar { done }
@@ -287,7 +316,7 @@ struct StudioPrinterSettingsRows: View {
                         detail: member.store.endpoint == nil ? "Connection"
                             : StudioPrinterFleet.status(phase: member.store.phase, snapshot: member.store.snapshot), symbol: "printer")
                 }
-                .accessibilityIdentifier(member.first ? "app.settings.connection" : "app.settings.printer")
+                .accessibilityIdentifier(member.first && excluding == nil ? "app.settings.connection" : "app.settings.printer")
             }
         }
         if fleet.members.first?.store.endpoint != nil, fleet.canAdd, let home = fleet.homeController {

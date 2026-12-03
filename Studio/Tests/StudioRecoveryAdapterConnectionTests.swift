@@ -86,6 +86,39 @@ import XCTest
             try routes.save(remote); try records.save(StudioConnectionRecoveryRecord(setup: setup))
         }
     }
+    #if targetEnvironment(simulator)
+    func testForgettingPairingClearsDeletedKeychainMetadataIdempotently() throws {
+        let certificate = StudioControllerTestFixture.certificate
+        let configuration = try StudioControllerConfiguration(address: "https://192.168.1.10:9443",
+            certificate: certificate, fingerprint: StudioControllerConfiguration.sha256(certificate))
+        let account = configuration.credentialAccount
+        let keychain = StudioControllerKeychain(testSession: UUID())
+        defer { try? keychain.remove(account: account) }
+
+        try keychain.save("synthetic-controller-token", account: account)
+        try keychain.saveConfiguration(configuration, account: account)
+        XCTAssertEqual(try keychain.savedConfiguration(account: account), configuration)
+
+        let ledger = StudioControllerMemoryPersistence()
+        ledger.state.configuration = configuration
+        let controller = StudioControllerStore(credentials: keychain, persistence: ledger, makeClient: { _, _ in
+            XCTFail("Reset pairing is local")
+            throw StudioControllerError.unavailable
+        })
+        try controller.forgetPairing()
+
+        XCTAssertNil(controller.configuration)
+        XCTAssertNil(ledger.state.configuration)
+        XCTAssertNil(try keychain.read(account: account))
+        XCTAssertNil(try keychain.savedConfiguration(account: account))
+        try keychain.saveConfiguration(nil, account: account)
+        XCTAssertThrowsError(try keychain.saveConfiguration(configuration, account: account)) {
+            XCTAssertEqual($0 as? StudioControllerError, .credentialsUnavailable)
+        }
+        XCTAssertNil(try keychain.read(account: account))
+    }
+    #endif
+
     func testRestoreStartsBothOnlyAfterTapAndDeniedMacDoesNotBlockPrinter() async throws {
         let h = try Harness()
         let candidate = try XCTUnwrap(h.adapter.discover())

@@ -122,7 +122,7 @@ extension StudioDeviceView {
                 Spacer(minLength: StudioSpace.x12)
                 if !waiting {
                     Button {
-                        if connection.level == .attention { showsConnectionPage = true } else { reconnect() }
+                        if connection.level == .attention { device.showsConnection = true } else { reconnect() }
                     } label: {
                         HStack(spacing: StudioSpace.x8) {
                             StudioSymbol(connection.level == .attention ? "wifi.exclamationmark" : "arrow.clockwise", size: 16,

@@ -101,7 +101,7 @@ import XCTest
         XCTAssertFalse(app.buttons["remote.importPairing"].exists)
         XCTAssertFalse(app.buttons["remote.check"].exists, "Nothing is set up: no status rows or checks")
         stop("pairing-light-search", app)
-        let manual = app.segmentedControls.buttons["Manual"]
+        let manual = app.buttons["setup.local"]
         XCTAssertTrue(manual.waitForExistence(timeout: 10))
         manual.tap()
         XCTAssertTrue(app.textFields["device.host"].waitForExistence(timeout: 10))
@@ -110,7 +110,7 @@ import XCTest
         XCTAssertFalse(app.textFields["controller.address"].exists)
         XCTAssertFalse(app.textFields["controller.fingerprint"].exists)
         stop("pairing-light-manual", app)
-        app.segmentedControls.buttons["Automatic"].tap()
+        app.buttons["setup.automatic"].tap()
         XCTAssertTrue(searching.waitForExistence(timeout: 10))
         app.buttons["connection.page.done"].tap()
         XCTAssertTrue(app.buttons["app.settings.connection"].waitForNonExistence(timeout: 10))
@@ -134,12 +134,12 @@ import XCTest
         app.buttons["device.empty.connect"].tap()
         let close = app.buttons["setup.close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10))
-        let page = app.scrollViews.containing(.any, identifier: "connection.tab").firstMatch
+        let page = app.scrollViews["connection.scroll"].firstMatch
         func reveal(_ element: XCUIElement) {
             for _ in 0..<8 where !(element.exists && element.isHittable) { page.swipeUp(velocity: .slow) }
             XCTAssertTrue(element.exists && element.isHittable, element.identifier)
         }
-        XCTAssertTrue(app.segmentedControls.buttons["Automatic"].isSelected)
+        XCTAssertFalse(app.segmentedControls["connection.tab"].exists)
         XCTAssertFalse(app.textFields["controller.address"].exists)
         XCTAssertFalse(app.textFields["controller.fingerprint"].exists)
         XCTAssertFalse(app.textFields["device.host"].exists)
@@ -148,6 +148,15 @@ import XCTest
         // First the two boxes (owner, 14 Nov 2026). At home and away sets up the printer first
         // (design I-2: tap it, type its code), then picks the only Mac on the network for the
         // owner, so its code can go in at once.
+        // Manual entry is available before selecting a connection.
+        app.buttons["connection.manualFallback"].tap()
+        XCTAssertTrue(app.textFields["device.host"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["device.connect"].isEnabled)
+        XCTAssertFalse(app.textFields["device.name"].exists)
+        XCTAssertFalse(app.switches["device.remember"].exists)
+        stop(large ? "setup-large-home-fields" : "setup-home-fields", app)
+        app.buttons["setup.automatic"].tap()
+
         let away = app.buttons["setup.way.homeAndAway"]
         XCTAssertTrue(away.waitForExistence(timeout: 10)); XCTAssertTrue(app.buttons["setup.way.home"].exists)
         stop(large ? "setup-large-ways" : "setup-ways", app)
@@ -162,16 +171,6 @@ import XCTest
         XCTAssertTrue(code.waitForExistence(timeout: 10))
         XCTAssertEqual(code.value as? String, "0 of 6 digits entered")
         stop(large ? "setup-large-welcome" : "setup-welcome", app)
-
-        // Manual is the other tab: the printer's three details and nothing else.
-        app.segmentedControls.buttons["Manual"].tap()
-        XCTAssertTrue(app.textFields["device.host"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["device.connect"].isEnabled)
-        XCTAssertFalse(app.textFields["device.name"].exists)
-        XCTAssertFalse(app.switches["device.remember"].exists)
-        stop(large ? "setup-large-home-fields" : "setup-home-fields", app)
-        app.segmentedControls.buttons["Automatic"].tap()
-        XCTAssertTrue(code.waitForExistence(timeout: 10))
 
         // Change shows the Macs that were found; choosing one returns to the code.
         let change = app.buttons["pairing.chooseAgain"]
@@ -279,7 +278,7 @@ import XCTest
         emptyConnect.tap()
         let close = app.buttons["setup.close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10))
-        app.segmentedControls.buttons["Manual"].tap()
+        app.buttons["connection.manualFallback"].tap()
 
         let host = app.textFields["device.host"]
         let code = app.secureTextFields["device.access-code"]

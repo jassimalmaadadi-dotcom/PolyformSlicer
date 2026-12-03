@@ -30,7 +30,7 @@ python3 scripts/generate-desktop-settings-layout.py --check
 
 To regenerate after an intentional settings update, run the pin and layout commands without `--check` and review the diffs. The schema pin records both the raw producer hash and the published build input hash. The HTTP example in the published schema uses the reserved example.invalid host. The layout generator checks the schema hash and the upstream source files that define it. The renderer still reads native settings from the running engine.
 
-When the optional upstream settings illustrations are absent from a source package, generate them locally with `python3 scripts/generate-help-pictures.py` and `python3 scripts/generate-pattern-pictures.py`. The setting rows and explanations work without the illustrations.
+The release includes the settings illustrations. To regenerate them from the pinned upstream source, use `python3 scripts/generate-help-pictures.py` and `python3 scripts/generate-pattern-pictures.py`. The setting rows and explanations work without the illustrations.
 
 Geometry-only files such as generic 3MF and STL carry no slicer settings. A program using `StudioHost` must submit its chosen printer, process and filament through the `profiles` command before `open` and `slice`. The iPad applies its selection during startup. Use a fresh workspace and keep the original file read-only when comparing output.
 

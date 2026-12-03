@@ -377,8 +377,7 @@ import XCTest
         app.buttons["app.settings.open"].tap()
         let connection = app.buttons["app.settings.connection"]
         XCTAssertTrue(connection.waitForExistence(timeout: 10)); connection.tap()
-        let automatic = app.segmentedControls["connection.tab"].buttons["Automatic"]
-        XCTAssertTrue(automatic.waitForExistence(timeout: 10)); automatic.tap()
+        XCTAssertFalse(app.segmentedControls["connection.tab"].exists)
         XCTAssertTrue(app.staticTexts["connection.headline"].waitForExistence(timeout: 10))
         let pair = app.buttons["setup.pairMac"]
         XCTAssertTrue(pair.waitForExistence(timeout: 10))

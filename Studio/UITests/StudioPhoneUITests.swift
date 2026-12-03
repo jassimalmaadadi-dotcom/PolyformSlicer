@@ -1554,6 +1554,21 @@ import UIKit
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    func testPhoneV3MacStartsWithSixDigitEntry() throws {
+        try openPhonePrinterFirstPairing()
+        try enterPhonePrinterProof()
+        XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
+        XCTAssertFalse(item("pairing.scan.preview").exists)
+        XCTAssertEqual(item("pairing.code").value as? String, "0 of 6 digits entered")
+        for digit in ["3", "8", "1", "0", "4", "2"] {
+            let key = app.buttons["pairing.key." + digit]
+            reveal(key)
+            key.tap()
+        }
+        XCTAssertTrue(item("pairing.settingUp").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["pairing.key.1"].exists)
+    }
+
     func testPhoneScanFollowsPrinterCodeAndUsesTheExistingPairingFlow() throws {
         try openPhonePrinterFirstPairing()
         shot("phone-qr-printer-first-dark")

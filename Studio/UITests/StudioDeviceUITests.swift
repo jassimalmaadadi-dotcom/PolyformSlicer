@@ -1109,13 +1109,13 @@ import XCTest
         app.buttons["workspace.device"].tap(); waitSelected("device", in: app)
         XCTAssertFalse(app.descendants(matching: .any)["pairing.code"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["pairing.searching"].exists)
-        app.buttons["device.details.open"].tap()
-        XCTAssertTrue(app.buttons["device.details.connection"].waitForExistence(timeout: 10))
-        app.buttons["device.details.connection"].tap() // Printer details › Connection
+        app.buttons["app.settings.open"].tap()
+        XCTAssertTrue(app.buttons["app.settings.connection"].waitForExistence(timeout: 10))
+        app.buttons["app.settings.connection"].tap()
         XCTAssertTrue(app.navigationBars["Connection"].waitForExistence(timeout: 10))
         // Pairing with the Mac is the Automatic tab of the one Connection page: a printer set up
         // without a Mac shows its status there, with "Pair a computer" for away from home.
-        if !app.segmentedControls.buttons["Automatic"].isSelected { app.segmentedControls.buttons["Automatic"].tap() }
+        XCTAssertFalse(app.segmentedControls["connection.tab"].exists)
         let pair = app.buttons["setup.pairMac"]
         if pair.waitForExistence(timeout: 10) { pair.tap() }
         XCTAssertTrue(app.descendants(matching: .any)["pairing.searching"].waitForExistence(timeout: 10))
@@ -1582,7 +1582,7 @@ import XCTest
 
     private func openManualSetup(in app: XCUIApplication) {
         let firstRun = app.buttons["connection.manualFallback"]
-        let manual = app.segmentedControls.buttons["Manual"]
+        let manual = app.buttons["connection.editPrinter"]
         let open = firstRun.exists ? firstRun : manual
         XCTAssertTrue(open.waitForExistence(timeout: 10))
         open.tap()
@@ -1590,12 +1590,12 @@ import XCTest
     }
 
     private func openConnectionSettings(in app: XCUIApplication) {
-        app.buttons["device.details.open"].tap()
-        XCTAssertTrue(app.buttons["device.details.connection"].waitForExistence(timeout: 10))
-        app.buttons["device.details.connection"].tap() // Printer details › Connection
-        let manual = app.segmentedControls.buttons["Manual"]
+        app.buttons["app.settings.open"].tap()
+        XCTAssertTrue(app.buttons["app.settings.connection"].waitForExistence(timeout: 10))
+        app.buttons["app.settings.connection"].tap()
+        let manual = app.buttons["connection.editPrinter"]
         XCTAssertTrue(manual.waitForExistence(timeout: 10))
-        if !manual.isSelected { manual.tap() }
+        manual.tap()
         XCTAssertTrue(app.textFields["device.host"].waitForExistence(timeout: 10))
     }
 
