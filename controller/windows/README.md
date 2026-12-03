@@ -1,8 +1,8 @@
 # PolyformSlicer Companion v0.1 Beta for Windows
 
-This GitHub release distributes source code only. The build instructions below produce the local Windows ZIP and Setup used for qualification.
+Download the **unsigned Windows x64 Setup** asset from the PolyformSlicer 1.1.0 beta release. Run Setup on a Windows 11 x64 PC, then open **PolyformSlicer Companion** from Start. Windows may display an unknown-publisher notice. The installed app identifies itself as Companion v0.1 Beta. [Release downloads and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12465)
 
-This is an unsigned Windows x64 preview for Windows 11. Extract the whole ZIP to a folder owned by your Windows account, then open `PolyformSlicer Companion.exe`. The ZIP includes Python and all dependencies. Keep the executable beside the extracted folders. Windows may show an unsigned-app notice for this preview.
+For a portable build, extract the entire ZIP to a folder owned by your Windows account and open `PolyformSlicer Companion.exe` beside its runtime. Both distributions include Python and the app dependencies.
 
 Choose **Pair a device** and enter the six digits in PolyformSlicer’s **Pair a computer** flow. Keep both devices on the same private network. The app can accept an existing printer from the mobile device or find one on the local network. For manual setup, the printer screen provides its IP address, serial number and access code. Windows Firewall must allow Companion’s bundled interpreter on your private network for local pairing.
 
@@ -13,6 +13,8 @@ The host supports Companion v3 one-code onboarding, Bambu SSDP discovery, vendor
 The selected main printer uses the full controller workflow. Pair up to seven additional printers from the iPad for away access to their MQTT status and compatible cameras. Companion stores their private network addresses. Printer credentials and certificate verification stay with the mobile device. Signing out devices resets the additional-printer list. Remote APNs push delivery needs a separately provisioned provider and is unavailable in the Windows preview. Hosted Windows tests exercise the packaged six-digit exchange with a loopback client, launch at sign-in, background access and reconnection after the process restarts. They run the installed app on Windows Server 2025 x64 and the portable x64 app under Windows 11 ARM64 emulation. A clean Windows 11 x64 PC, a physical mobile device and a printer are still needed to verify local and away access, camera behavior and reconnection after a full PC restart.
 
 Setup values and access codes are encrypted by Windows DPAPI for the signed-in user. The app uses a private ACL under the user’s local application data. Pairing sessions are ephemeral and the application does not keep the six-digit code. The package includes a checksum manifest. The ZIP hash should be checked separately through a trusted copy of the build receipt.
+
+The installation includes the project license, Windows runtime notices, the matching project source URL and the source of the bundled zeroconf library. [Project license](LICENSE) · [Windows runtime notices](RUNTIME-NOTICES.md) · [Corresponding source](CORRESPONDING-SOURCE.md)
 
 ## Run the packaged offline checks
 
@@ -34,7 +36,7 @@ The cross-builder takes local files and makes no network requests. From the sour
 - [Python Build Standalone](https://github.com/astral-sh/python-build-standalone/releases/tag/20261124) Windows x64 CPython 3.13.18 `install_only` bundle, SHA-256 `9c22438c8f107dc88505394a87a61aab3504d33d1ce4e22eb177381e5e9b244f`.
 - [LLVM-MinGW macOS universal UCRT](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261117), SHA-256 `98d340bbb8d46b09ad6886ffba88bd9d5415e131c316de48e6bd7647377446aa`.
 - [OpenSSL 3.5.9](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9), SHA-256 `603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a`.
-- The exact Windows x64 CPython 3.13 wheels from `requirements-wheels.sha256`. The builder verifies each wheel’s filename and SHA-256.
+- The exact Windows x64 CPython 3.13 wheels from `requirements-wheels.sha256`, plus `zeroconf-0.154.0.tar.gz` in the same wheels directory. The builder verifies the wheels and the source archive. The zeroconf source SHA-256 is `830315497af9bbd75924c2218cd3b64f0bde0e808ee316aabb5d9288836c0c43`. [Exact source archive](https://files.pythonhosted.org/packages/d6/dd/b1eb6a87dc0376289fb78c13231c4702797da49dd0da062c5d46a4cff865/zeroconf-0.154.0.tar.gz)
 - The approved 256×256 Windows icon at `controller/windows/Resources/CompanionIcon.png`. The launcher embeds this file’s exact bytes.
 
 Use the LLVM-MinGW toolchain’s `bin` directory on the build PATH, then from the OpenSSL source folder:

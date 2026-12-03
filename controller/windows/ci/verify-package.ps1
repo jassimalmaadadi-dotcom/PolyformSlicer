@@ -33,6 +33,30 @@ if ($nativeX64) {
     $app = Join-Path $package 'PolyformSlicer Companion'
     Write-Host 'Windows 11 ARM64 installer guard passed; using portable x64 package'
 }
+foreach ($file in @('LICENSE', 'THIRD_PARTY_NOTICES.md', 'RUNTIME-NOTICES.md', 'CORRESPONDING-SOURCE.md',
+                    'notices/PROJECT-THIRD-PARTY-NOTICES.md', 'notices/NSIS-COPYING.txt',
+                    'notices/mingw-w64/COPYING', 'notices/cpython/LICENSE.cpython.txt',
+                    'notices/cryptography-Rust-NOTICES.txt', 'notices/cryptography-OpenSSL-LICENSE.txt')) {
+    if (!(Test-Path -LiteralPath (Join-Path $app $file) -PathType Leaf)) { throw "Missing distribution notice: $file" }
+}
+if ((Get-FileHash (Join-Path $app 'LICENSE')).Hash -ne (Get-FileHash 'LICENSE').Hash -or
+    (Get-FileHash (Join-Path $app 'notices/PROJECT-THIRD-PARTY-NOTICES.md')).Hash -ne (Get-FileHash 'THIRD_PARTY_NOTICES.md').Hash) {
+    # Git may check out text as CRLF on Windows; compare the installed text to the committed source.
+    foreach ($pair in @(@('LICENSE','LICENSE'), @('THIRD_PARTY_NOTICES.md','notices/PROJECT-THIRD-PARTY-NOTICES.md'))) {
+        $source = [string]::Join("`n", (Get-Content -LiteralPath $pair[0]))
+        $packed = [string]::Join("`n", (Get-Content -LiteralPath (Join-Path $app $pair[1])))
+        if ($source -cne $packed) { throw "Project notice does not match the checkout: $($pair[0])" }
+    }
+}
+$expectedSource = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-1.1.0-build-124.65-source.tar.gz'
+if (!(Get-Content -Raw -LiteralPath (Join-Path $app 'CORRESPONDING-SOURCE.md')).Contains($expectedSource)) {
+    throw 'Missing corresponding project source URL'
+}
+$zeroconf = Get-FileHash (Join-Path $app 'notices/zeroconf-0.154.0.tar.gz')
+if ($zeroconf.Hash -ne '830315497af9bbd75924c2218cd3b64f0bde0e808ee316aabb5d9288836c0c43') {
+    throw 'Bundled zeroconf source digest differs from the pinned source'
+}
+Write-Host 'Installed license, dependency notices and corresponding sources passed'
 $launcher = Join-Path $app 'PolyformSlicer Companion.exe'
 $bundled = Join-Path $app 'runtime\python.exe'
 $check = Start-Process -FilePath $launcher -ArgumentList '--self-test' -Wait -PassThru
