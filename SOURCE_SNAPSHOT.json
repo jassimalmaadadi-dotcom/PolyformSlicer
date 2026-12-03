@@ -911,7 +911,7 @@
     "controller/windows/relay.py": "f7c412a95564b15b906c6c7f15aca922a1b06af5e6299a238e40c000e0abe74e",
     "controller/windows/requirements-wheels.sha256": "a2bcaf5cbf8ea7001ef16f2766476b5e38146501fc8c99002ab435c040e7ec8e",
     "controller/windows/requirements.txt": "4a0645a9bc05594a9d6feb428ea4d3d6adcf16339ee224abb3a9d86304fd4869",
-    "controller/windows/selftest.py": "b7387bcf54883a8389e3ea0e64820355dfade71072807afbe8cf15260f7c557f",
+    "controller/windows/selftest.py": "f0476bc05f6717446ce548f3682ca231b2af92b6d41d33e582396ca65a23c1f7",
     "controller/windows/sender.py": "45a683e5ae6bdbf9058e167c9547fd9a1f2e70c16d8d712bf5870f31e338cb3a",
     "controller/windows/state.py": "e2e619544e91b312bc2c10038cbc4e22233161df3b912921f789d73ba7350443",
     "controller/windows/tests/test_artifacts.py": "f27d450c601121d80af19a904b2cdb08812fbb91152d053f9be4cb544d665da0",
@@ -1096,7 +1096,7 @@
     "scripts/release/check_binary_privacy.py": "f04d6d803b509e676f3d4c4979076b7ce94dee5434c9d234a5199bd0524c039c",
     "scripts/release/check_project.py": "d9375eb2a49b6f4dcaad267f59208b4c6727c527acc2f764b22510c89fe75f6f",
     "scripts/release/dependency_audit.py": "fc86316712cb4666929bb9ca8dc75f8e77e2c95d1fc6c69fe8b35be5b0837a30",
-    "scripts/release/public-source-manifest.tsv": "4112bf5125c4d7a7b2764e7356968930d03152b179820f339edc52764bb500a9",
+    "scripts/release/public-source-manifest.tsv": "f91e7d9e279480ed730405c74ed9dcd66ee4754035de23185d80167370ee1552",
     "scripts/release/public_source.py": "2b2c03522f515552b7638d0c5634280ad26ba63e798d4fad9c6923944b2d4d3c",
     "scripts/release/test_binary_privacy.py": "77e4745af2dca7dece74da3f3019b384971e60d089f3afeb7dcb7f6a9d26a48b",
     "scripts/release/test_public_source.py": "b9ed6c4014a0c31d97fa150522cda796c37730a0532773a65aaedfad6864c5fc",
@@ -1131,6 +1131,6 @@
     "tests/thumbnail_sparse_safety_tests.cpp": "e4a44d5f6afba95671f6c1a29c4aa70e9d71fb4fb6e510319fd830d2caa09eb0",
     "tests/thumbnail_tests.cpp": "d786ca9b0a98dba9ef1948a965decd89413adf0a901ba5a68b9e3f6ef161ee2b"
   },
-  "manifest_sha256": "4112bf5125c4d7a7b2764e7356968930d03152b179820f339edc52764bb500a9",
+  "manifest_sha256": "f91e7d9e279480ed730405c74ed9dcd66ee4754035de23185d80167370ee1552",
   "schema_version": 1
 }

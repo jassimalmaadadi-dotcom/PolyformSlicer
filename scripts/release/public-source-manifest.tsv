@@ -913,7 +913,7 @@
 0644	text	controller/windows/relay.py
 0644	text	controller/windows/requirements-wheels.sha256
 0644	text	controller/windows/requirements.txt
-0644	reviewed-text	controller/windows/selftest.py	b7387bcf54883a8389e3ea0e64820355dfade71072807afbe8cf15260f7c557f
+0644	reviewed-text	controller/windows/selftest.py	f0476bc05f6717446ce548f3682ca231b2af92b6d41d33e582396ca65a23c1f7
 0644	text	controller/windows/sender.py
 0644	text	controller/windows/state.py
 0644	text	controller/windows/tests/test_artifacts.py
