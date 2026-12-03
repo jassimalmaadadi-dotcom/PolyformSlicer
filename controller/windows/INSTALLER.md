@@ -1,12 +1,14 @@
 # PolyformSlicer Companion v0.1 Beta installer
 
+This GitHub release distributes source code only. The build instructions below produce the local Windows ZIP and Setup used for qualification.
+
 Open `PolyformSlicer-Companion-Windows-x64-Setup.exe` on a Windows 11 x64 PC. Choose **PolyformSlicer Companion** from the Start menu after setup. The installer uses your Windows account and includes the same application and runtime as the portable ZIP.
 
 Setup uses `%LOCALAPPDATA%\Programs\PolyformSlicer Companion`. It pauses if Companion is already running or if that installation folder is occupied. To replace an installation, stop Companion in its window, close it, and use **Installed apps** in Windows Settings to uninstall it. Setup leaves app launch and sign-in preferences to you.
 
 Uninstall removes the installed application, its shortcut, and its registration. Companion’s setup and printer credentials remain under your account in `%LOCALAPPDATA%\PolyformSlicer Companion`. Uninstall clears a sign-in entry when it points to the copy being removed.
 
-This is an unsigned preview. The installer was built and statically verified on macOS. Windows install and uninstall behavior still need a Windows PC acceptance run.
+This is an unsigned preview. Hosted Windows Server 2025 x64 checks exercise Setup, the Start menu shortcut and uninstall with a disposable user profile. Windows 11 ARM64 checks exercise the portable x64 app under emulation. Acceptance on a Windows 11 x64 PC with a paired mobile device and printer remains pending.
 
 ## Build from the verified ZIP
 

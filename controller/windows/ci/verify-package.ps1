@@ -48,7 +48,7 @@ if ($nativeX64) {
     $deadline = (Get-Date).AddSeconds(30)
     while ((Test-Path $app) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
     if ((Test-Path $app) -or (Test-Path $shortcut) -or (Test-Path $key)) { throw 'Uninstall left registered payload' }
-    if (Get-ItemPropertyValue $runKey 'PolyformSlicerCompanion' -ErrorAction SilentlyContinue) {
+    if ((Test-Path $runKey) -and ((Get-Item $runKey).GetValueNames() -contains 'PolyformSlicerCompanion')) {
         throw 'Uninstall left the launch-at-sign-in entry'
     }
     if (!(Test-Path (Join-Path $vault 'installation.dpapi'))) { throw 'Uninstall removed the user setup' }
