@@ -2,9 +2,14 @@
 
 Prepare, slice, and preview 3D prints on **iPad**. Use **iPhone** to follow a print, see the live camera, and adjust supported printer controls. Both interfaces ship in one Apple app. A compatible Bambu Lab printer is optional for slicing and required for live monitoring and control.
 
-## Get the Mac Companion
+## Download Companion
 
-[Download Mac Companion build 20 for Apple silicon](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-Companion-macOS-arm64-build20.zip). It requires macOS 14 or later. Unzip the download, move **PolyformSlicer Companion** to **Applications**, then open it. Apple notarized this build. The Windows 11 x64 Companion is available as source. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12465) · [Build the Windows Companion](controller/windows/README.md)
+| Computer | Download and install |
+| --- | --- |
+| Apple silicon Mac with macOS 14 or later | [Download Mac Companion build 20](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-Companion-macOS-arm64-build20.zip). Unzip it, move **PolyformSlicer Companion** to **Applications**, then open it. Apple notarized this build. |
+| Windows 11 x64 PC | [Download Windows Companion Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-Companion-Windows-x64-Setup.exe). Open Setup, then open **PolyformSlicer Companion** from the Start menu. This beta installer is unsigned. Windows may display **Unknown publisher**. |
+
+You can verify either download against the published SHA-256 checksum. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12465) · [Windows installation help](controller/windows/INSTALLER.md)
 
 ## Try your first slice
 
@@ -48,7 +53,7 @@ For a printer that does not appear in discovery, use the manual option in **Conn
 | iPad app | iPadOS 26 or later, landscape | Project library, Prepare, Preview, Print review and Device |
 | iPhone app | iOS 26 or later | Printer status, camera, files, temperatures, fans, materials and supported printer controls |
 | Mac Companion | Apple silicon Mac, macOS 14 or later | Pairing, local printer communication and non-local access |
-| Windows Companion (source only) | Windows 11 x64 | Per-user desktop Companion with pairing, printer communication and non-local access |
+| Windows Companion | Windows 11 x64 | Per-user desktop Companion with pairing, printer communication and non-local access |
 | Relay | Cloudflare Workers and Durable Objects | Connects a paired phone or tablet to its Companion across networks |
 
 The iPhone and iPad share an Apple app target. The independent source release number appears alongside platform-specific versions used for upgrades.
@@ -57,6 +62,6 @@ Printer commands can move or heat hardware. The app checks model, connection, an
 
 ## Install and contribute
 
-The release includes the complete curated source tree, the Mac download and a SHA-256 checksum list. To build from source, follow the pinned dependency and native-engine instructions. [Build instructions](docs/release/BUILD.md) · [Windows setup](controller/windows/README.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md)
+The release includes the source archive, Mac download, Windows installer and SHA-256 checksums. To build from source, follow the pinned dependency and native-engine instructions. [Build instructions](docs/release/BUILD.md) · [Windows setup](controller/windows/README.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md)
 
 Polyform-authored source is licensed under GNU AGPL version 3 only. Retained third-party materials have their own terms. Project and vendor marks remain reserved. The native slicer incorporates Bambu Studio, which descends from PrusaSlicer and Slic3r. [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Release notes](docs/release/RELEASE_NOTES.md)

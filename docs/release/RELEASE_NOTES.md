@@ -4,10 +4,10 @@ Release tag `v1.1.0-beta.12465`. Mac Companion uses its own component version, v
 
 ## Downloads
 
-- **Apple silicon Mac, macOS 14 or later.** Download `PolyformSlicer-Companion-macOS-arm64-build20.zip`, unzip it, move **PolyformSlicer Companion** to **Applications**, then open it. The extracted app passed Developer ID signature verification, stapled notarization validation, Gatekeeper assessment and the Companion installation check.
-- **Corresponding source.** Download `PolyformSlicer-1.1.0-build-124.65-source.tar.gz` for the Apple app, Mac and Windows Companions, relay, pinned dependency instructions and the Mac release packaging recipe.
-- **Checksums.** Save `SHA256SUMS.txt` beside both downloads. On Mac, run `shasum -a 256 -c SHA256SUMS.txt` from that folder. Both filenames should report `OK`.
-- **Windows 11 x64.** The Windows Companion is available as source for this release. Follow the Windows build instructions to create a local build. [Windows guide](../../controller/windows/README.md)
+- **Apple silicon Mac, macOS 14 or later.** Download [PolyformSlicer-Companion-macOS-arm64-build20.zip](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-Companion-macOS-arm64-build20.zip), unzip it, move **PolyformSlicer Companion** to **Applications**, then open it. The extracted app passed Developer ID signature verification, stapled notarization validation, Gatekeeper assessment and the Companion installation check.
+- **Windows 11 x64 PC.** Download [PolyformSlicer-Companion-Windows-x64-Setup.exe](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-Companion-Windows-x64-Setup.exe), run Setup and open **PolyformSlicer Companion** from the Start menu. This beta is unsigned, so Windows may display **Unknown publisher**. [Windows installation guide](../../controller/windows/INSTALLER.md)
+- **Corresponding source.** Download [PolyformSlicer-1.1.0-build-124.65-source.tar.gz](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-1.1.0-build-124.65-source.tar.gz) for the Apple app, Mac and Windows Companions, relay, pinned dependencies, desktop packaging recipes and license notices. [Project license](../../LICENSE) · [Third-party notices](../../THIRD_PARTY_NOTICES.md)
+- **Checksums.** Download [SHA256SUMS.txt](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/SHA256SUMS.txt). On Windows, run `Get-FileHash .\PolyformSlicer-Companion-Windows-x64-Setup.exe -Algorithm SHA256` in PowerShell. On Mac, run `shasum -a 256 PolyformSlicer-Companion-macOS-arm64-build20.zip` in Terminal. Compare the result with the line for your downloaded filename.
 
 [Release downloads](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12465)
 

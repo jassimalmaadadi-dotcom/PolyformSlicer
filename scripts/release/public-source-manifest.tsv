@@ -48,7 +48,7 @@
 0644	text	Packages/PrinterFileTransfer/Tests/PrinterFileTransferTests/Resources/transfer_server.py
 0644	text	README.md
 0644	text	SECURITY.md
-0644	reviewed-text	SUPPORT.md	4bc09e41f1e70e5ed14ca1d363c7b1eeecaddc682f1f822d8b663f27f5346f78
+0644	reviewed-text	SUPPORT.md	b1e2a4d07be09e64764feeab7b7c6e0ae01bc778a8209bbfd35ec44d2b3dd96d
 0644	text	Studio/Info.plist
 0644	text	Studio/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
 0644	png	Studio/Resources/Assets.xcassets/AppIcon.appiconset/StudioIcon-Dark.png	d46515c67257116c3782fb21f2554a6c77f1880b38546b3d79016cc36efb2f9b
@@ -1101,8 +1101,10 @@
 0644	text	controller/tests/test_supervised_stager.py
 0644	text	controller/tests/test_supervised_update.py
 0644	text	controller/websocket_flow.py
+0644	text	controller/windows/CORRESPONDING-SOURCE.md
 0644	text	controller/windows/INSTALLER.md
 0644	text	controller/windows/README.md
+0644	text	controller/windows/RUNTIME-NOTICES.md
 0644	png	controller/windows/Resources/CompanionIcon.png	faf576a57c9f293b91a682d86994f85f26b2ea5cbfb8c01d4003165554da274b
 0644	text	controller/windows/__init__.py
 0644	text	controller/windows/app.py
@@ -1120,6 +1122,28 @@
 0644	text	controller/windows/lan.py
 0644	text	controller/windows/launch.pyw
 0644	text	controller/windows/launcher.c
+0644	text	controller/windows/notices/LLVM-LICENSE.txt
+0644	reviewed-text	controller/windows/notices/NSIS-COPYING.txt	388357c1215ff403c5ebde3a5ecd273e68f8b79a579996775245d1ee65442aba
+0644	reviewed-text	controller/windows/notices/cpython/LICENSE.bzip2.txt	bd5628cc76fb0ebf9c657d1dd4d1a240a1a7b216c31663e7bbf1131c0b70a910
+0644	reviewed-text	controller/windows/notices/cpython/LICENSE.cpython.txt	8fe98bf9822926d854f56ffd8d97877d8b942617aa44eb7ea77fd99e22f2537e
+0644	text	controller/windows/notices/cpython/LICENSE.expat.txt
+0644	text	controller/windows/notices/cpython/LICENSE.libffi.txt
+0644	text	controller/windows/notices/cpython/LICENSE.liblzma.txt
+0644	text	controller/windows/notices/cpython/LICENSE.libuuid.txt
+0644	text	controller/windows/notices/cpython/LICENSE.mpdecimal.txt
+0644	text	controller/windows/notices/cpython/LICENSE.openssl-3.txt
+0644	text	controller/windows/notices/cpython/LICENSE.sqlite.txt
+0644	text	controller/windows/notices/cpython/LICENSE.tcl.txt
+0644	text	controller/windows/notices/cpython/LICENSE.tix.txt
+0644	text	controller/windows/notices/cpython/LICENSE.zlib-ng.txt
+0644	reviewed-text	controller/windows/notices/cpython/LICENSE.zlib.txt	439c75ab12b340c5362b9d4b08ff05ec3a4d0eb7667a6fff49a9b16d8795c78e
+0644	text	controller/windows/notices/cryptography-OpenSSL-LICENSE.txt
+0644	text	controller/windows/notices/cryptography-Rust-NOTICES.txt
+0644	text	controller/windows/notices/mingw-w64/COPYING
+0644	reviewed-text	controller/windows/notices/mingw-w64/COPYING.MinGW-w64-runtime.txt	1db8da07b436c68833c0673ffee3d9fcb2526047f3820b81661865dfedc79a1f
+0644	text	controller/windows/notices/mingw-w64/COPYING.MinGW-w64.txt
+0644	text	controller/windows/notices/mingw-w64/COPYING.winpthreads.txt
+0644	text	controller/windows/notices/mingw-w64/COPYING.winstorecompat.txt
 0644	text	controller/windows/pairing.py
 0644	text	controller/windows/pake.def
 0644	reviewed-text	controller/windows/printer.py	a32bb20789df6921b835622c69e5712d2bf96cc66f55357b65a718862c341390

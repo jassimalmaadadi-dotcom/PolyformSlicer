@@ -29,6 +29,9 @@ SOURCE_DATE_EPOCH=1704067200 make -j3 build_libs > "$stage/openssl-build.log"
 cd "$root"
 python -m pip download --only-binary=:all: --platform win_amd64 --python-version 3.13 \
     --implementation cp --abi cp313 -r controller/windows/requirements.txt --dest "$stage/wheels"
+curl --fail --silent --show-error --location --retry 2 \
+    'https://files.pythonhosted.org/packages/d6/dd/b1eb6a87dc0376289fb78c13231c4702797da49dd0da062c5d46a4cff865/zeroconf-0.154.0.tar.gz' \
+    -o "$stage/wheels/zeroconf-0.154.0.tar.gz"
 python -I -B controller/windows/build.py --python "$stage/python" --wheels "$stage/wheels" \
     --openssl "$stage/openssl-3.5.9" --toolchain "$toolchain" --icon controller/windows/Resources/CompanionIcon.png \
     --relay-host relay.example.test --output "$output/companion.zip"

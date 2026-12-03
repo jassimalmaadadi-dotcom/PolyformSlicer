@@ -4,7 +4,7 @@
 
 - Updated local printer setup and non-local Companion pairing on iPad and iPhone.
 - Restored light and dark settings diagrams and infill pattern thumbnails.
-- Added the signed and notarized Apple silicon Mac Companion download, its packaging recipe and corresponding source. Windows Companion remains available as source.
+- Added the signed and notarized Apple silicon Mac download and the unsigned Windows 11 x64 installer, with their packaging recipes and corresponding source.
 
 ## v0.1 Beta
 

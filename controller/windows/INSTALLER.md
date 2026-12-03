@@ -1,8 +1,8 @@
 # PolyformSlicer Companion v0.1 Beta installer
 
-This GitHub release distributes source code only. The build instructions below produce the local Windows ZIP and Setup used for qualification.
+Download the unsigned Windows x64 Setup asset and its checksum from the customer beta release. The installed executable displays Companion v0.1 Beta. The project source and checksums are available with the installer. [Release downloads](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12465)
 
-Open `PolyformSlicer-Companion-Windows-x64-Setup.exe` on a Windows 11 x64 PC. Choose **PolyformSlicer Companion** from the Start menu after setup. The installer uses your Windows account and includes the same application and runtime as the portable ZIP.
+Open the downloaded Setup executable on a Windows 11 x64 PC. Choose **PolyformSlicer Companion** from the Start menu after setup. The installer uses your Windows account and includes the same application and runtime as the portable ZIP.
 
 Setup uses `%LOCALAPPDATA%\Programs\PolyformSlicer Companion`. It pauses if Companion is already running or if that installation folder is occupied. To replace an installation, stop Companion in its window, close it, and use **Installed apps** in Windows Settings to uninstall it. Setup leaves app launch and sign-in preferences to you.
 

@@ -2,6 +2,12 @@
 
 PolyformSlicer prepares and slices 3D printing projects on iPad. On iPhone it monitors and controls compatible printers. The apps require iPadOS 26 or iOS 26 or later.
 
+## Install Companion
+
+**Mac** requires Apple silicon and macOS 14 or later. Unzip the Mac download, move **PolyformSlicer Companion** to **Applications**, and open it.
+
+**Windows** requires Windows 11 on an x64 PC. Open the Windows Setup download, then start **PolyformSlicer Companion** from the Start menu. Windows may show **Unknown publisher** because this beta installer is unsigned. If you need to verify the file, compare its SHA-256 with the checksum for the same filename. [Downloads and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12465) · [Windows setup and uninstall](controller/windows/INSTALLER.md)
+
 ## Connect your printer
 
 - **First setup.** On iPad, open **Settings → Connection**. On iPhone, open **Tools → Connection**. Start on the printer’s network and allow Local Network access when asked.
