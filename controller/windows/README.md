@@ -14,7 +14,7 @@ The selected main printer uses the full controller workflow. Pair up to seven ad
 
 Setup values and access codes are encrypted by Windows DPAPI for the signed-in user. The app uses a private ACL under the user’s local application data. Pairing sessions are ephemeral and the application does not keep the six-digit code. The package includes a checksum manifest. The ZIP hash should be checked separately through a trusted copy of the build receipt.
 
-The installation includes the project license, Windows runtime notices, the matching project source URL and the source of the bundled zeroconf library. [Project license](LICENSE) · [Windows runtime notices](RUNTIME-NOTICES.md) · [Corresponding source](CORRESPONDING-SOURCE.md)
+The installation includes the project license, Windows runtime notices, the matching project source URL and the source of the bundled zeroconf library. [Project license](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/v1.1.0-beta.12465/LICENSE) · [Windows runtime notices](RUNTIME-NOTICES.md) · [Corresponding source](CORRESPONDING-SOURCE.md)
 
 ## Run the packaged offline checks
 
