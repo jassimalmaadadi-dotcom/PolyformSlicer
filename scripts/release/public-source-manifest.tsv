@@ -921,7 +921,7 @@
 0644	reviewed-text	controller/windows/tests/test_ftps.py	38d591ec80e4293044f87f651ea6cf126c7cb837c5ebb04046c52b06c3ebd8d3
 0644	reviewed-text	controller/windows/tests/test_jobs.py	d57e3c016ee20af04f465bdd72ab1ffa4fa290bdeed6bd6afd08585db1119da9
 0644	reviewed-text	controller/windows/tests/test_loopback.py	ee19f3e25ee217a75edbc184cc51e12e8b4bdab95af5f1789d21ec6945c22d9a
-0644	reviewed-text	controller/windows/tests/test_offline.py	63dfaf354fb199cf29342c3d62f5175d7f2c4d7d46c0cc5598c014e16b2dba32
+0644	reviewed-text	controller/windows/tests/test_offline.py	6481da9806115477eaec5280aeb7f72a46f2afaf2c2ca1f01c97d8a405d4fd9c
 0644	text	controller/windows/vault.py
 0644	text	core/Attach.cmake
 0644	text	core/DocumentSession.cpp

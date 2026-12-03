@@ -12,7 +12,7 @@ import unittest
 
 from cryptography.exceptions import InvalidTag
 
-from controller.windows import host, pairing, printer, relay
+from controller.windows import host, lan, pairing, printer, relay
 from controller.windows.selftest import pairing_check
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -81,6 +81,12 @@ class PairingTests(unittest.TestCase):
 
 
 class HostTests(unittest.TestCase):
+    def test_controller_and_pairing_dns_sd_types_fit_the_service_label_limit(self):
+        from zeroconf import service_type_name
+        for kind in (lan.CONTROLLER_SERVICE, pairing.SERVICE):
+            with self.subTest(kind=kind):
+                self.assertEqual(service_type_name("companion." + kind, strict=True), kind)
+
     def test_bundle_preserves_shared_identity(self):
         identity = host.new_identity()
         state = dict(identity, printer=PRINTER,

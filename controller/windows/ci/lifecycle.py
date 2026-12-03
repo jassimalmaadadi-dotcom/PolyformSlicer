@@ -4,6 +4,8 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import threading
+import traceback
 import time
 
 if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
@@ -69,6 +71,28 @@ def interrupt_process(hwnd):
     wait_closed()
 
 
+def diagnose_host(vault, state):
+    """Report the source line of a suppressed server error using only the disposable profile."""
+    done = threading.Event()
+    host = Host(vault, app / "controller/windows/printer.cer", lambda *_: None, "relay.example.test")
+
+    def trace(frame, event, arg):
+        if frame.f_code is Host.serve.__code__ and event == "exception":
+            exc_type, _, stack = arg
+            where = traceback.extract_tb(stack)[-1]
+            print(f"Host diagnostic: {exc_type.__name__} in {Path(where.filename).name} at line {where.lineno}", flush=True)
+        return trace if frame.f_code is Host.serve.__code__ else None
+
+    timer = threading.Timer(5, done.set)
+    timer.start()
+    sys.settrace(trace)
+    try:
+        host.serve(state, done, threading.Event())
+    finally:
+        sys.settrace(None)
+        timer.cancel()
+
+
 def main():
     if window() or (Path(os.environ["LOCALAPPDATA"]) / TITLE).exists():
         raise RuntimeError("expected a fresh Windows user profile")
@@ -116,8 +140,11 @@ def main():
             if not Host.controller_healthy(state):
                 raise RuntimeError("background controller lost the paired connection")
             print(f"Sign-in, restore, background health and saved pairing passed (launch {cycle + 1})", flush=True)
-        finally:
+        except Exception:
             interrupt_process(hwnd)
+            diagnose_host(vault, state)
+            raise
+        interrupt_process(hwnd)
 
 
 if __name__ == "__main__":
