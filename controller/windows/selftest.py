@@ -204,7 +204,7 @@ def destinations_check(vault, state):
 def interface_check(vault):
     import tkinter as tk
 
-    from .app import CompanionWindow
+    from .app import TITLE, CompanionWindow
 
     root = tk.Tk()
     root.withdraw()
@@ -212,7 +212,7 @@ def interface_check(vault):
         window = CompanionWindow(root, vault)
         root.update_idletasks()
         _equal(window.page, "welcome")
-        _equal(root.title(), "PolyformSlicer Companion")
+        _equal(root.title(), f"{TITLE} {window.release}")
     finally:
         root.destroy()
 
@@ -248,10 +248,6 @@ def run():
                                      suffix=".json", delete=False) as report:
         json.dump({"status": "passed" if passed else "failed", "checks": result}, report, indent=2)
         report.write("\n")
-    if sys.stdout is None or ctypes.windll.kernel32.GetConsoleWindow() == 0:
-        summary = "Offline checks passed." if passed else "An offline check failed."
-        ctypes.windll.user32.MessageBoxW(None, summary + "\n\nReport saved to:\n" + report.name,
-                                        "PolyformSlicer Companion", 0x40 if passed else 0x10)
-    else:
+    if sys.stdout is not None:
         print(report.name)
     return 0 if passed else 1

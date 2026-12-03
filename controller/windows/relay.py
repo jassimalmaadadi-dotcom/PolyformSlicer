@@ -48,10 +48,10 @@ def solve(challenge, app, host, difficulty, cancelled):
     limit = 1 << (256 - difficulty)
     prefix = hashlib.sha256(b"studio-relay/3/enroll-work" + challenge)
     suffix = (app + host).encode("ascii")
-    for candidate in range(1 << 28):
+    for candidate in range(1 << 40):
         if not candidate % 4096 and cancelled.is_set():
             raise RelayError("cancelled")
-        work = candidate.to_bytes(8, "big")
+        work = candidate.to_bytes(16, "big")
         step = prefix.copy()
         step.update(work + suffix)
         if int.from_bytes(step.digest(), "big") < limit:
@@ -105,7 +105,8 @@ def enroll(vault, host, cancelled, *, request=exchange):
         challenge = url_unb64(pending["challenge"], 48)
         app = verifier("app", pending["app_secret"])
         connector = verifier("host", pending["host_secret"])
-        if pending["work"] is None:
+        # Older previews cached an eight-byte nonce; the v3 relay requires sixteen.
+        if pending["work"] is None or len(pending["work"]) != 22:
             pending["work"] = solve(challenge, app, connector, pending["difficulty"], cancelled)
             vault.write("pending", pending)
         if cancelled.is_set():

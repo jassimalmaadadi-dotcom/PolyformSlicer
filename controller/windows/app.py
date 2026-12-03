@@ -479,7 +479,7 @@ def main():
         return run()
     with instance() as first:
         if not first:
-            window = ctypes.windll.user32.FindWindowW(None, TITLE)
+            window = ctypes.windll.user32.FindWindowW(None, f"{TITLE} {identity()['version']}")
             if window:
                 ctypes.windll.user32.ShowWindow(window, 9)
                 ctypes.windll.user32.SetForegroundWindow(window)

@@ -6,6 +6,7 @@
 0644	text	.github/ISSUE_TEMPLATE/feature.yml
 0644	text	.github/PULL_REQUEST_TEMPLATE.md
 0644	text	.github/workflows/checks.yml
+0644	text	.github/workflows/windows-package.yml
 0644	text	.gitignore
 0644	text	ARCHITECTURE.md
 0644	text	CHANGELOG.md
@@ -895,6 +896,9 @@
 0644	text	controller/windows/artifacts.py
 0644	text	controller/windows/build.py
 0644	text	controller/windows/build_installer.py
+0644	text	controller/windows/ci/build-fixture.sh
+0644	text	controller/windows/ci/lifecycle.py
+0644	text	controller/windows/ci/verify-package.ps1
 0644	text	controller/windows/destinations.py
 0644	text	controller/windows/ftps.py
 0644	text	controller/windows/host.py
@@ -909,7 +913,7 @@
 0644	text	controller/windows/relay.py
 0644	text	controller/windows/requirements-wheels.sha256
 0644	text	controller/windows/requirements.txt
-0644	reviewed-text	controller/windows/selftest.py	3f7bce55a23a3e7d667fe10f0f93546e1396f249dfdacb41ac11dc089c931a73
+0644	reviewed-text	controller/windows/selftest.py	b7387bcf54883a8389e3ea0e64820355dfade71072807afbe8cf15260f7c557f
 0644	text	controller/windows/sender.py
 0644	text	controller/windows/state.py
 0644	text	controller/windows/tests/test_artifacts.py
@@ -917,7 +921,7 @@
 0644	reviewed-text	controller/windows/tests/test_ftps.py	38d591ec80e4293044f87f651ea6cf126c7cb837c5ebb04046c52b06c3ebd8d3
 0644	reviewed-text	controller/windows/tests/test_jobs.py	d57e3c016ee20af04f465bdd72ab1ffa4fa290bdeed6bd6afd08585db1119da9
 0644	reviewed-text	controller/windows/tests/test_loopback.py	ee19f3e25ee217a75edbc184cc51e12e8b4bdab95af5f1789d21ec6945c22d9a
-0644	reviewed-text	controller/windows/tests/test_offline.py	355af328973df37155ad9656fe6cbf690edebe6af1fb5520c17f670c2bb1c028
+0644	reviewed-text	controller/windows/tests/test_offline.py	63dfaf354fb199cf29342c3d62f5175d7f2c4d7d46c0cc5598c014e16b2dba32
 0644	text	controller/windows/vault.py
 0644	text	core/Attach.cmake
 0644	text	core/DocumentSession.cpp
