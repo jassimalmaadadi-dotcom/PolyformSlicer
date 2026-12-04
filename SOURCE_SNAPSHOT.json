@@ -1154,7 +1154,7 @@
     "controller/windows/state.py": "e2e619544e91b312bc2c10038cbc4e22233161df3b912921f789d73ba7350443",
     "controller/windows/tests/test_artifacts.py": "f27d450c601121d80af19a904b2cdb08812fbb91152d053f9be4cb544d665da0",
     "controller/windows/tests/test_destinations.py": "640ba8be1a6e0903ac3904265c27b2ad1e0e2a55d8d434639db964076d99b153",
-    "controller/windows/tests/test_device_rows.py": "09bb70fbf12c91cadc1ebc317ec93454554d4555ef290bae1e526877b9c825aa",
+    "controller/windows/tests/test_device_rows.py": "92c9b8f0dda6446397a13ea820fdb281526a5337f1531f13bec4d4466cc1e6db",
     "controller/windows/tests/test_ftps.py": "38d591ec80e4293044f87f651ea6cf126c7cb837c5ebb04046c52b06c3ebd8d3",
     "controller/windows/tests/test_jobs.py": "d57e3c016ee20af04f465bdd72ab1ffa4fa290bdeed6bd6afd08585db1119da9",
     "controller/windows/tests/test_loopback.py": "06508d2a38bac5156aa007d9bdf012731c315287d32170e7498131d6a3717701",
@@ -1337,7 +1337,7 @@
     "scripts/release/check_binary_privacy.py": "f04d6d803b509e676f3d4c4979076b7ce94dee5434c9d234a5199bd0524c039c",
     "scripts/release/check_project.py": "35c1bd6d0d1a2b0d68f3b5ddad0dab58647c1f89f6cb1869ea8644497d5e8014",
     "scripts/release/dependency_audit.py": "fc86316712cb4666929bb9ca8dc75f8e77e2c95d1fc6c69fe8b35be5b0837a30",
-    "scripts/release/public-source-manifest.tsv": "1a6c4fd812690ec10fe4f835cb1488d5012fd1b43d2746d80790e4e756402452",
+    "scripts/release/public-source-manifest.tsv": "5c94224f72ff7d435dc1285400fcedba41c47f8678cdc90858d399af7cc48ddf",
     "scripts/release/public_source.py": "2b2c03522f515552b7638d0c5634280ad26ba63e798d4fad9c6923944b2d4d3c",
     "scripts/release/test_binary_privacy.py": "77e4745af2dca7dece74da3f3019b384971e60d089f3afeb7dcb7f6a9d26a48b",
     "scripts/release/test_public_source.py": "b9ed6c4014a0c31d97fa150522cda796c37730a0532773a65aaedfad6864c5fc",
@@ -1372,6 +1372,6 @@
     "tests/thumbnail_sparse_safety_tests.cpp": "e4a44d5f6afba95671f6c1a29c4aa70e9d71fb4fb6e510319fd830d2caa09eb0",
     "tests/thumbnail_tests.cpp": "d786ca9b0a98dba9ef1948a965decd89413adf0a901ba5a68b9e3f6ef161ee2b"
   },
-  "manifest_sha256": "1a6c4fd812690ec10fe4f835cb1488d5012fd1b43d2746d80790e4e756402452",
+  "manifest_sha256": "5c94224f72ff7d435dc1285400fcedba41c47f8678cdc90858d399af7cc48ddf",
   "schema_version": 1
 }

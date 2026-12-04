@@ -1,4 +1,5 @@
 """Exercise the Companion's real Tk device rows with an isolated window and no printer."""
+import gc
 import tkinter as tk
 import unittest
 from types import SimpleNamespace
@@ -13,10 +14,10 @@ class CompanionDeviceRowsTests(unittest.TestCase):
             root = tk.Tk()
         except tk.TclError as error:
             self.skipTest(f"Tk display unavailable: {error}")
-        self.addCleanup(root.destroy)
-        root.withdraw()
-        window = CompanionWindow.__new__(CompanionWindow)
+        window = self.window = CompanionWindow.__new__(CompanionWindow)
         window.root = root
+        self.addCleanup(self.dispose_dashboard)
+        root.withdraw()
         window.main = tk.Frame(root)
         window.main.pack()
         window.running = True
@@ -33,7 +34,17 @@ class CompanionDeviceRowsTests(unittest.TestCase):
         window.printer_fleet = {}
         window.apply_awake = Mock()
         window.start_pairing = Mock(side_effect=window.show_pairing)
-        self.window = window
+
+    def dispose_dashboard(self):
+        window = self.window
+        window.root.destroy()
+        # The mock holds a bound window method. Break that cycle and release
+        # Tk objects here, before subsequent tests start worker threads.
+        if hasattr(window, "start_pairing") and isinstance(window.start_pairing, Mock):
+            window.start_pairing.side_effect = None
+        self.window = None
+        del window
+        gc.collect()
 
     def assert_row(self, kind, connected):
         status, actions = self.window.device_rows[kind]
