@@ -1,6 +1,6 @@
-# PolyformSlicer
+# Polyform Slicer
 
-PolyformSlicer is a landscape iPad slicer and a companion iPhone app for Bambu printers. On iPad you can open an editable 3MF, arrange and modify the parts, adjust process and filament settings, slice on the device, and inspect the resulting toolpaths. On iPhone you can monitor and control a supported printer. The phone opens the printer interface directly.
+Polyform Slicer is a landscape iPad slicer and a companion iPhone app for Bambu printers. On iPad you can open an editable 3MF, arrange and modify the parts, adjust process and filament settings, slice on the device, and inspect the resulting toolpaths. On iPhone you can monitor and control a supported printer. The phone opens the printer interface directly.
 
 **v0.1 Beta** is the first public source release. Source build instructions, platform checks and outstanding distribution requirements are recorded below. No public installer, App Store listing or TestFlight invitation is supplied by this repository. [Build instructions](docs/release/BUILD.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md)
 
@@ -22,7 +22,7 @@ The iPhone and iPad share an Apple app target. [Support](SUPPORT.md) · [Privacy
 2. In **Prepare**, review the plate, materials and settings. Slice and open **Preview** to check layers, print time, and material use. Open **Print** to review spool and nozzle assignments before sending a job.
 3. For local printer access, enable the printer’s supported LAN Only and Developer Mode settings. Choose **Local connection** in the mobile app and follow its setup steps. Hardware and firmware determine which controls appear.
 4. For non-local access, run the Companion on a computer on the printer’s network. Choose **Pair a device** on the computer and **Pair a computer** on the phone or iPad. Enter the temporary code there. The release operator supplies the relay configuration when building the Companion. Customers do not need Cloudflare accounts.
-5. For an independent file copy on iPad, choose **Save on this iPad**. Files places the copy under **On My iPad → PolyformSlicer → Exports**. A repeated name creates a separate file. The original project and its undo history stay available.
+5. For an independent file copy on iPad, choose **Save on this iPad**. Files places the copy in the app’s **Exports** folder under **On My iPad**. A repeated name creates a separate file. The original project and its undo history stay available.
 
 Printer commands can move or heat hardware. The app checks model, connection, and compatibility and requires the relevant confirmation. An uncertain print submission must be reconciled against the printer before another submission. [Architecture](ARCHITECTURE.md) · [Security and privacy](SECURITY.md)
 

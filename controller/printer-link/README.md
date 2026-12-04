@@ -41,13 +41,13 @@ org.polyform.Studio.ControllerPrinterLink`, then `codesign --verify --deep
 --strict`), installation and pinning are separate reviewed steps.
 
 
-## PolyformSlicer Companion v0.1 Beta
+## Polyform Slicer Companion v0.1 Beta
 
 Design: `companion-mom-easy-20261114/DESIGN.md` (owner notes). Opening the app
 in `/Applications` or `~/Applications` gets an identity and its own relay route
 by itself (`fresh_install --action prepare-identity`, `CompanionRelayEnrollment`)
 and shows a 6-digit code. Nothing on the Mac asks for a printer, a code or a
-file. PolyformSlicer on iPhone or iPad uses that same six-digit code or scans the QR
+file. Polyform Slicer on iPhone or iPad uses that same six-digit code or scans the QR
 on the Mac. The devices must be on the same local network during pairing.
 The mobile app pairs with pairing protocol v3 (`StudioPairingServerV3.swift`,
 `StudioPairingHandoff.swift`, shared byte for byte with the iPad; golden

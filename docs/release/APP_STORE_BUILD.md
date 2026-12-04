@@ -1,4 +1,4 @@
-# PolyformSlicer for the App Store
+# Polyform Slicer for the App Store
 
 This branch contains the application source for iPad and iPhone version 1.1.0, build 124.61. The [source prerelease](RELEASE_NOTES.md) continues to identify the broader project and Companion packages as v0.1 Beta.
 

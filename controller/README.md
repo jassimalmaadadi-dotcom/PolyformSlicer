@@ -1,4 +1,4 @@
-# PolyformSlicer Companion v0.1 Beta
+# Polyform Slicer Companion v0.1 Beta
 
 The Mac and Windows packages use the release label derived from the root
 `VERSION` file. The Mac bundle uses an independent build number. The

@@ -1,10 +1,10 @@
-# PolyformSlicer v0.1 Beta
+# Polyform Slicer v0.1 Beta
 
 **Release tag** `v0.1.0-beta`
 
 **Beta status** · Source prerelease.
 
-PolyformSlicer brings project preparation, slicing and toolpath preview to iPad. Its iPhone interface provides printer monitoring and controls. The Mac and Windows Companions pair with a mobile device using one code and support local and non-local access.
+Polyform Slicer brings project preparation, slicing and toolpath preview to iPad. Its iPhone interface provides printer monitoring and controls. The Mac and Windows Companions pair with a mobile device using one code and support local and non-local access.
 
 ## Included workflows
 

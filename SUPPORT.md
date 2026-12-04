@@ -1,12 +1,12 @@
-# PolyformSlicer Support
+# Polyform Slicer Support
 
-PolyformSlicer prepares and slices 3D printing projects on iPad. On iPhone it monitors and controls compatible printers. The apps require iPadOS 26 or iOS 26 or later.
+Polyform Slicer prepares and slices 3D printing projects on iPad. On iPhone it monitors and controls compatible printers. The apps require iPadOS 26 or iOS 26 or later.
 
 ## Get started
 
 - **iPad.** Import a model or open a project in Prepare. Set the printer and materials, slice the plate, then check Preview before exporting or printing.
 - **iPhone.** Open Printer and choose a local connection. Put the supported printer in LAN Only and Developer Mode, then follow the setup prompts on the same network.
-- **Non-local connection.** This optional setup needs a separate Companion on the printer's network and a configured relay. Consult the [project documentation](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer) for current Companion setup and availability.
+- **Non-local connection.** To reach your printer from another network, leave Polyform Slicer Companion running on a Mac or Windows PC on the printer's network. Consult the [project documentation](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer) for current Companion setup and availability.
 
 Printer and firmware support determine which controls appear.
 
