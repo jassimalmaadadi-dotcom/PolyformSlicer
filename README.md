@@ -1,15 +1,19 @@
-# PolyformSlicer
+<a name="polyformslicer"></a>
 
-PolyformSlicer is a landscape iPad slicer and a companion iPhone app for Bambu printers. On iPad you can open an editable 3MF, arrange and modify the parts, adjust process and filament settings, slice on the device, and inspect the resulting toolpaths. On iPhone you can monitor and control a supported printer. The phone opens the printer interface directly.
+# Polyform Slicer
 
-## Download PolyformSlicer Companion
+Polyform Slicer is a landscape iPad slicer and a companion iPhone app for Bambu printers. On iPad you can open an editable 3MF, arrange and modify the parts, adjust process and filament settings, slice on the device, and inspect the resulting toolpaths. On iPhone you can monitor and control a supported printer. The phone opens the printer interface directly.
 
-Use the Companion beta with PolyformSlicer 1.1.0 (124.69) on iPad or iPhone.
+<a name="download-polyformslicer-companion"></a>
 
-- **Apple silicon Mac, macOS 14 or later.** Unzip the download, move **PolyformSlicer Companion** to **Applications**, and open it. [Download Mac Companion build 25](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-macOS-arm64-build25.zip)
-- **Windows 11 x64.** Run Setup, or extract the entire portable ZIP before opening Companion. This beta is unsigned, so Windows may show **Unknown publisher**. [Download Windows Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64.zip)
+## Download Polyform Slicer Companion
 
-The release page includes the matching source archives, checksums, and setup instructions. [Companion releases](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases)
+Use the Polyform Slicer Companion beta with Polyform Slicer 1.1.0 (124.69) on iPad or iPhone.
+
+- **Apple silicon Mac, macOS 14 or later.** Unzip the download, move the app to **Applications**, and open it. [Download Polyform Slicer Companion for Mac (build 25)](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-macOS-arm64-build25.zip)
+- **Windows 11 x64.** Run Setup, or extract the entire portable ZIP before opening Companion. This beta is unsigned, so Windows may show **Unknown publisher**. [Download Polyform Slicer Companion for Windows](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64.zip)
+
+The release page includes the matching source archives, checksums, and setup instructions. [Polyform Slicer Companion releases](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases)
 
 ## Platforms
 
@@ -17,8 +21,8 @@ The release page includes the matching source archives, checksums, and setup ins
 | --- | --- | --- |
 | iPad app | iPadOS 26 or later, landscape | Project library, Prepare, Preview, Print review and Device |
 | iPhone app | iOS 26 or later | Printer status, camera, files, temperatures, fans, materials and supported printer controls |
-| Mac Companion | Apple silicon Mac, macOS 14 or later | Pairing, local printer communication and non-local access |
-| Windows Companion | Windows 11 x64 | Per-user desktop Companion with pairing, printer communication and non-local access |
+| Polyform Slicer Companion for Mac | Apple silicon Mac, macOS 14 or later | Pairing, local printer communication and non-local access |
+| Polyform Slicer Companion for Windows | Windows 11 x64 | Per-user desktop Companion with pairing, printer communication and non-local access |
 | Relay | Cloudflare Workers and Durable Objects | Connects a paired phone or tablet to its Companion across networks |
 
 The iPhone and iPad share an Apple app target. The independent source release number appears alongside platform-specific versions used for upgrades.
