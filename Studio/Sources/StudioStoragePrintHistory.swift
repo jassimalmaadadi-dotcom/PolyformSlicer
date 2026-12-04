@@ -38,7 +38,7 @@ import PrinterFileTransfer
     private(set) var records: [Record] = []
     private(set) var issue: String?
     private let url: URL?
-    nonisolated static let unavailable = "Studio couldn't read or save the stored-file print history. No new print will be sent."
+    nonisolated static let unavailable = "Polyform Slicer couldn't read or save the stored-file print history. No new print will be sent."
     static var applicationURL: URL {
         let environment = ProcessInfo.processInfo.environment
         let root: URL
@@ -64,7 +64,7 @@ import PrinterFileTransfer
             for index in records.indices where ["sending", "accepted"].contains(records[index].state)
                 && !records[index].dismissed {
                 records[index].state = "uncertain"
-                records[index].detail = "Studio closed before this print was checked. Check the printer; the command will not be sent again."
+                records[index].detail = "Polyform Slicer closed before this print was checked. Check the printer; the command will not be sent again."
                 records[index].acknowledged = false
                 changed = true
             }

@@ -76,8 +76,8 @@ struct StudioCameraSetupSheet: View {
                 : ("Not ready yet", "Open Connection to see what needs attention.", "Connection")
         case .pair:
             return StudioPhoneLaunch.isPhone
-                ? ("Set up camera access", "Set up your printer on Wi-Fi or pair with PolyformSlicer Companion for non-local viewing.", "Connection")
-                : ("Connect your computer", "Open Studio Companion on your computer. Use its existing six-digit pairing code to connect your iPad.", "Connect a computer")
+                ? ("Set up camera access", "Set up your printer on Wi-Fi or pair with Polyform Slicer Companion for non-local viewing.", "Connection")
+                : ("Connect your computer", "Open Polyform Slicer Companion on your computer. Use its existing six-digit pairing code to connect your iPad.", "Connect a computer")
         }
     }
 
@@ -102,7 +102,7 @@ struct StudioCameraSetupSheet: View {
                 }.studioFormRow()
                 if next != .view {
                     Section {
-                        Text("Turn on LAN-only Liveview on the printer and close other camera viewers. For a non-local connection, keep Studio Companion running on your computer.")
+                        Text("Turn on LAN-only Liveview on the printer and close other camera viewers. For a non-local connection, keep Polyform Slicer Companion running on your computer.")
                             .studioFont(.body).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("camera.setup.beforeViewing")
                     } header: { StudioFormHeader("Before viewing") }.studioFormRow()

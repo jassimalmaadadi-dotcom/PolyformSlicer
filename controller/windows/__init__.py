@@ -1,1 +1,1 @@
-"""PolyformSlicer Companion for the Windows user session."""
+"""Polyform Slicer Companion for the Windows user session."""

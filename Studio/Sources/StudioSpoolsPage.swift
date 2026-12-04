@@ -83,7 +83,7 @@ struct StudioSpoolsPage: View {
                 .accessibilityIdentifier("spools.confirmRemove")
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("Studio forgets this spool and how much is left on it. Nothing changes on the printer.")
+            Text("Polyform Slicer forgets this spool and how much is left on it. Nothing changes on the printer.")
         }
         .studioNotice(inventory.issue, tone: .failure, identifier: "spools.issue")
         .accessibilityIdentifier("spools.page")
@@ -264,7 +264,7 @@ struct StudioSpoolDetail: View {
             .accessibilityIdentifier("spool.detail.confirmRemove")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Studio forgets this spool and how much is left on it. Nothing changes on the printer.")
+            Text("Polyform Slicer forgets this spool and how much is left on it. Nothing changes on the printer.")
         }
         .task { if choices == nil { choices = await filamentChoices() } }
         .studioNotice(inventory.issue, tone: .failure, identifier: "spools.issue")

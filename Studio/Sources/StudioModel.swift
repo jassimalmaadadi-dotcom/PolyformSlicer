@@ -515,7 +515,7 @@ private enum StudioRecoveryProject {
     @Published private(set) var packagePickerPresentedID: UUID?
     @Published private(set) var needsDocumentRefresh = false
     private var openCommitUnresolved = false
-    private static let unresolvedOpenMessage = "The active project could not be confirmed. Close and reopen PolyformSlicer before editing or saving."
+    private static let unresolvedOpenMessage = "The active project could not be confirmed. Close and reopen Polyform Slicer before editing or saving."
     /// A settings read failed after the core had already changed. The next edit
     /// reads them again before it builds on what is on screen.
     private var settingsRefreshPending = false
@@ -1532,7 +1532,7 @@ private enum StudioRecoveryProject {
     private func reportInterruptedSlice() {
         guard FileManager.default.fileExists(atPath: interruptedSliceMarker.path) else { return }
         try? FileManager.default.removeItem(at: interruptedSliceMarker)
-        error = "Slicing stopped when Studio closed. Slice again."
+        error = "Slicing stopped when Polyform Slicer closed. Slice again."
     }
 
     func choices(printer: String, process: String = "") async -> ProfileCatalogState? {
@@ -6872,7 +6872,7 @@ private enum StudioRecoveryProject {
     /// a suspended slice resumes in the foreground. If iPadOS later closes
     /// Studio instead, the next launch says so (reportInterruptedSlice).
     private func backgroundTimeExpired() {
-        if slicing { status = "Slicing pauses while Studio is in the background…" }
+        if slicing { status = "Slicing pauses while Polyform Slicer is in the background…" }
         releaseBackgroundTime()
     }
     private func releaseBackgroundTime() {
@@ -7416,13 +7416,13 @@ private enum StudioRecoveryProject {
         guard settingDefinitions.isEmpty else { return }
         let response = try await command(["command": "settings_schema"])
         guard let value = response["schema"] as? [String: Any] else {
-            throw StudioProblem.message("Settings couldn't load. Reinstall Studio.")
+            throw StudioProblem.message("Settings couldn't load. Reinstall Polyform Slicer.")
         }
         let encoded = try JSONSerialization.data(withJSONObject: value)
         // Decoding ~1,000 definitions is the slow part: off the main actor.
         let schema = try await Task.detached(priority: .userInitiated) { try JSONDecoder().decode(StudioSettingsSchema.self, from: encoded) }.value
         guard (1...2).contains(schema.version), !schema.definitions.isEmpty else {
-            throw StudioProblem.message("Settings couldn't load. Reinstall Studio.")
+            throw StudioProblem.message("Settings couldn't load. Reinstall Polyform Slicer.")
         }
         settingDefinitions = schema.definitions
         let scopes = response["model_scopes"] as? [String: Any] ?? [:]
@@ -7800,7 +7800,7 @@ struct StudioImportNote: Equatable, Identifiable, Sendable {
     /// Why settings are listed at all, for a note that left some out or reset them.
     var explanation: String? {
         if settings.contains(where: { $0.change == .preservedUnapplied }) {
-            return "PolyformSlicer keeps these settings in the project file. Review them in the slicer that created the file if they matter to your print."
+            return "Polyform Slicer keeps these settings in the project file. Review them in the slicer that created the file if they matter to your print."
         }
         guard settings.contains(where: { $0.change != .fromPresets }) else { return nil }
         return "Bambu Studio adds and changes settings between versions. These settings couldn't be used as saved."

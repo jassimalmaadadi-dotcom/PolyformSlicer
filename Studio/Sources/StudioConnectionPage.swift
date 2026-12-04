@@ -413,9 +413,9 @@ private struct StudioPrinterFinderEmpty: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(finder.unavailable ? "Connect this " + StudioDeviceWord.name + " to your Wi-Fi first."
-                 : finder.blocked ? "Studio needs to see your Wi-Fi." : "No new printer found.")
+                 : finder.blocked ? "Polyform Slicer needs to see your Wi-Fi." : "No new printer found.")
                 .font(.system(.body, weight: .medium)).foregroundStyle(StudioColor.textPrimary)
-            Text(finder.blocked ? "In Settings, turn on Local Network for Studio. Studio looks again when you come back."
+            Text(finder.blocked ? "In Settings, turn on Local Network for Polyform Slicer. Polyform Slicer looks again when you come back."
                  : "Check that the printer is switched on and on the same Wi-Fi as this " + StudioDeviceWord.name + ".")
                 .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -656,7 +656,7 @@ enum StudioPrinterSetupHelp {
             case .needsPrinterSetup: return "Add your printer’s details to finish setup."
             case .needsAttention:
                 return device.message ?? controller.message ??
-                    "Studio couldn’t reach your computer. Make sure Studio Companion is running."
+                    "Polyform Slicer couldn’t reach your computer. Make sure Polyform Slicer Companion is running."
             }
         } catch { return error.localizedDescription }
     }
@@ -693,7 +693,7 @@ enum StudioConnectionPresentation {
             if connection.detail == .companion {
                 return printerMessage ?? "Printer monitoring stopped. Tap Connect to retry it."
             }
-            return printerMessage ?? macMessage ?? "Studio lost its line to the printer. Tap Connect to try again."
+            return printerMessage ?? macMessage ?? "Polyform Slicer lost its line to the printer. Tap Connect to try again."
         case .disconnected: return printerMessage ?? macMessage
         }
     }
@@ -1936,7 +1936,7 @@ struct StudioConnectionManual: View {
             if device.endpoint != nil || attempted { progress }
             if !further {
             VStack(spacing: 2) {
-                Button("Use a setup file from Studio Companion…") { importing = true }
+                Button("Use a setup file from Polyform Slicer Companion…") { importing = true }
                     .foregroundStyle(StudioColor.textSecondary).frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
                     .disabled(applying).accessibilityIdentifier("remote.importPairing")
                 if !StudioPhoneLaunch.isPhone || device.endpoint != nil {

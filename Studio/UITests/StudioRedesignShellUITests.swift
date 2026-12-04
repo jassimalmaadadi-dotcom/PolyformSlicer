@@ -49,12 +49,12 @@ import UIKit
         continueAfterFailure = false
         let app = launch()
         app.buttons["document.actions"].tap()
-        let about = app.buttons["About PolyformSlicer"]
+        let about = app.buttons["About Polyform Slicer"]
         XCTAssertTrue(about.waitForExistence(timeout: 10))
         about.tap()
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
-        let version = alert.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "PolyformSlicer ", " · Build ")).firstMatch
+        let version = alert.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "Polyform Slicer ", " · Build ")).firstMatch
         XCTAssertTrue(version.exists, "About shows both the installed version and build")
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "GNU AGPL v3")).firstMatch.exists)
         XCTAssertTrue(alert.buttons["View license"].exists)

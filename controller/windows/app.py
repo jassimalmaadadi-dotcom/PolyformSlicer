@@ -20,7 +20,7 @@ from .host import Host, pairing_history_complete
 from .pairing import Invitation, PairingError, Pake, valid_printer
 from .vault import Vault, instance
 
-TITLE = "PolyformSlicer Companion"
+TITLE = "Polyform Slicer Companion"
 BG, PANEL, EDGE = "#1b1b20", "#232329", "#393941"
 TEXT, MUTED, ORANGE, GREEN = "#eeedf0", "#aaaab3", "#ff985a", "#8bd8b2"
 FAILURES = {
@@ -28,7 +28,7 @@ FAILURES = {
     "code_used": "This code has used all three attempts. Wait briefly and create a new code.",
     "local_network": "No local network was available. Connect this PC to the same network as your device.",
     "pairing_interrupted": "The device disconnected before setup finished. Try pairing again.",
-    "needs_printer": "Select a printer in PolyformSlicer or connect one on this PC.",
+    "needs_printer": "Select a printer in Polyform Slicer or connect one on this PC.",
     "needs_switch": "Confirm the change of printer on your device and try again.",
     "printer_refused": "The printer refused the access code. Check the code shown on the printer.",
     "printer_unreachable": "The printer could not be verified. Check its address and network connection.",
@@ -51,18 +51,19 @@ def startup(enabled=None):
     import winreg
     name = "PolyformSlicerCompanion"
     key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    launcher = Path(sys.argv[0]).resolve().with_name("Polyform Slicer Companion.exe")
+    command = subprocess.list2cmdline([str(launcher), "--startup"])
     if enabled is None:
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
-                return bool(winreg.QueryValueEx(key, name)[0])
+                return winreg.QueryValueEx(key, name)[0].casefold() == command.casefold()
         except FileNotFoundError:
             return False
-    launcher = Path(sys.argv[0]).resolve().with_name("PolyformSlicer Companion.exe")
     if enabled and not launcher.is_file():
         raise OSError("portable_launcher_missing")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
         if enabled:
-            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, subprocess.list2cmdline([str(launcher), "--startup"]))
+            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, command)
         else:
             try:
                 winreg.DeleteValue(key, name)
@@ -169,19 +170,20 @@ class CompanionWindow:
                    wraplength=544).pack(anchor="w", pady=(9, 0))
 
     def show_welcome(self):
-        self.layout("welcome", 0, "Connect your printer", "Pair through PolyformSlicer on an iPhone or iPad, "
+        self.layout("welcome", 0, "Connect your printer", "Pair through Polyform Slicer on an iPhone or iPad, "
                     "or find a printer on this PC.")
         self.show_device_rows()
         self.button(self.actions, "Find a printer", self.show_discovery)
 
     def show_pairing(self, device):
         if device:
-            path = "Settings → Connection" if device == "iPad" else "Printer → Set up or Connection"
-            instructions = f"On your {device}, open {path} in PolyformSlicer"
+            path = "Settings → Printers" if device == "iPad" else "Tools → Printers"
+            instructions = f"On your {device}, open {path} in Polyform Slicer"
         else:
-            instructions = "On iPad, open Settings → Connection. On iPhone, open Printer → Set up or Connection"
+            instructions = "On iPad, open Settings → Printers. On iPhone, open Tools → Printers"
         self.layout("pair", 0, f"Pair {device}" if device else "Pair another device",
-                    instructions + ", choose Pair a computer, and enter the six-digit code below.")
+                    instructions + ". Tap Connection or your saved printer. Choose Set up non-local access for an existing "
+                    "printer or Non-local connection for a new setup, then enter the six-digit code below.")
         self.label(self.card, "Pairing code", background=PANEL, weight="bold").pack(anchor="w")
         self.code.set("··· ···")
         self.expiry.set("Preparing a secure connection…")
@@ -613,9 +615,9 @@ class CompanionWindow:
             self.save_settings()
             self.show_ready()
             if name == "paired" and not value:
-                self.status.set("Setup was delivered. Open PolyformSlicer to confirm the connection.")
+                self.status.set("Setup was delivered. Open Polyform Slicer to confirm the connection.")
             elif name == "paired":
-                self.status.set("Setup confirmed. Open PolyformSlicer to check the connection.")
+                self.status.set("Setup confirmed. Open Polyform Slicer to check the connection.")
         elif name == "revoked":
             self.paired_devices = set()
             self.printer_fleet = {}

@@ -16,6 +16,8 @@ if os.name == "nt":
     import win32file
     import win32security
 
+# The previous Windows release used this DPAPI description and storage directory.
+# Both are stable installation identifiers independent of the displayed product name.
 VAULT_DESCRIPTION = "PolyformSlicer Companion"
 MOVEFILE_WRITE_THROUGH = 0x8  # WinBase.h, omitted by win32con in pywin32 312.
 

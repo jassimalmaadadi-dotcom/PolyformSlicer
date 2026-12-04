@@ -56,7 +56,7 @@ struct StudioBridgePrintJob: Decodable, Equatable, Sendable {
         case "failed":
             return "Nothing was printed. " + (error.map { "Reason: \(Self.reason($0, code: return_code))." } ?? "")
         case "uncertain":
-            return "The job may have reached the printer, but its result is unknown. Check the printer's screen or Bambu Handy before sending again; Studio will not resend it."
+            return "The job may have reached the printer, but its result is unknown. Check the printer's screen or Bambu Handy before sending again; Polyform Slicer will not resend it."
         default: return nil
         }
     }

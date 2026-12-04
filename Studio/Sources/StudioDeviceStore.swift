@@ -2341,9 +2341,9 @@ enum StudioLANCommandError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .identityMonitoring: return "Waiting to identify this printer before changing it."
-        case .unsupportedTopology: return "This printer is not yet supported for changes in Studio."
+        case .unsupportedTopology: return "This printer is not yet supported for changes in Polyform Slicer."
         case .printerUpdating: return "The printer is updating, or waiting for you to confirm an update on its screen."
-        case .notConnected: return "Studio isn’t connected to the printer."
+        case .notConnected: return "Polyform Slicer isn’t connected to the printer."
         case .sendFailed: return "The command couldn't be sent to the printer."
         case .timeout: return "The printer didn't answer in time."
         }

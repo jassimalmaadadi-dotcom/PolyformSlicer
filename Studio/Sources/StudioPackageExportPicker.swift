@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Saves an independent copy under Files > On My iPad > PolyformSlicer > Exports.
+/// Saves an independent copy under Files > On My iPad > Polyform Slicer > Exports.
 /// Publish only after the complete copy exists and never replace an older export.
 enum StudioLocalFilesExport {
     nonisolated static func save(_ source: URL, named name: String, to directory: URL) throws -> URL {
@@ -65,7 +65,7 @@ struct StudioPackageExportDestination: View {
                 TextField("File name", text: $name)
                     .textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
                     .accessibilityLabel("File name").accessibilityIdentifier("export.filename")
-                Text(folder?.lastPathComponent ?? "On My iPad › PolyformSlicer › Exports")
+                Text(folder?.lastPathComponent ?? "On My iPad › Polyform Slicer › Exports")
                     .studioFont(.body).foregroundStyle(StudioColor.textSecondary)
                     .accessibilityIdentifier("export.destination")
                 Button("Choose another folder…") { choosingLocation = true }

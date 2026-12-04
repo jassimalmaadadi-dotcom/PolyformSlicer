@@ -363,7 +363,7 @@ struct StudioPrintSheet: View {
 
     private var projectPrintModelProblem: String? {
         guard !projectPrintModelQualified, let reportedPrinterModel else { return nil }
-        return "Studio hasn’t verified sending sliced projects to \(reportedPrinterModel). You can save the sliced file."
+        return "Polyform Slicer hasn’t verified sending sliced projects to \(reportedPrinterModel). You can save the sliced file."
     }
     /// gcode_state stays IDLE while the printer loads filament or answers another command.
     private var printerOperationInFlight: String? {
@@ -537,7 +537,7 @@ struct StudioPrintSheet: View {
             Button("I've confirmed — clear warning") { lan.acknowledge(pending.id); directAcknowledgement = nil }
                 .accessibilityIdentifier("print.sheet.acknowledge.confirm")
         } message: { pending in
-            Text("On the printer that received “\(pending.taskName)”, confirm this job is no longer printing or waiting to start. Cancel it there if needed. An idle screen alone does not confirm cancellation. This only clears Studio's warning; it sends no printer command.")
+            Text("On the printer that received “\(pending.taskName)”, confirm this job is no longer printing or waiting to start. Cancel it there if needed. An idle screen alone does not confirm cancellation. This only clears Polyform Slicer's warning; it sends no printer command.")
         }
         .alert("Clear the old command?", isPresented: $confirmsClearMotion) {
             Button("Cancel", role: .cancel) {}
@@ -944,7 +944,7 @@ struct StudioPrintSheet: View {
                 }
             }
             DisclosureGroup("How to connect", isExpanded: $showsConnectHelp) {
-                Text("Studio remembers your printer and Mac and switches between local and non-local connections automatically.")
+                Text("Polyform Slicer remembers your printer and Mac and switches between local and non-local connections automatically.")
                     .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, StudioSpace.x4)

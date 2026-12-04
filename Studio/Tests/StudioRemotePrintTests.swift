@@ -333,7 +333,7 @@ import XCTest
         XCTAssertEqual(job.state, .uncertain)
         XCTAssertTrue(job.needsMacAcknowledgement)
         XCTAssertFalse(job.wantsMacLookup)
-        XCTAssertEqual(job.reason, "Studio Companion on your computer restarted.")
+        XCTAssertEqual(job.reason, "Polyform Slicer Companion on your computer restarted.")
         XCTAssertTrue(job.detail?.contains("Nothing will be resent") == true)
 
         printer.acknowledge(id)
@@ -393,8 +393,8 @@ import XCTest
         let printer = StudioLANPrinter(storageRoot: root)
         XCTAssertEqual(printer.jobs.map(\.route), [.direct, .direct, .viaMac, .viaMac, .viaMac, .viaMac])
         XCTAssertEqual(printer.jobs.map(\.state), [.failed, .uncertain, .failed, .uncertain, .uploading, .sent])
-        XCTAssertEqual(printer.jobs[0].reason, "Studio closed during the upload.", "Direct recovery is unchanged")
-        XCTAssertEqual(printer.jobs[1].reason, "Studio closed before the print's start was confirmed. Check the printer's screen.")
+        XCTAssertEqual(printer.jobs[0].reason, "Polyform Slicer closed during the upload.", "Direct recovery is unchanged")
+        XCTAssertEqual(printer.jobs[1].reason, "Polyform Slicer closed before the print's start was confirmed. Check the printer's screen.")
         XCTAssertTrue(printer.jobs[2].reason?.contains("Nothing was sent to the printer") == true)
         XCTAssertNil(printer.jobs[3].macState)
         XCTAssertTrue(printer.jobs[3].wantsMacLookup, "A POST that may have gone out is read back, never resent")
@@ -484,7 +484,7 @@ import XCTest
         XCTAssertEqual(link.remotePrintReadiness.reason, "Your computer isn't connected right now.")
         link.remotePrintStatusIsFresh = true; link.connected = false
         XCTAssertFalse(link.remotePrintReadiness.isReady, "No client: not connected")
-        XCTAssertEqual(FakeMacLink(lan: nil).remotePrintReadiness.reason, "Studio Companion on your computer can't print over its network link yet.")
+        XCTAssertEqual(FakeMacLink(lan: nil).remotePrintReadiness.reason, "Polyform Slicer Companion on your computer can't print over its network link yet.")
         XCTAssertEqual(FakeMacLink(lan: .unreadableSection).remotePrintReadiness.reason, "Your computer's print status couldn't be read.")
         for (helper, reason) in [("credential_unavailable", "On your computer, open Studio Mac Print Sender and enter the printer's access code."),
                                  ("starting", "Your computer's printer link is starting."),
@@ -865,14 +865,14 @@ import XCTest
         XCTAssertEqual(link.remotePrintReadinessForPrinter(printerSHA),
                        .ready(controllerID: link.controllerID, sessionID: link.sessionID))
         XCTAssertEqual(link.remotePrintReadinessForPrinter(nil).reason,
-                       "Studio doesn't know which printer the filaments were matched against. Open the printer on the Device tab, then open this sheet again.")
+                       "Polyform Slicer doesn't know which printer the filaments were matched against. Open the printer on the Device tab, then open this sheet again.")
         let otherPrinter = StudioRemotePrintPolicy.printerSerialSHA256("01P00C470100002")
         XCTAssertEqual(link.remotePrintReadinessForPrinter(otherPrinter).reason,
                        "Your computer prints to a different printer than the one the filaments were matched against.")
         let silent = FakeMacLink(lan: StudioControllerLanPrintStatus(enabled: true, helper: "ready", blocking_job_id: nil,
                                                                      blocking_state: nil, active: nil))
         XCTAssertEqual(silent.remotePrintReadinessForPrinter(printerSHA).reason,
-                       "Your computer didn't say which printer it prints to, so Studio can't check that it's this printer. Update PolyformSlicer Companion on your computer.")
+                       "Your computer didn't say which printer it prints to, so Polyform Slicer can't check that it's this printer. Update Polyform Slicer Companion on your computer.")
         XCTAssertTrue(silent.remotePrintReadiness.isReady, "The controller itself is fine; only the printer is unknown")
         let off = FakeMacLink(lan: StudioControllerLanPrintStatus(enabled: false, helper: "ready", blocking_job_id: nil,
                                                                   blocking_state: nil, active: nil, printer_serial_sha256: printerSHA))

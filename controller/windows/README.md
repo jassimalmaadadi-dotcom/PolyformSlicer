@@ -1,12 +1,12 @@
-# PolyformSlicer Companion v0.1 Beta for Windows
+# Polyform Slicer Companion v0.1 Beta for Windows
 
-Run the supplied unsigned x64 Setup file on a Windows 11 x64 PC, then open **PolyformSlicer Companion** from Start. Windows may display an unknown-publisher notice. The app identifies itself as Companion v0.1 Beta (124.69).
+Download the **unsigned Windows x64 Setup** asset from the Polyform Slicer 1.1.0 beta release. Close any running Companion before updating. Setup can replace the installed 124.69 release and keeps its saved printers, device pairings and sign-in preference. Run Setup on a Windows 11 x64 PC, then open **Polyform Slicer Companion** from Start. Windows may display an unknown-publisher notice. The installed app identifies itself as Companion v0.1 Beta (124.70). [Release downloads and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12470)
 
-For a portable build, extract the entire ZIP to a folder owned by your Windows account and open `PolyformSlicer Companion.exe` beside its runtime. Both distributions include Python and the app dependencies.
+For a portable build, extract the entire ZIP to a folder owned by your Windows account and open `Polyform Slicer Companion.exe` beside its runtime. Both distributions include Python and the app dependencies. If you keep a portable copy in a new location, turn on **Start when I sign in** in the new copy to use it at login.
 
-Choose **Pair iPad** or **Pair iPhone** on the PC. On iPad, open **Settings → Connection**. On iPhone, open **Printer** and tap **Set up** or **Connection**. Choose **Pair a computer** and enter the six digits. Keep both devices on the same private network. The app can accept an existing printer from the mobile device or find one on the local network. For manual setup, the printer screen provides its IP address, serial number and access code. Windows Firewall must allow Companion’s bundled interpreter on your private network for local pairing.
+Choose **Pair iPad** or **Pair iPhone** on the PC. Open **Settings** on iPad or **Tools** on iPhone. Under **Printers**, choose **Connection** or the saved printer. Choose **Set up non-local access** for an existing printer or **Non-local connection** for a new setup, then enter the six digits. Keep both devices on the same private network. The app can accept an existing printer from the mobile device or find one on the local network. For manual setup, the printer screen provides its IP address, serial number and access code. Windows Firewall must allow Companion’s bundled interpreter on your private network for local pairing.
 
-Once set up, **Start when I sign in** is optional. Closing the window minimizes a running Companion. Use **Stop Companion** to stop serving the phone or tablet, then close the window to exit. The iPad and iPhone rows show **Connected** during communication and **Paired · Offline** when a previously confirmed device is away. On older setups, open PolyformSlicer on each device once to confirm its pairing with this PC. To add or replace a device, choose **Pair another device**. It appears on the main screen when neither device row offers **Pair**, and in **Connection details** otherwise. Open **Connection details** to see all saved printers, their status, which printer each device selected, and whether non-local access is ready. Printers remain listed when updates stop. A dash in **Selected on** means Companion has no current selection to show for that printer. Keep-awake is active only while the app is serving. **Sign out devices** rotates the two Companion credentials so paired devices need a new code to use this PC.
+Once set up, **Start when I sign in** is optional. Closing the window minimizes a running Companion. Use **Stop Companion** to stop serving the phone or tablet, then close the window to exit. The iPad and iPhone rows show **Connected** during communication and **Paired · Offline** when a previously confirmed device is away. On older setups, open Polyform Slicer on each device once to confirm its pairing with this PC. To add or replace a device, choose **Pair another device**. It appears on the main screen when neither device row offers **Pair**, and in **Connection details** otherwise. Open **Connection details** to see all saved printers, their status, which printer each device selected, and whether non-local access is ready. Printers remain listed when updates stop. A dash in **Selected on** means Companion has no current selection to show for that printer. Keep-awake is active only while the app is serving. **Sign out devices** rotates the two Companion credentials so paired devices need a new code to use this PC.
 
 The host supports Companion v3 one-code onboarding, Bambu SSDP discovery, vendor-anchored MQTT telemetry, resumable artifact uploads and the existing guarded LAN print and printer file workflows. The v3 WSS relay carries paired controller and printer connections. The mobile Camera button uses the printer’s own validated RTSPS endpoint for a compatible camera, directly at home or through the Companion when away.
 
@@ -14,16 +14,16 @@ The selected main printer uses the full controller workflow. Each iPad or iPhone
 
 Setup values and access codes are encrypted by Windows DPAPI for the signed-in user. The app uses a private ACL under the user’s local application data. Pairing sessions are ephemeral and the application does not keep the six-digit code. The package includes a checksum manifest. The ZIP hash should be checked separately through a trusted copy of the build receipt.
 
-The installation includes the project license, Windows runtime notices, the matching source archive information and the source of the bundled zeroconf library. [Project license](../../LICENSE) · [Windows runtime notices](RUNTIME-NOTICES.md) · [Corresponding source](CORRESPONDING-SOURCE.md)
+The installation includes the project license, Windows runtime notices, the matching project source URL and the source of the bundled zeroconf library. [Project license](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/v1.1.0-beta.12470/LICENSE) · [Windows runtime notices](RUNTIME-NOTICES.md) · [Corresponding source](CORRESPONDING-SOURCE.md)
 
 ## Run the packaged offline checks
 
 From PowerShell in the extracted folder:
 
 ```powershell
-$check = Start-Process ".\PolyformSlicer Companion.exe" -ArgumentList "--self-test" -Wait -PassThru
+$check = Start-Process ".\Polyform Slicer Companion.exe" -ArgumentList "--self-test" -Wait -PassThru
 $check.ExitCode
-Get-ChildItem "$env:TEMP\PolyformSlicer-Companion-self-test-*.json" |
+Get-ChildItem "$env:TEMP\Polyform-Slicer-Companion-self-test-*.json" |
   Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-Content
 ```
 
@@ -62,5 +62,5 @@ offline checks.
 python controller/windows/build.py --python /path/to/python --wheels /path/to/wheels \
   --openssl /path/to/openssl-3.5.9 --toolchain /path/to/llvm-mingw/bin \
   --icon controller/windows/Resources/CompanionIcon.png --relay-host relay.example.test \
-  --output /path/to/PolyformSlicer-Companion-v0.1-Beta-Windows-x64.zip
+  --output /path/to/Polyform-Slicer-Companion-Windows-x64.zip
 ```

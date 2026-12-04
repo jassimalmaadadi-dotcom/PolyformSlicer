@@ -7,7 +7,7 @@ enum StudioPairingError: Error, LocalizedError, Equatable {
     case invalidInvitation, expired, unavailable, refused, invalidResponse, timedOut, cancelled
     var errorDescription: String? {
         switch self {
-        case .invalidInvitation: return "Enter the six-digit code shown in Studio Companion."
+        case .invalidInvitation: return "Enter the six-digit code shown in Polyform Slicer Companion."
         case .expired: return "This pairing code expired. Create a new one on your computer."
         case .unavailable: return "Pairing couldn't start. Keep your iPad and computer on the same local network."
         case .refused, .invalidResponse: return "Pairing couldn't be checked. Check the code or create a new one on your computer."

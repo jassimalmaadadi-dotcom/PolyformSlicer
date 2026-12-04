@@ -16,7 +16,7 @@ enum StudioSkipObjectsError: Error, Equatable, LocalizedError {
         case .jobChanged: return "The printer job or connection changed. Read the current objects again."
         case .unsupportedPrinter: return "This printer has not reported support for skipping objects and reading the current project."
         case .unsupportedJob: return "Objects can only be skipped during an ordinary running or paused 3D print."
-        case .metadataUnavailable: return "The current print's object list is unavailable. Studio will not use objects from the open project."
+        case .metadataUnavailable: return "The current print's object list is unavailable. Polyform Slicer will not use objects from the open project."
         case .invalidMetadata: return "The current print's object information could not be verified."
         case .labelsDisabled: return "This print was sliced without object labels and cannot skip individual objects."
         case .tooManyObjects: return "Skipping is supported for at most 64 objects on one plate."
@@ -28,7 +28,7 @@ enum StudioSkipObjectsError: Error, Equatable, LocalizedError {
         case .alreadySkipped: return "A selected object is already skipped. Review the current selection."
         case .wouldStopPrint: return "Skipping every remaining object stops the job. Use Stop print instead."
         case .unresolved: return "The previous skip request is still unconfirmed. Refresh the printer status before making another request."
-        case .historyUnavailable: return "Studio couldn't read or save the previous skip requests. No new skip command will be sent."
+        case .historyUnavailable: return "Polyform Slicer couldn't read or save the previous skip requests. No new skip command will be sent."
         }
     }
 }

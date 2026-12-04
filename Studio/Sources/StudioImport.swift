@@ -46,7 +46,7 @@ enum StudioImportFile {
     /// library and pictures, a glTF's buffers and pictures.
     static let companionExtensions: Set<String> = ["mtl", "bin", "png", "jpg", "jpeg"]
     /// The one sentence for a file Studio can't open.
-    static let supportedFormats = "Studio opens 3MF, STL, STEP, OBJ, AMF, SVG, glTF, FBX, USD, PLY and Alembic files."
+    static let supportedFormats = "Polyform Slicer opens 3MF, STL, STEP, OBJ, AMF, SVG, glTF, FBX, USD, PLY and Alembic files."
 
     /// Desktop's preview-only G-code: .gcode files, whoever declared the type.
     static let gcodeTypes: [UTType] = {

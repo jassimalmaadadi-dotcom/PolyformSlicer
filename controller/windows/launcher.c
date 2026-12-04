@@ -33,6 +33,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         }
     }
     MessageBoxW(NULL, L"Companion could not start. Extract the full folder again and open its application.",
-                L"PolyformSlicer Companion", MB_OK | MB_ICONERROR);
+                L"Polyform Slicer Companion", MB_OK | MB_ICONERROR);
     return 1;
 }

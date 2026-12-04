@@ -1,5 +1,11 @@
 # Changelog
 
+## Apple 1.1.0 build 124.70 · Mac Companion build 26
+
+- Standardize the app names as Polyform Slicer and Polyform Slicer Companion.
+- Keep saved pairing and printer setup when updating Companion for Mac or Windows.
+- Provide matching source archives with the notarized Mac download and the unsigned Windows setup and portable ZIP.
+
 ## Apple 1.1.0 build 124.69 · Mac Companion build 25
 
 - Add non-local access from the connection screen of a printer that already works locally.

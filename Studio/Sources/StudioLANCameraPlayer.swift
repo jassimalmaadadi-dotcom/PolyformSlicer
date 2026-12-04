@@ -1456,7 +1456,7 @@ enum StudioLANCameraRecoveryText {
 /// values, codec names, or an error's description to the owner.
 /// This classifies presentation; it cannot start, stop or retry a session.
 enum StudioLANCameraFailureText {
-    static let invalidResponse = "Studio couldn't read the camera's response."
+    static let invalidResponse = "Polyform Slicer couldn't read the camera's response."
     static let unsupportedVideo = "This camera's video format isn't supported yet."
     /// The display layer's renderer failed.
     static let display = "The camera picture couldn't be displayed."
@@ -1479,13 +1479,13 @@ enum StudioLANCameraFailureText {
             case .timeout: return "The camera didn't respond in time."
             // receiveRaw uses this case when the connection ends without data.
             case .response: return "The camera connection ended."
-            case .challenge: return "Studio couldn't complete camera sign-in."
+            case .challenge: return "Polyform Slicer couldn't complete camera sign-in."
             }
         }
         if let failure = error as? StudioRTSPError {
             switch failure {
             case .unsupportedChallenge, .malformedChallenge:
-                return "Studio couldn't complete camera sign-in."
+                return "Polyform Slicer couldn't complete camera sign-in."
             case .responseTooLarge, .malformedResponse, .wrongSequence, .unexpectedData, .invalidInput:
                 return invalidResponse
             }

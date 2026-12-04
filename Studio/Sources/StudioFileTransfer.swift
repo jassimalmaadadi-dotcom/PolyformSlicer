@@ -39,7 +39,7 @@ enum StudioFileTransferError: LocalizedError {
         switch self {
         case .unavailable: return "Connect to the printer to send this file."
         case .busy: return "Finish or check the current file transfer first."
-        case .history: return "Studio couldn't save the file-transfer record. Nothing more was sent."
+        case .history: return "Polyform Slicer couldn't save the file-transfer record. Nothing more was sent."
         case .changed: return "The printer connection or file changed. Open the send sheet again."
         case .tooLarge: return "This file exceeds the connected companion’s transfer limit. Update the companion, use the local network, or export it to Files."
         case .uncertain: return "The file transfer couldn't be confirmed. Check the printer's storage before sending another copy."
@@ -178,7 +178,7 @@ extension StudioFileSending {
             guard Set(records.map(\.id)).count == records.count else { throw StudioFileTransferError.history }
             for index in records.indices where records[index].state == .uploading {
                 records[index].state = .uncertain
-                records[index].reason = "Studio closed before the transfer finished. Check storage for a complete or partial copy. No print command was sent."
+                records[index].reason = "Polyform Slicer closed before the transfer finished. Check storage for a complete or partial copy. No print command was sent."
             }
             try persist()
         } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {

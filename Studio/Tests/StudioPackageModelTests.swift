@@ -752,7 +752,7 @@ final class StudioPackageModelTests: XCTestCase {
         let model = StudioModel(autosavePolicy: .immediate, storageRoot: root, backgroundActivity: FakeBackgroundActivity().value)
         await model.start()
         XCTAssertTrue(model.initialized)
-        XCTAssertEqual(model.error, "Slicing stopped when Studio closed. Slice again.")
+        XCTAssertEqual(model.error, "Slicing stopped when Polyform Slicer closed. Slice again.")
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("slice-in-progress").path))
         let again = StudioModel(autosavePolicy: .immediate, storageRoot: root, backgroundActivity: FakeBackgroundActivity().value)
         await again.start()

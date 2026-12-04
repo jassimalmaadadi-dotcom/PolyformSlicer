@@ -132,13 +132,13 @@ struct StudioLANPrintJob: Codable, Equatable, Identifiable {
     var detail: String? {
         if route == .viaMac {
             if settledOnIPad {
-                return "You checked the printer and dismissed this on the iPad. The computer that took it never gave a final answer. Studio won't send it again." +
+                return "You checked the printer and dismissed this on the iPad. The computer that took it never gave a final answer. Polyform Slicer won't send it again." +
                     (reason.map { " (\($0))" } ?? "")
             }
             switch state {
             case .failed: return "Nothing was printed." + (reason.map { " \($0)" } ?? "")
             case .uncertain where macState == nil:
-                return "Your computer may have this print; its answer was lost. Studio is checking your computer's record and won't send it again." + (reason.map { " (\($0))" } ?? "")
+                return "Your computer may have this print; its answer was lost. Polyform Slicer is checking your computer's record and won't send it again." + (reason.map { " (\($0))" } ?? "")
             case .uncertain:
                 return "It may have started; the printer's answer was lost. Check the printer before printing again. Nothing will be resent." + (reason.map { " (\($0))" } ?? "")
             case .unconfirmed:
@@ -151,10 +151,10 @@ struct StudioLANPrintJob: Codable, Equatable, Identifiable {
         case .failed: return "Nothing was printed." + (reason.map { " \($0)" } ?? "")
         case .uncertain:
             if commandAccepted {
-                return "The printer accepted the job, but its start was not confirmed. Check the receiving printer before clearing this warning. Studio won't resend it."
+                return "The printer accepted the job, but its start was not confirmed. Check the receiving printer before clearing this warning. Polyform Slicer won't resend it."
                     + (reason.map { " (\($0))" } ?? "")
             }
-            return "It may have started; the printer's answer was lost. Check the printer before printing again. Studio won't resend it." + (reason.map { " (\($0))" } ?? "")
+            return "It may have started; the printer's answer was lost. Check the printer before printing again. Polyform Slicer won't resend it." + (reason.map { " (\($0))" } ?? "")
         case .sent, .attention, .printing: return reason
         default: return nil
         }
@@ -228,8 +228,8 @@ enum StudioLANPrintError: LocalizedError {
         case .blocked: return "A previous print needs checking first."
         case .printerBusy: return "The printer is busy. Wait until it's idle."
         case .packageUnavailable: return "The print file couldn't be read. Slice the plate again."
-        case .recordUnavailable: return "Studio couldn't save the print record, so nothing was sent."
-        case .historyUnavailable: return "Studio couldn't read the saved print history. Printing is blocked to avoid sending a job twice."
+        case .recordUnavailable: return "Polyform Slicer couldn't save the print record, so nothing was sent."
+        case .historyUnavailable: return "Polyform Slicer couldn't read the saved print history. Printing is blocked to avoid sending a job twice."
         case .macUnavailable(let reason): return reason.isEmpty ? "Your computer can't print right now." : reason
         case .packageTooLarge:
             return "This package exceeds the connected Mac’s print-file limit. Update the companion or print on the printer’s Wi-Fi."
@@ -376,7 +376,7 @@ extension StudioLANStartWatch.Report {
     static let cancelledText = "Upload canceled. The print wasn't sent."
     /// Uploads stopped because iPadOS ended Studio's background time (UX #20).
     private var expiredUploads: Set<UUID> = []
-    static let backgroundExpiredText = "Studio was away from the screen too long, so the upload stopped. The print wasn't sent. Send it again from Print."
+    static let backgroundExpiredText = "Polyform Slicer was away from the screen too long, so the upload stopped. The print wasn't sent. Send it again from Print."
     /// Background time for each print being sent, so switching apps doesn't stop it.
     private var sendBackgroundTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
     private let backgroundActivity: StudioBackgroundActivity
@@ -485,11 +485,11 @@ extension StudioLANStartWatch.Report {
             switch loaded[index].state {
             case .uploading:
                 loaded[index].state = .failed
-                loaded[index].reason = "Studio closed during the upload."
+                loaded[index].reason = "Polyform Slicer closed during the upload."
             case .sending, .sent:
                 loaded[index].state = .uncertain
                 loaded[index].acknowledged = false
-                loaded[index].reason = "Studio closed before the print's start was confirmed. Check the printer's screen."
+                loaded[index].reason = "Polyform Slicer closed before the print's start was confirmed. Check the printer's screen."
             default: break
             }
         }
@@ -686,7 +686,7 @@ extension StudioLANStartWatch.Report {
                 update(id) {
                     $0.state = .uncertain
                     $0.acknowledged = false
-                    $0.reason = "The connection to the printer changed while it was getting ready, so Studio can't confirm the start. Check the printer's screen before printing again."
+                    $0.reason = "The connection to the printer changed while it was getting ready, so Polyform Slicer can't confirm the start. Check the printer's screen before printing again."
                 }
                 return
             } else if sessionLostAt == nil { sessionLostAt = .now }
@@ -908,10 +908,10 @@ extension StudioLANPrinter {
         switch job.state {
         case .uploadingToMac:
             job.state = .failed
-            job.reason = "Studio closed during the upload to your computer. Nothing was sent to the printer."
+            job.reason = "Polyform Slicer closed during the upload to your computer. Nothing was sent to the printer."
         case .submitting:
             job.state = .uncertain
-            job.reason = "Studio closed while handing the print to your computer"
+            job.reason = "Polyform Slicer closed while handing the print to your computer"
         default: break
         }
     }
@@ -1063,10 +1063,10 @@ extension StudioLANPrinter {
         guard job.route == .viaMac, job.blocks, job.state != .uploadingToMac, job.state != .submitting else { return nil }
         if job.macRecordMissing { return "Your computer no longer has a record of this print." }
         guard let bound = job.macControllerID else {
-            return "Studio didn't record which Mac took this print, so it won't ask another one about it."
+            return "Polyform Slicer didn't record which Mac took this print, so it won't ask another one about it."
         }
         if let link, link.remotePrintStatusIsFresh, let paired = link.remotePrintStatus?.controller_id, paired != bound {
-            return "This print went through a different Mac than the one paired now, so Studio can't ask about it. Check the printer."
+            return "This print went through a different Mac than the one paired now, so Polyform Slicer can't ask about it. Check the printer."
         }
         return nil
     }

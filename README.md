@@ -1,15 +1,22 @@
-# PolyformSlicer
+<a name="polyformslicer"></a>
+
+# Polyform Slicer
 
 Prepare, slice, and preview 3D prints on **iPad**. Use **iPhone** to follow a print, see the live camera, and adjust supported printer controls. Both interfaces ship in one Apple app. A compatible Bambu Lab printer is optional for slicing and required for live monitoring and control.
 
-## Download Companion
+<a name="download-companion"></a>
+<a name="download-polyformslicer-companion"></a>
+
+## Download Polyform Slicer Companion
+
+Use the Companion beta with Polyform Slicer 1.1.0 (124.70) on iPad or iPhone.
 
 | Computer | Download and install |
 | --- | --- |
-| Apple silicon Mac with macOS 14 or later | [Download Mac Companion build 25](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-macOS-arm64-build25.zip). Unzip it, move **PolyformSlicer Companion** to **Applications**, then open it. Apple notarized this build. |
-| Windows 11 x64 PC | [Download Windows Companion Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64-Setup.exe). Open Setup, then open **PolyformSlicer Companion** from the Start menu. This beta installer is unsigned. Windows may display **Unknown publisher**. |
+| Apple silicon Mac with macOS 14 or later | [Download Mac Companion build 26](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-macOS-arm64-build26.zip). Unzip it, move **Polyform Slicer Companion** to **Applications**, then open it. Apple notarized this build. |
+| Windows 11 x64 PC | [Download Windows Companion Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-Windows-x64-Setup.exe). Open Setup, then open **Polyform Slicer Companion** from the Start menu. This beta installer is unsigned. Windows may display **Unknown publisher**. [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-Windows-x64.zip). |
 
-The release includes a Windows portable ZIP, the matching Mac and Windows source archives, and SHA-256 checksums. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12469) · [Windows installation help](controller/windows/INSTALLER.md)
+The release includes a Windows portable ZIP, the matching Mac and Windows source archives, and SHA-256 checksums. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12470) · [Windows installation help](controller/windows/INSTALLER.md)
 
 ## Try your first slice
 
@@ -27,14 +34,14 @@ On **iPad**, open **Settings**. On **iPhone**, open **Tools**. Under **Printers*
 Use this when your phone or tablet and printer are on the same network.
 
 1. On the printer, open its LAN settings. Enable LAN Only Mode and Developer Mode where the printer and firmware require them. The printer shows its **eight-character LAN access code** here.
-2. In PolyformSlicer, choose **Local connection**, select the discovered printer and enter that access code.
+2. In Polyform Slicer, choose **Local connection**, select the discovered printer and enter that access code.
 3. Open **Device** on iPad or **Printer** on iPhone to see status. Turn on the camera to check the live view. A local connection works without a desktop Companion.
 
 ### Non-local connection with Companion
 
 Use this to reach the printer when the phone or tablet moves to another network. Start pairing while the printer, computer and mobile device can reach each other on the printer’s network.
 
-1. Open **PolyformSlicer Companion** on the Mac or Windows PC that will stay with the printer. Choose **Pair iPad**, **Pair iPhone**, or **Pair another device**. Companion displays a six-digit code.
+1. Open **Polyform Slicer Companion** on the Mac or Windows PC that will stay with the printer. Choose **Pair iPad**, **Pair iPhone**, or **Pair another device**. Companion displays a six-digit code.
 2. Return to **Settings** on iPad or **Tools** on iPhone. Under **Printers**, open **Connection** or tap your saved printer’s name. Choose **Set up non-local access** for a printer that already works locally. For first setup, choose **Non-local connection** and follow the printer setup prompts.
 3. In **Pair a computer**, choose your Mac or PC and enter the six-digit Companion code. Wait for **Computer paired**. You can add non-local access to an existing local connection without resetting the printer setup.
 4. Leave the computer awake, online and running Companion. On Mac, **Finish setup** closes the setup window and keeps the connection running. Reopen Companion and expand **Connection details** to see the saved printers, their status and which printer each device selected. Each device keeps its own printer list. Removing a shared printer from one device preserves it for the other.
@@ -42,7 +49,7 @@ Use this to reach the printer when the phone or tablet moves to another network.
 | Prompt | Where to look | What it connects |
 | --- | --- | --- |
 | Printer access code · 8 characters | Printer screen, under LAN settings | The app or Companion to the printer |
-| Pairing code · 6 digits | PolyformSlicer Companion on the computer | The phone or iPad to that computer |
+| Pairing code · 6 digits | Polyform Slicer Companion on the computer | The phone or iPad to that computer |
 
 For a printer that does not appear in discovery, use the manual option in **Connection** and follow the app’s prompts. To pair from scratch, use **Reset connection** in the same settings. [Setup help and troubleshooting](SUPPORT.md)
 

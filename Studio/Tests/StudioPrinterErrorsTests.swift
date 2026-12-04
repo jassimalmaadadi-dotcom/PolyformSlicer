@@ -435,7 +435,7 @@ final class StudioPrinterErrorsTests: XCTestCase {
         XCTAssertEqual(notices.shown.map(\.longCode), ["1A00210000010002", "0700010000000001", "1A00210000010002"])
         XCTAssertEqual(notices.shown[0].entry.severity, .fatal)
         XCTAssertTrue(notices.shown[0].text.hasPrefix("Power loss occurred"))
-        XCTAssertEqual(notices.shown[1].text, "Studio has no description for this notice yet. Check the printer's screen or Bambu's help page.")
+        XCTAssertEqual(notices.shown[1].text, "Polyform Slicer has no description for this notice yet. Check the printer's screen or Bambu's help page.")
 
         let offline = StudioHMSNotice.notices(hms, dictionary: .unavailable)
         XCTAssertEqual(offline.hidden, 0)

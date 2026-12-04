@@ -8,7 +8,7 @@ struct StudioPairingScanActions: View {
     let manual: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: StudioSpace.x12) {
-            Text("Scan the code shown in PolyformSlicer Companion.")
+            Text("Scan the code shown in Polyform Slicer Companion.")
                 .studioFont(.body).foregroundStyle(StudioColor.textSecondary).fixedSize(horizontal: false, vertical: true)
             Button(action: scan) {
                 Label("Scan the code", systemImage: "qrcode.viewfinder")
@@ -47,7 +47,7 @@ struct StudioPairingScannerSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: StudioSpace.x16) {
-                    Text("Point your camera at PolyformSlicer Companion on your computer.")
+                    Text("Point your camera at Polyform Slicer Companion on your computer.")
                         .studioFont(.body).foregroundStyle(StudioColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     StudioPairingScanPreview(session: model.previewSession)

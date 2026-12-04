@@ -24,7 +24,7 @@ if __package__ in (None, ""):
 
 from controller.release_version import release_version
 
-NAME = "PolyformSlicer Companion"
+NAME = "Polyform Slicer Companion"
 OPENSSL_VERSION = "3.5.9"
 WIN_RUNTIME_IGNORES = shutil.ignore_patterns("*.pdb", "*.pyc", "__pycache__", "pip", "pip-*.dist-info",
                                              "Scripts", "test", "tests", "idlelib", "ensurepip")
@@ -60,22 +60,26 @@ def copy_release_notices(folder, wheels):
     shutil.copyfile(NATIVE / "LICENSE", folder / "LICENSE")
     project = NATIVE / "THIRD_PARTY_NOTICES.md"
     shutil.copyfile(project, notices / "PROJECT-THIRD-PARTY-NOTICES.md")
-    # This private installer is distributed together with its corresponding source.
+    tag = "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer"
+    version = "v1.1.0-beta.12470"
+
     def project_link(match):
-        label, path = match.groups()
+        path = match.group(1)
         if path == "LICENSE" or path.startswith(("https://", "http://", "#")):
             return match.group(0)
-        if not (NATIVE / path).exists():
+        target = NATIVE / path
+        if not target.exists():
             raise ValueError("unresolved_project_notice_link")
-        return f"{label} (source path `{path}`)"
+        kind = "tree" if target.is_dir() else "blob"
+        return f"]({tag}/{kind}/{version}/{path})"
 
-    index = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", project_link, project.read_text(encoding="utf-8"))
+    index = re.sub(r"\]\(([^)]+)\)", project_link, project.read_text(encoding="utf-8"))
     (folder / "THIRD_PARTY_NOTICES.md").write_text(index, encoding="utf-8")
 
 
 def windows_release_version():
     version, display = release_version()
-    return f"{version}.12469", f"{display} (124.69)"
+    return f"{version}.12470", f"{display} (124.70)"
 
 
 def launcher_resources(version, display):

@@ -8,7 +8,7 @@ import XCTest
 
         var folders: [String] {
             switch self {
-            case .appExports: ["PolyformSlicer", "Exports"]
+            case .appExports: ["Polyform Slicer", "Exports"]
             case .independent:
                 [ProcessInfo.processInfo.environment["STUDIO_FILES_TEST_FOLDER"] ?? "Studio QA Files"]
             }
@@ -16,7 +16,7 @@ import XCTest
 
         var label: String {
             switch self {
-            case .appExports: "On My iPad › PolyformSlicer › Exports"
+            case .appExports: "On My iPad › Polyform Slicer › Exports"
             case .independent: folders[0]
             }
         }

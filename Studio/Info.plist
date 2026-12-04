@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>PolyformSlicer</string>
+	<string>Polyform Slicer</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -144,9 +144,9 @@
 		<string>_studio-pair._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Studio uses the camera to scan the pairing code shown on your Mac.</string>
+	<string>Polyform Slicer uses the camera to scan the pairing code shown on your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Studio connects to your printer and your paired controller to show printer status and send print jobs on your local network.</string>
+	<string>Polyform Slicer connects to your printer and your paired controller to show printer status and send print jobs on your local network.</string>
 	<key>StudioReleaseVersion</key>
 	<string>v0.1 Beta</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>

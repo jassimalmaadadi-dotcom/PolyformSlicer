@@ -666,7 +666,7 @@ struct StudioHMSNotice: Equatable, Identifiable {
     var text: String {
         switch lookup {
         case .text(let text): return text
-        case .unknown, .internalCode: return "Studio has no description for this notice yet. Check the printer's screen or Bambu's help page."
+        case .unknown, .internalCode: return "Polyform Slicer has no description for this notice yet. Check the printer's screen or Bambu's help page."
         case .unavailable: return "Details unavailable. Check the printer's screen."
         }
     }

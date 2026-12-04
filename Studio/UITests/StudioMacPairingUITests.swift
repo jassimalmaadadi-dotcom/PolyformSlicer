@@ -200,7 +200,7 @@ import XCTest
         XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Enter the 6-digit Companion code"].exists)
         XCTAssertFalse(app.textFields["setup.find.code"].exists)
-        XCTAssertTrue(app.staticTexts["Use the six-digit code in PolyformSlicer Companion. To get a code, choose Pair iPad or Pair another device."].exists)
+        XCTAssertTrue(app.staticTexts["Use the six-digit code in Polyform Slicer Companion. To get a code, choose Pair iPad or Pair another device."].exists)
         attach("ipad-05-configured-companion", app)
         typeMacCode(app)
         XCTAssertTrue(element("phone.received.setup.saved", app).waitForExistence(timeout: 15))
@@ -430,7 +430,7 @@ import XCTest
         let app = launch(discovery: "found-v3", outcome: "setting-up", scan: "ready")
         openPrinterFirst(app); typePrinterCode(app); openScanner(app)
         app.buttons["pairing.scan.fixture.invalid"].tap()
-        assertScanNotice("That isn’t a Studio pairing code.", app)
+        assertScanNotice("That isn’t a Polyform Slicer pairing code.", app)
         app.buttons["pairing.scan.fixture.stale"].tap()
         assertScanNotice("Your computer has a new code. Scan again.", app)
         let manual = app.scrollViews["pairing.scan.scroll"].buttons["pairing.scan.manual"]

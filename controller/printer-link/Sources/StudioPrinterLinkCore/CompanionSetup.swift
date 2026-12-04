@@ -8,7 +8,7 @@ enum CompanionSetupError: Error, LocalizedError {
     case invalidContext, changedInstallation, credentialUnavailable, destinationExists, writeUnavailable
     var errorDescription: String? {
         switch self {
-        case .invalidContext: return "Choose the private setup file prepared for this Studio Companion installation."
+        case .invalidContext: return "Choose the private setup file prepared for this Polyform Slicer Companion installation."
         case .changedInstallation: return "This Mac’s setup changed. Prepare a new Mac setup file before exporting."
         case .credentialUnavailable: return "Studio could not read its saved access code. Unlock this Mac and check the saved code’s access settings, then try again."
         case .destinationExists: return "That file already exists. Choose a new name; nothing was replaced."

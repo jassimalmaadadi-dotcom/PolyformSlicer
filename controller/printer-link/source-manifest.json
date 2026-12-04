@@ -15,7 +15,7 @@
     {
       "source": "Studio/Sources/StudioPrinterTrust.swift",
       "copy": "Sources/StudioPrinterLinkCore/Generated/StudioPrinterTrust.swift",
-      "sha256": "812edf23816f0d84d364611930c3bd89c6fd2d973f12edf7b73b42c747fb0e22"
+      "sha256": "0cdc8555a05f1652b557464fc5dc40b2d6dc7fecf6647b50781a64808db87daf"
     },
     {
       "source": "Studio/Sources/StudioPrinterCertificatePolicy.swift",
@@ -25,7 +25,7 @@
     {
       "source": "Studio/Sources/StudioPairingTransport.swift",
       "copy": "Sources/StudioPrinterLinkCore/Generated/StudioPairingTransport.swift",
-      "sha256": "dd51d536e692e1cb3f00c4f8cee2222a3281698b9d8039cecd5d13394a417191"
+      "sha256": "0fb2c326761461427ef123954e22a4b87f6202f542002e4cc86593686e0513d3"
     },
     {
       "source": "Studio/Sources/StudioPairingHandoff.swift",

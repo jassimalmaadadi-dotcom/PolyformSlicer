@@ -51,7 +51,7 @@ import SystemConfiguration
         return exists("activation.json") ? .identityOnly : .fresh
     }
 
-    func computerName() -> String { (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Studio Mac" }
+    func computerName() -> String { (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Polyform Slicer Companion" }
     func hostname() -> String? { FreshCompanionSetup.hostname() }
 
     private func enrollment() throws -> CompanionRelayEnrollment {

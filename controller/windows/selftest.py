@@ -254,7 +254,7 @@ def run():
         except Exception as error:
             record_failure("private_windows_test_environment", error)
     passed = bool(result) and all(status == "passed" for status in result.values())
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="PolyformSlicer-Companion-self-test-",
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="Polyform-Slicer-Companion-self-test-",
                                      suffix=".json", delete=False) as report:
         json.dump({"status": "passed" if passed else "failed", "checks": result, "failures": failures}, report, indent=2)
         report.write("\n")

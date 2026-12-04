@@ -68,7 +68,7 @@ extension StudioRemotePrintLink {
         guard remotePrintAPI != nil, remotePrintStatusIsFresh, let status = remotePrintStatus else {
             return .unavailable("Your computer isn't connected right now.")
         }
-        guard let lan = status.lan_print else { return .unavailable("Studio Companion on your computer can't print over its network link yet.") }
+        guard let lan = status.lan_print else { return .unavailable("Polyform Slicer Companion on your computer can't print over its network link yet.") }
         guard !lan.unreadable else { return .unavailable("Your computer's print status couldn't be read.") }
         guard lan.enabled else { return .unavailable("Printing through your computer is turned off on the computer.") }
         if let blocker = lan.admission_blocker { return .unavailable(StudioRemotePrintText.admissionIssue(blocker)) }
@@ -100,10 +100,10 @@ extension StudioRemotePrintLink {
         let readiness = remotePrintReadiness
         guard readiness.isReady else { return readiness }
         guard let expected, StudioControllerReviewValidation.digest(expected) else {
-            return .unavailable("Studio doesn't know which printer the filaments were matched against. Open the printer on the Device tab, then open this sheet again.")
+            return .unavailable("Polyform Slicer doesn't know which printer the filaments were matched against. Open the printer on the Device tab, then open this sheet again.")
         }
         guard let macPrinter = remotePrintStatus?.lan_print?.printer_serial_sha256 else {
-            return .unavailable("Your computer didn't say which printer it prints to, so Studio can't check that it's this printer. Update PolyformSlicer Companion on your computer.")
+            return .unavailable("Your computer didn't say which printer it prints to, so Polyform Slicer can't check that it's this printer. Update Polyform Slicer Companion on your computer.")
         }
         guard macPrinter == expected else {
             return .unavailable("Your computer prints to a different printer than the one the filaments were matched against.")
@@ -226,7 +226,7 @@ enum StudioRemotePrintText {
         if let failure = error as? StudioControllerError {
             switch failure {
             case .changedArtifact, .rejected: return base + " Your computer didn't accept the print file. Slice the plate again."
-            case .denied: return base + " Your computer rejected Studio's authorization."
+            case .denied: return base + " Your computer rejected Polyform Slicer's authorization."
             default: break
             }
         }
@@ -253,7 +253,7 @@ enum StudioRemotePrintText {
         guard let error, !error.isEmpty else { return nil }
         switch error {
         // Written by the controller.
-        case "controller_restarted": return "Studio Companion on your computer restarted."
+        case "controller_restarted": return "Polyform Slicer Companion on your computer restarted."
         case "helper_stopped": return "The printer link on your computer stopped."
         case "upload_timeout": return "The upload to the printer took too long."
         case "result_timeout": return "The printer didn't answer the print command in time."

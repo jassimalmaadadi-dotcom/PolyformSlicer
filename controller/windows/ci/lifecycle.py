@@ -12,7 +12,7 @@ if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONM
     raise SystemExit("This test requires a disposable GitHub-hosted Windows account.")
 
 app = Path(sys.argv[1]).resolve()
-launcher = app / "PolyformSlicer Companion.exe"
+launcher = app / "Polyform Slicer Companion.exe"
 sys.path.insert(0, str(app))
 
 import win32api
@@ -93,7 +93,7 @@ def diagnose_host(vault, state):
 
 
 def main():
-    if window() or (Path(os.environ["LOCALAPPDATA"]) / TITLE).exists():
+    if window() or (Path(os.environ["LOCALAPPDATA"]) / "PolyformSlicer Companion").exists():
         raise RuntimeError("expected a fresh Windows user profile")
     if os.environ.get("RUNNER_ARCH") == "X64":
         from win32com.shell import shell, shellcon

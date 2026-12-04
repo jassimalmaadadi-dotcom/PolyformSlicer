@@ -443,7 +443,7 @@ import Foundation
         }
     }
 
-    static let macHasNotIdentifiedPrinter = "Your computer has not identified this printer yet. If this stays, update Studio Companion on your computer."
+    static let macHasNotIdentifiedPrinter = "Your computer has not identified this printer yet. If this stays, update Polyform Slicer Companion on your computer."
 
     var modelIdentityChangeBlock: String? {
         let selectedSerial = expectedPrinterSerialSHA256 ?? status?.printer?.identity?.serial_sha256
@@ -881,7 +881,7 @@ import Foundation
             do { try persist() }
             catch {
                 persistenceBroken = true
-                message = "Couldn't save the disconnect. Auto-reconnect is off until Studio restarts; saved commands are kept."
+                message = "Couldn't save the disconnect. Auto-reconnect is off until Polyform Slicer restarts; saved commands are kept."
             }
         }
     }
@@ -1853,7 +1853,7 @@ import Foundation
             else if status?.capabilities[StudioControllerCommand.preparePrint.rawValue] != true {
                 message = "Your computer has not enabled preparing print files. Refresh its status before trying again."
             } else {
-                message = "Studio needs a current status from your computer and the selected printer to prepare this print file. Refresh and try again."
+                message = "Polyform Slicer needs a current status from your computer and the selected printer to prepare this print file. Refresh and try again."
             }
             return nil
         }

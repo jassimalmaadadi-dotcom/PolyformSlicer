@@ -226,7 +226,7 @@ final class FlowGate: @unchecked Sendable {
             func text(_ id: String) -> String? { (view.descendant(id) as? NSTextField)?.stringValue }
             XCTAssertEqual(text("companion.message"), "Device paired")
             XCTAssertEqual(text("companion.backgroundService"), "You can close this window. Companion will keep running in the background.")
-            XCTAssertEqual(text("companion.reopenStatus"), "To check the connection, reopen PolyformSlicer Companion from Applications.")
+            XCTAssertEqual(text("companion.reopenStatus"), "To check the connection, reopen Polyform Slicer Companion from Applications.")
             XCTAssertEqual(text("companion.detail"), awayReady ? CompanionWords.worksEverywhere : CompanionWords.worksAtHome)
             XCTAssertEqual(text("companion.awayLater"), awayReady ? nil : CompanionWords.awayLater)
             let finish = try XCTUnwrap(view.descendant("companion.done") as? NSButton)

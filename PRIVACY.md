@@ -1,8 +1,8 @@
-# PolyformSlicer Privacy Policy
+# Polyform Slicer Privacy Policy
 
 Effective December 1, 2026
 
-This policy covers PolyformSlicer for iPad and iPhone. Contact POLYFORM privately at [info@polyform.qa](mailto:info@polyform.qa) about privacy or deletion.
+This policy covers Polyform Slicer for iPad and iPhone. Contact POLYFORM privately at [info@polyform.qa](mailto:info@polyform.qa) about privacy or deletion.
 
 ## Projects and local printer access
 
@@ -14,7 +14,7 @@ The mobile app stores your printer connection details and pairing credentials on
 
 A configured Companion and relay are required to use the optional non-local connection. The relay authenticates paired endpoints, routes their connection, and keeps route identifiers, authentication verifiers, connection records, and usage counters to operate the service and enforce limits. Enrollment can use rate-limit counters derived from network addresses to help prevent abuse. The infrastructure provider processes network metadata such as addresses, request timing, and traffic volume. For a relay hosted on Cloudflare, see the [Cloudflare privacy policy](https://www.cloudflare.com/privacypolicy/). If you use a relay or Companion operated by another party, that operator is responsible for its configuration and data handling.
 
-The relay forwards printer traffic to the paired endpoints. Its forwarding code does not create a project or camera archive. Information you send to a printer or Companion is subject to that endpoint's storage and history. The service does not use project files, camera frames, or route records for advertising. PolyformSlicer does not request permission to track you across other companies' apps or websites.
+The relay forwards printer traffic to the paired endpoints. Its forwarding code does not create a project or camera archive. Information you send to a printer or Companion is subject to that endpoint's storage and history. The service does not use project files, camera frames, or route records for advertising. Polyform Slicer does not request permission to track you across other companies' apps or websites.
 
 ## Retention and deletion
 

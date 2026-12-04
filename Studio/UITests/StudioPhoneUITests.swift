@@ -1354,7 +1354,7 @@ import UIKit
         let entry = item("app.settings.license")
         reveal(entry)
         entry.tap()
-        let alert = app.alerts["About PolyformSlicer"]
+        let alert = app.alerts["About Polyform Slicer"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         let notice = alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "GNU AGPL v3")).firstMatch
         XCTAssertTrue(notice.exists)
@@ -1645,7 +1645,7 @@ import UIKit
     func testPhoneInvalidAndStaleScansKeepTheScannerAndManualFallback() throws {
         try openPhonePrinterFirstPairing(); try enterPhonePrinterProof(); openPhonePairingScanner()
         app.buttons["pairing.scan.fixture.invalid"].tap()
-        assertPairingNotice("That isn’t a Studio pairing code.")
+        assertPairingNotice("That isn’t a Polyform Slicer pairing code.")
         XCTAssertTrue(item("pairing.scan.preview").exists)
         assertPhonePairingHasNotStarted()
         app.buttons["pairing.scan.fixture.stale"].tap()
@@ -1720,7 +1720,7 @@ import UIKit
         var searchFrame: CGRect?
         for (network, text, opensSettings) in [
             ("unavailable", "Connect to the same network as your computer.", false),
-            ("denied", "Studio needs to see your network.", true)
+            ("denied", "Polyform Slicer needs to see your network.", true)
         ] {
             try openPhonePrinterFirstPairing(discovery: "missing", network: network)
             try enterPhonePrinterProof()
@@ -1806,7 +1806,7 @@ import UIKit
                                        "STUDIO_UI_TEST_GUIDED_COMPANION": "1", "STUDIO_UI_TEST_PAIRING_V3": "saved"])
         choosePhoneSetupWay("homeAndAway")
         XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Use the six-digit code in PolyformSlicer Companion. To get a code, choose Pair iPhone or Pair another device."].exists)
+        XCTAssertTrue(app.staticTexts["Use the six-digit code in Polyform Slicer Companion. To get a code, choose Pair iPhone or Pair another device."].exists)
         XCTAssertFalse(app.textFields["setup.find.code"].exists)
         for digit in ["3", "8", "1", "0", "4", "2"] {
             let key = app.buttons["pairing.key." + digit]

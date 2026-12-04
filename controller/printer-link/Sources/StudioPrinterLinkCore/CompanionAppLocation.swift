@@ -51,7 +51,7 @@ enum CompanionAppLocation {
 /// Keep the Mac awake on AC power while away-from-home relaying runs (§3.8, owner decision Q5).
 enum CompanionPowerPolicy {
     static let defaultsKey = "KeepAwakeOnPower"
-    static let reason = "Studio Companion keeps your printer reachable while you're away"
+    static let reason = "Polyform Slicer Companion keeps your printer reachable while you're away"
     static let pollSeconds: TimeInterval = 60
 
     /// On by default; the window's checkbox turns it off.

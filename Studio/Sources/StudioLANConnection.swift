@@ -214,7 +214,7 @@ struct StudioLANConnectionDeadline {
     let stage: Stage
     let expiresAt: TimeInterval
     static let certificateFailure = "The printer's secure connection could not be verified. Check its serial number, date and firmware."
-    static let permissionFailure = "Local Network access is denied. Enable it for Studio in Settings, then reconnect."
+    static let permissionFailure = "Local Network access is denied. Enable it for Polyform Slicer in Settings, then reconnect."
     /// A secure connection that broke before any certificate was refused.
     static let handshakeInterrupted = "The connection to the printer was interrupted."
 
@@ -474,7 +474,7 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
             // the original deadline and inspect the current path when it expires.
         case .failed(let error):
             if connection?.currentPath?.unsatisfiedReason == .localNetworkDenied {
-                fail("Local Network access is denied. Enable it for Studio in Settings, then reconnect.")
+                fail("Local Network access is denied. Enable it for Polyform Slicer in Settings, then reconnect.")
             } else {
                 transportInterrupted("Could not reach the printer. Check its IP address and local network.", error: error)
             }

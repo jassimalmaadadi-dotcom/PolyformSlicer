@@ -366,9 +366,9 @@ struct StudioFilamentMatch<Preset: StudioFilamentMatchCandidate> {
     var note: String? {
         switch kind {
         case .exact: return nil
-        case .generic: return "Studio doesn't have this spool's preset, so it uses \(preset.matchDisplayName)."
-        case .kept: return "Studio doesn't have this spool's preset, so \(preset.matchDisplayName) is kept."
-        case .fallback: return "Studio doesn't know this spool, so it uses \(preset.matchDisplayName). Check it before printing."
+        case .generic: return "Polyform Slicer doesn't have this spool's preset, so it uses \(preset.matchDisplayName)."
+        case .kept: return "Polyform Slicer doesn't have this spool's preset, so \(preset.matchDisplayName) is kept."
+        case .fallback: return "Polyform Slicer doesn't know this spool, so it uses \(preset.matchDisplayName). Check it before printing."
         }
     }
 }

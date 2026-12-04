@@ -1,4 +1,4 @@
-# Publishing a PolyformSlicer prerelease
+# Publishing a Polyform Slicer prerelease
 
 Run the public-source exporter from the curated release inputs. Keep private Git history, device evidence, runtime products and signing material outside the public repository. The snapshot contains the exact allowlisted source files, modes and SHA-256 receipt.
 

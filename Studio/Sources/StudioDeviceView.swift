@@ -738,7 +738,7 @@ struct StudioDeviceView: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
-                Text(StudioDevicePresentation.printerModeFootnote + " Studio can't change the mode for you.")
+                Text(StudioDevicePresentation.printerModeFootnote + " Polyform Slicer can't change the mode for you.")
                     .studioFont(.caption).foregroundStyle(StudioColor.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -2683,7 +2683,7 @@ struct StudioLocalNetworkSettingsButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(StudioPressStyle(fill: .neutral, radius: StudioRadius.control))
-        .help("Open Studio's page in Settings to allow Local Network access")
+        .help("Open Polyform Slicer's page in Settings to allow Local Network access")
         .accessibilityIdentifier(identifier)
     }
 }

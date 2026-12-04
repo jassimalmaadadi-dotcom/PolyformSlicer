@@ -23,10 +23,10 @@ enum StudioMacPairingWords {
         "Your computer is busy with another " + (StudioDeviceWord.name == "iPhone" ? "device" : "iPad") + ". Try again in a minute."
     }
     static let needsPrinter = "Set up your printer first, then pair your computer."
-    static let oldMacOtherPrinter = "Your computer is set up for a different printer. Update PolyformSlicer Companion on your computer, then pair again."
+    static let oldMacOtherPrinter = "Your computer is set up for a different printer. Update Polyform Slicer Companion on your computer, then pair again."
     static let printerFirst = "Connect to your printer first."
     static let noWiFi = "Connect to the same network as your computer."
-    static let localNetworkPermission = "Studio needs to see your network."
+    static let localNetworkPermission = "Polyform Slicer needs to see your network."
     static let searchFailed = "Your computer couldn’t be found. Tap Search again."
     static var pairAgain: String {
         StudioDeviceWord.name == "iPhone" ? "Pair with your computer again." : "Pair this iPad with your computer again."
@@ -35,9 +35,9 @@ enum StudioMacPairingWords {
 
     // Step words (I-3).
     static let title = "Pair a computer"
-    static let firstDetail = "Open PolyformSlicer Companion on your Mac or Windows PC."
+    static let firstDetail = "Open Polyform Slicer Companion on your Mac or Windows PC."
     static var againDetail: String {
-        "Use the six-digit code in PolyformSlicer Companion. To get a code, choose Pair " + StudioDeviceWord.name + " or Pair another device."
+        "Use the six-digit code in Polyform Slicer Companion. To get a code, choose Pair " + StudioDeviceWord.name + " or Pair another device."
     }
     static let searching = "Looking for your computer…"
     static let searchingDetail = "Keep both devices on the same network."

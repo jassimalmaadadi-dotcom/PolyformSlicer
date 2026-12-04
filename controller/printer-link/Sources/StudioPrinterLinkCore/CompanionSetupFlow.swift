@@ -752,7 +752,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
             name.append(character)
         }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Studio Mac" : trimmed
+        return trimmed.isEmpty ? "Polyform Slicer Companion" : trimmed
     }
 }
 
@@ -762,7 +762,7 @@ extension StudioPairingV3 {
 
 /// Every word the Mac window shows (§1.3-§1.4). Plain English, no technical terms.
 enum CompanionWords {
-    static let appName = "PolyformSlicer Companion"
+    static let appName = "Polyform Slicer Companion"
     static let wrongPlace = "Move \(appName) to your Applications folder, then open it again."
     static let anotherCopy = "Another copy of \(appName) is set up on this Mac. Open that one instead."
     static let olderCompanion = "This Mac has an existing Companion setup. Open that copy to use your saved pairing."
@@ -773,12 +773,12 @@ enum CompanionWords {
     static let pairHeading = "Pair your iPhone or iPad"
     static let pairAgain = "Pair your device again"
     static let tryAgain = "Try pairing again"
-    static let typeCode = "Select this Mac in PolyformSlicer, then enter the six digits."
+    static let typeCode = "Select this Mac in Polyform Slicer, then enter the six digits."
     static let startingCode = "Getting a pairing code…"
     static let pairing = "Pairing with your device…"
     static let sameWiFi = "Keep your Mac and mobile device on the same local network."
     static let allowPrompt = "If macOS asks for Local Network access, click Allow."
-    static let needsNetwork = "Allow Local Network access for PolyformSlicer Companion in System Settings."
+    static let needsNetwork = "Allow Local Network access for Polyform Slicer Companion in System Settings."
     static let networkUnavailable = "Pairing couldn’t start. Connect this Mac to your local network, then try again."
     static let openSettings = "Open System Settings"
     static let tryAgainAction = "Try Again"
@@ -795,7 +795,7 @@ enum CompanionWords {
     static let awayLater = "Non-local access is currently unavailable."
     static let finishSetup = "Finish setup"
     static let backgroundService = "You can close this window. Companion will keep running in the background."
-    static let reopenStatus = "To check the connection, reopen PolyformSlicer Companion from Applications."
+    static let reopenStatus = "To check the connection, reopen Polyform Slicer Companion from Applications."
     static let pairADevice = "Pair a device"
     static let printerUpdates = "Printer updates"
     static let nonLocalService = "Non-local access"

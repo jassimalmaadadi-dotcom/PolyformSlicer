@@ -147,7 +147,7 @@ import Foundation
                 status.setAccessibilityLabel(device.rawValue + " connection to this Mac")
                 status.setAccessibilityValue(value)
                 if state == .checkApp {
-                    let help = "Open PolyformSlicer on your " + device.rawValue + " to check its existing pairing with this Mac."
+                    let help = "Open Polyform Slicer on your " + device.rawValue + " to check its existing pairing with this Mac."
                     status.toolTip = help
                     status.setAccessibilityHelp(help)
                 }
@@ -195,7 +195,7 @@ import Foundation
             views = [symbol("checkmark.circle.fill", size: 36, color: .systemGreen),
                      label(receiptConfirmed ? CompanionWords.allSet : "Setup sent", size: 22, weight: .semibold, id: "companion.message"),
                      label(receiptConfirmed ? (awayReady ? CompanionWords.worksEverywhere : CompanionWords.worksAtHome)
-                                            : "Open PolyformSlicer on your device to check that it saved the setup.", size: 13, id: "companion.detail"),
+                                            : "Open Polyform Slicer on your device to check that it saved the setup.", size: 13, id: "companion.detail"),
                      label(CompanionWords.keepOn, size: 11, color: .secondaryLabelColor)]
             if !awayReady { views.append(label(CompanionWords.awayLater, size: 11, color: .secondaryLabelColor, id: "companion.awayLater")) }
             views.append(label(CompanionWords.backgroundService, size: 13, id: "companion.backgroundService"))

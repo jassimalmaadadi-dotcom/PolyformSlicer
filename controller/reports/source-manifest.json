@@ -10,7 +10,7 @@
     {
       "source": "Studio/Sources/StudioPrinterTrust.swift",
       "copy": "Sources/StudioReportCore/Generated/StudioPrinterTrust.swift",
-      "sha256": "812edf23816f0d84d364611930c3bd89c6fd2d973f12edf7b73b42c747fb0e22"
+      "sha256": "0cdc8555a05f1652b557464fc5dc40b2d6dc7fecf6647b50781a64808db87daf"
     },
     {
       "source": "Studio/Sources/StudioPrinterCertificatePolicy.swift",

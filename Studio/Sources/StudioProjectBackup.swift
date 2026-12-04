@@ -22,7 +22,7 @@ enum StudioProjectBackup {
             case .unsafeFile: return "A project file could not be safely copied. Your projects have been kept."
             case .changed: return "A project changed during backup. Please try again."
             case .unreadableProject: return "Some project details could not be read. No complete backup was recorded."
-            case .invalidDestination: return "Choose a folder outside Studio's project library."
+            case .invalidDestination: return "Choose a folder outside Polyform Slicer's project library."
             }
         }
     }

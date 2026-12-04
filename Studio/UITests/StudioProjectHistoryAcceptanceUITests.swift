@@ -40,7 +40,7 @@ import XCTest
             XCTAssertTrue(sheet.waitForExistence(timeout: 30))
             let versions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "history.version."))
             XCTAssertTrue(versions.firstMatch.waitForExistence(timeout: 30))
-            XCTAssertTrue(app.staticTexts["Studio keeps your automatic and saved versions until you decide what to remove."].exists)
+            XCTAssertTrue(app.staticTexts["Polyform Slicer keeps your automatic and saved versions until you decide what to remove."].exists)
             let expected = Set(expectedIDs.map { "history.version." + $0 })
             var seen = Set<String>()
             let list = app.descendants(matching: .any)["history.list"].firstMatch

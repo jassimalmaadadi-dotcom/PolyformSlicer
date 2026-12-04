@@ -37,7 +37,7 @@ private struct StudioAboutNotice: ViewModifier {
     @Environment(\.openURL) private var openURL
 
     func body(content: Content) -> some View {
-        content.alert("About PolyformSlicer", isPresented: $isPresented) {
+        content.alert("About Polyform Slicer", isPresented: $isPresented) {
             Button("View license") {
                 if let license = URL(string: "https://www.gnu.org/licenses/agpl-3.0.html") {
                     openURL(license)
@@ -48,7 +48,7 @@ private struct StudioAboutNotice: ViewModifier {
             Text("""
             \(StudioBuildInfo.label)
 
-            © 2026 PolyformSlicer contributors.
+            © 2026 Polyform Slicer contributors.
             Includes Bambu Studio, based on PrusaSlicer and Slic3r.
             You may share and modify this software under GNU AGPL v3. No warranty.
             """)
@@ -226,9 +226,9 @@ struct StudioAppSettings: View {
                 if let bytes = model.historyBytes {
                     LabeledContent("Saved versions", value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
                         .accessibilityIdentifier("backup.history")
-                    if bytes >= 2_000_000_000 { Text("Saved versions take more than 2 GB. Studio keeps every version until you remove it.").font(.footnote).foregroundStyle(StudioColor.warning) }
+                    if bytes >= 2_000_000_000 { Text("Saved versions take more than 2 GB. Polyform Slicer keeps every version until you remove it.").font(.footnote).foregroundStyle(StudioColor.warning) }
                 }
-                Text("A backup holds every project with its saved versions. Keep the whole backup folder: Studio needs all of it to restore.")
+                Text("A backup holds every project with its saved versions. Keep the whole backup folder: Polyform Slicer needs all of it to restore.")
                     .font(.footnote).foregroundStyle(StudioColor.textSecondary)
                 Button("Back up all projects…") { chooseBackupDestination() }
                     .accessibilityIdentifier("backup.action").disabled(backupInProgress)
@@ -256,7 +256,7 @@ struct StudioAppSettings: View {
     static func backupStatus(current: Bool, projects: Int) -> String {
         if current { return "Nothing has changed since your last backup outside this iPad." }
         let subject = projects == 1 ? "1 project is" : "\(projects) projects are"
-        return subject + " not backed up outside this iPad. Deleting Studio deletes its projects."
+        return subject + " not backed up outside this iPad. Deleting Polyform Slicer deletes its projects."
     }
     private func chooseBackupDestination() {
         #if targetEnvironment(simulator)

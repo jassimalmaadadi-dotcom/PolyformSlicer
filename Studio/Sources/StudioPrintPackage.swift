@@ -189,18 +189,18 @@ struct StudioPrintPackageFailurePresentation {
                 + "slice again, then print. Nothing was sent."
             technicalDetails = raw
         } else if raw == Self.paintedSurfaceError {
-            message = "PolyformSlicer couldn't make a print file from this painted model. Your model and colors are unchanged."
+            message = "Polyform Slicer couldn't make a print file from this painted model. Your model and colors are unchanged."
             technicalDetails = raw
         } else if Self.concernsPlateImage(raw) {
-            message = "PolyformSlicer couldn’t create the plate image needed for the print file."
+            message = "Polyform Slicer couldn’t create the plate image needed for the print file."
             technicalDetails = raw
         } else if raw.hasPrefix("3MF print setup: ") || raw == "Expanded project has ambiguous material row extents" {
-            message = "PolyformSlicer couldn't read this project's saved filament settings or nozzle setup. "
+            message = "Polyform Slicer couldn't read this project's saved filament settings or nozzle setup. "
                 + "Review its print setup in Bambu Studio. Your original 3MF is unchanged."
             technicalDetails = raw
         } else if raw.hasPrefix("3MF round-trip verification failed at "),
                   let end = raw.range(of: "; destination untouched") {
-            message = "PolyformSlicer couldn't verify that the saved copy matches the project. No file was replaced."
+            message = "Polyform Slicer couldn't verify that the saved copy matches the project. No file was replaced."
             technicalDetails = String(raw[..<end.lowerBound])
         } else {
             message = raw

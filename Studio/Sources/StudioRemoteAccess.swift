@@ -8,8 +8,8 @@ enum StudioRemoteAccessError: LocalizedError {
     case invalidPairing, unavailable, credentialReadFailed, differentPrinter, pairingUpgradeRequired, proxyUnavailable
     var errorDescription: String? {
         switch self {
-        case .pairingUpgradeRequired: return "Update PolyformSlicer Companion on your computer. In the app, open Connection, choose Reset connection and pair your computer again. This older pairing cannot protect the computer gateway credential from the relay."
-        case .invalidPairing: return "This pairing file is invalid. Import the file made by Studio Companion on your computer."
+        case .pairingUpgradeRequired: return "Update Polyform Slicer Companion on your computer. In the app, open Connection, choose Reset connection and pair your computer again. This older pairing cannot protect the computer gateway credential from the relay."
+        case .invalidPairing: return "This pairing file is invalid. Import the file made by Polyform Slicer Companion on your computer."
         case .unavailable, .credentialReadFailed:
             return "Saved remote access could not be opened. Unlock the " + StudioDeviceWord.name + ", then check Remote access in printer settings."
         case .proxyUnavailable: return "The remote connection couldn't start."

@@ -44,6 +44,10 @@ def validate(root):
     spec = (root / "Studio/project.yml").read_text()
     if not re.search(r"^\s*StudioReleaseVersion:\s*" + re.escape(display) + r"\s*$", spec, re.M):
         errors.append("XcodeGen would change the displayed beta version")
+    if info.get("CFBundleDisplayName") != "Polyform Slicer":
+        errors.append("The Apple app display name must be Polyform Slicer")
+    if not re.search(r"^\s*CFBundleDisplayName:\s*Polyform Slicer\s*$", spec, re.M):
+        errors.append("XcodeGen would change the Polyform Slicer display name")
     if info.get("CFBundleVersion") != "$(CURRENT_PROJECT_VERSION)":
         errors.append("Apple build number is not supplied by the target")
 
@@ -81,12 +85,12 @@ def validate(root):
     if swift_pins(app) != {x["name"]: (x["version"], x["revision"]) for x in inventory["swift_packages"]}:
         errors.append("Dependency inventory differs from the Swift lockfiles")
     marketing = re.search(r"^\s*MARKETING_VERSION: (\d+\.\d+\.\d+)\s*$", spec, re.M)
-    build = re.search(r"^\s*CURRENT_PROJECT_VERSION: (\d+(?:\.\d+)*)\s*$", spec, re.M)
+    build = re.search(r'''^\s*CURRENT_PROJECT_VERSION:\s*(["']?)(\d+(?:\.\d+)*)\1\s*$''', spec, re.M)
     notes = (root / "docs/release/RELEASE_NOTES.md").read_text()
     if not marketing or not build:
         errors.append("Apple release version and build must be numeric")
     else:
-        tag = f"v{marketing[1]}-beta.{build[1].replace('.', '')}"
+        tag = f"v{marketing[1]}-beta.{build[2].replace('.', '')}"
         if f"Release tag `{tag}`" not in notes:
             errors.append("Release notes do not name the current Apple build tag")
     entries = parse_manifest((root / "scripts/release/public-source-manifest.tsv").read_bytes())

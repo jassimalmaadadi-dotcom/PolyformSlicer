@@ -1655,7 +1655,7 @@ struct StudioView: View {
             var urls: [URL] = []
             for provider in accepted { if let url = await copyDropped(provider, into: folder) { urls.append(url) } }
             guard urls.contains(where: { !StudioImportFile.isCompanion($0) }) else {
-                model.error = "Studio couldn't read the dropped file."; return
+                model.error = "Polyform Slicer couldn't read the dropped file."; return
             }
             importChosen(urls, append: model.hasObjects)
         }
@@ -2546,17 +2546,17 @@ struct StudioView: View {
             // The connected printer's preset for the nozzle size being calibrated: the engine builds the test for it.
             guard let printer = StudioFilamentPrinterProfile.resolve(snapshot: device.snapshot, printers: model.catalog.printers,
                                                                      diameter: plan.diameter) else {
-                throw StudioFlowDynamicsError.message("Studio couldn't match this printer's nozzle to a printer profile.")
+                throw StudioFlowDynamicsError.message("Polyform Slicer couldn't match this printer's nozzle to a printer profile.")
             }
             var presets: [String] = []
             for slot in plan.slots {
                 guard let preset = await model.flowDynamicsPreset(filamentID: slot.filamentID, settingID: slot.settingID, printer: printer) else {
-                    throw StudioFlowDynamicsError.message("Studio has no filament profile for \(slot.filamentName) in \(slot.label).")
+                    throw StudioFlowDynamicsError.message("Polyform Slicer has no filament profile for \(slot.filamentName) in \(slot.label).")
                 }
                 presets.append(preset)
             }
             guard let request = StudioFlowDynamicsEngine.request(for: plan, presets: presets, printer: printer) else {
-                throw StudioFlowDynamicsError.message("This nozzle can't be calibrated from Studio yet.")
+                throw StudioFlowDynamicsError.message("This nozzle can't be calibrated from Polyform Slicer yet.")
             }
             return try await model.prepareFlowDynamicsCalibration(request, plan: plan)
         }, lanPrinter: lanPrinter, projectHasWork: { [model] in model.hasObjects }, blockedElsewhere: { [controller] in
@@ -2984,7 +2984,7 @@ private struct StudioDocumentTitleMenu: View, Equatable {
                     .accessibilityIdentifier("document.print-plate")
             }
             Section {
-                Button("About PolyformSlicer", systemImage: "info.circle") { showsVersion = true }
+                Button("About Polyform Slicer", systemImage: "info.circle") { showsVersion = true }
                     .accessibilityIdentifier("app.version")
             }
         } label: {

@@ -41,13 +41,15 @@ org.polyform.Studio.ControllerPrinterLink`, then `codesign --verify --deep
 --strict`), installation and pinning are separate reviewed steps.
 
 
-## PolyformSlicer Companion v0.1 Beta
+## Polyform Slicer Companion v0.1 Beta
+
+For an existing installation using the former default app filename, apply the signed release bundle with its distributed name, `Polyform Slicer Companion.app`, using the Companion updater. The updater moves the installed app to the new name and rebinds the launch agents and saved setup in one recoverable transaction. Custom installation names retain their path.
 
 Design: `companion-mom-easy-20261114/DESIGN.md` (owner notes). Opening the app
 in `/Applications` or `~/Applications` gets an identity and its own relay route
 by itself (`fresh_install --action prepare-identity`, `CompanionRelayEnrollment`)
 and shows a 6-digit code. Nothing on the Mac asks for a printer, a code or a
-file. PolyformSlicer on iPhone or iPad uses that same six-digit code or scans the QR
+file. Polyform Slicer on iPhone or iPad uses that same six-digit code or scans the QR
 on the Mac. The devices must be on the same local network during pairing.
 The mobile app pairs with pairing protocol v3 (`StudioPairingServerV3.swift`,
 `StudioPairingHandoff.swift`, shared byte for byte with the iPad; golden
@@ -241,7 +243,7 @@ No Keychain item, printer connection or print runtime is used.
 
 After the final helper is placed and signed, the owner may open that exact
 app normally (no arguments), or launch it with **only** `--enroll-credential`.
-The app is named **Studio Mac Print Sender**. A native dialog asks for the paired
+The app is named **Polyform Slicer Companion**. A native dialog asks for the paired
 printer's serial and access code twice using secure fields. Secrets are never
 arguments, environment values, files or logs. The helper creates its own
 `org.polyform.Studio.controller-print` generic-password item under the serial
@@ -279,12 +281,12 @@ xcrun notarytool submit "$COMPANION_RELEASE_OUTPUT/notarization-input.zip" \
 After Apple accepts the submission, staple the ticket to the signed app, archive it, then extract and verify the customer copy. Run these commands with a new extraction directory.
 
 ~~~sh
-companion_app="$COMPANION_RELEASE_OUTPUT/staged/PolyformSlicer Companion.app"
-download="$COMPANION_RELEASE_OUTPUT/PolyformSlicer-Companion-macOS-arm64-build25.zip"
+companion_app="$COMPANION_RELEASE_OUTPUT/staged/Polyform Slicer Companion.app"
+download="$COMPANION_RELEASE_OUTPUT/Polyform-Slicer-Companion-macOS-arm64-build26.zip"
 xcrun stapler staple "$companion_app"
 ditto -c -k --norsrc --keepParent "$companion_app" "$download"
 ditto -x -k "$download" "$COMPANION_RELEASE_OUTPUT/verify"
-extracted="$COMPANION_RELEASE_OUTPUT/verify/PolyformSlicer Companion.app"
+extracted="$COMPANION_RELEASE_OUTPUT/verify/Polyform Slicer Companion.app"
 xcrun stapler validate "$extracted"
 codesign --verify --deep --strict "$extracted"
 spctl --assess --type execute --verbose=4 "$extracted"

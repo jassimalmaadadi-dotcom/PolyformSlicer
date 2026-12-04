@@ -534,7 +534,7 @@ struct StudioControllerJob: Codable, Equatable, Sendable {
         case "motion_context_stale":
             return "Not sent. Printer status was too old. Wait for fresh status, then try again."
         case "motion_mac_permission_required":
-            return "Not sent. Studio Companion on your computer is missing a macOS permission (Accessibility, Screen Recording or input)."
+            return "Not sent. Polyform Slicer Companion on your computer is missing a macOS permission (Accessibility, Screen Recording or input)."
         case "motion_studio_not_running":
             return "Not sent. Bambu Studio is not running on the computer."
         case "motion_cancelled_before_acceptance":
@@ -869,8 +869,8 @@ enum StudioControllerError: LocalizedError, Equatable {
         case .invalidConfiguration: return "Enter your computer's HTTPS address, its certificate and the certificate's SHA-256 fingerprint."
         case .invalidCertificate: return "Your computer's certificate, fingerprint, hostname or validity dates could not be verified."
         case .credentialsUnavailable: return "Unlock the iPad or enter your computer's token again."
-        case .invalidResponse: return "Your computer returned an answer Studio could not use."
-        case .incompatibleAPI: return "Studio and Studio Companion are on versions that don't work together."
+        case .invalidResponse: return "Your computer returned an answer Polyform Slicer could not use."
+        case .incompatibleAPI: return "Polyform Slicer and Polyform Slicer Companion are on versions that don't work together."
         case .unavailable: return "Your computer could not be reached. Refresh to check its status."
         case .denied: return "Your computer rejected the pairing. Check its token."
         case .rejected: return "Your computer rejected the request. Refresh its status and the printer's."
@@ -2246,7 +2246,7 @@ enum StudioLanPrintFailure: LocalizedError, Equatable {
         switch self {
         case .notSent: return "The request couldn't be built, so nothing was sent to your computer."
         case .refused(let status, let code):
-            if status == 401 || status == 403 { return "Your computer rejected Studio's pairing. Pair with your computer again." }
+            if status == 401 || status == 403 { return "Your computer rejected Polyform Slicer's pairing. Pair with your computer again." }
             return StudioLanPrintFailure.describe(code) ?? "Your computer refused the request."
         case .serverError(_, let code):
             return StudioLanPrintFailure.describe(code) ?? "Your computer couldn't finish the request."
@@ -2263,7 +2263,7 @@ enum StudioLanPrintFailure: LocalizedError, Equatable {
         case "credential_unavailable": return "Your computer doesn't have the printer's access code yet."
         case "artifact_missing": return "Your computer couldn't find the uploaded print file."
         case "plate_not_in_artifact": return "The print file doesn't contain this plate. Slice the plate again."
-        case "controller_changed": return "Studio Companion on your computer restarted before the print was handed over."
+        case "controller_changed": return "Polyform Slicer Companion on your computer restarted before the print was handed over."
         case "job_voided": return "This print was already marked as not sent."
         case "job_id_conflict": return "Your computer already has a different print with this ID."
         case "job_still_sending": return "Your computer is still sending this print. Wait for its result."
@@ -2322,7 +2322,7 @@ enum StudioCompanionCompatibilityError: LocalizedError {
     case changedDuringConnection
     var errorDescription: String? {
         switch self {
-        case .updateRequired: return "Update PolyformSlicer Companion on your computer, then reconnect. Use Companion's staged update tool to verify the update and keep the previous version available."
+        case .updateRequired: return "Update Polyform Slicer Companion on your computer, then reconnect. Use Companion's staged update tool to verify the update and keep the previous version available."
         case .changedDuringConnection: return "Companion changed while connecting. Reconnect after its update completes."
         }
     }

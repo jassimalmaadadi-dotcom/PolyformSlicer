@@ -108,13 +108,13 @@ enum StudioRemoteStorageError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .storageSpace: return "Free more space on this " + StudioDeviceWord.name + " before downloading this file. Saved download progress was kept."
-        case .pendingDownloads: return "Resume existing downloads before starting more. Studio keeps interrupted copies and their original receipts."
+        case .pendingDownloads: return "Resume existing downloads before starting more. Polyform Slicer keeps interrupted copies and their original receipts."
         case .retainedDownload: return "The download is saved. Tap Resume download to check its original receipt and continue. No printer request will be repeated."
         case .unavailable: return "Remote storage needs the updated companion on your computer."
         case .stale: return "The storage session changed. Refresh the file list."
         case .busy: return "Another storage operation is still running or needs checking."
         case .tooLarge: return "This file exceeds the connected companion’s transfer limit. Update the companion or use the local network."
-        case .downloadFirst: return "Download this file before deleting it remotely so Studio can verify the exact copy."
+        case .downloadFirst: return "Download this file before deleting it remotely so Polyform Slicer can verify the exact copy."
         case .changed: return "The file changed. Refresh storage and download it again."
         case .operation(let code):
             switch code {

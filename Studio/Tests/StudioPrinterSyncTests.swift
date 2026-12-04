@@ -125,7 +125,7 @@ final class StudioPrinterSyncTests: XCTestCase {
         let match = try XCTUnwrap(StudioPrinterSync.resolve(ht, catalog: choices, current: "PLA", fallback: true))
         XCTAssertEqual(match.preset.name, "Generic PETG @BBL H2C 0.4 nozzle", "Never PETG HF, PETG-CF or an incompatible nozzle")
         XCTAssertEqual(match.kind, .generic)
-        XCTAssertEqual(match.note, "Studio doesn't have this spool's preset, so it uses Generic PETG.")
+        XCTAssertEqual(match.note, "Polyform Slicer doesn't have this spool's preset, so it uses Generic PETG.")
         // Sidebar badge and filament menu use the same answer.
         XCTAssertEqual(StudioPrinterSync.presets(for: ht, catalog: choices).map(\.name), ["Generic PETG @BBL H2C 0.4 nozzle"])
         // The reviewed proposal accepts it.

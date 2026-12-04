@@ -309,8 +309,8 @@ enum StudioSpoolMatching {
     @Published private(set) var issue: String?
     private let url: URL?
     private let now: () -> Date
-    nonisolated static let unreadable = "Studio couldn't read your spools. Nothing was changed."
-    nonisolated static let unsaved = "Studio couldn't save your spools. Nothing was changed."
+    nonisolated static let unreadable = "Polyform Slicer couldn't read your spools. Nothing was changed."
+    nonisolated static let unsaved = "Polyform Slicer couldn't save your spools. Nothing was changed."
     /// Atomic, readable after the first unlock (the print history's protection, StudioStoragePrintHistory).
     nonisolated static let writeOptions: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
 

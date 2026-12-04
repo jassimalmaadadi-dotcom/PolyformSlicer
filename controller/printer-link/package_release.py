@@ -50,7 +50,7 @@ def main():
     built = stage(args.app.resolve(), args.python_payload.resolve(), ROOT, output / "staged",
                   python_relative="bin/python3.13", team=args.team)
     original = Path(built["app"])
-    app = original.with_name("PolyformSlicer Companion.app")
+    app = original.with_name("Polyform Slicer Companion.app")
     original.rename(app)
     notices = app / "Contents/Resources/Distribution"
     notices.mkdir()

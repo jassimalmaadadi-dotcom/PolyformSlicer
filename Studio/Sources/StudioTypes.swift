@@ -181,7 +181,7 @@ struct StudioCompletedRouting {
                 guard let extruder = nozzle["logical_extruder"] as? Int, extruder > 0,
                       let flow = nozzle["volume_type"] as? Int, StudioNozzleFlow.labels[flow] != nil,
                       let group = nozzle["nozzle_group"] as? Int, group >= 0 else {
-                    throw StudioProblem.message("The slice used a nozzle Studio doesn't know. Slice again.")
+                    throw StudioProblem.message("The slice used a nozzle Polyform Slicer doesn't know. Slice again.")
                 }
                 return Nozzle(extruder: extruder, flow: flow, group: group)
             })
@@ -1250,7 +1250,7 @@ struct ProfileSelection: Equatable {
         let extruders = try integers("filament_map")
         let flows = try integers("filament_volume_map")
         guard let mappingMode = StudioFilamentMappingMode(rawValue: settings["filament_map_mode"] ?? "Auto For Flush") else {
-            throw StudioProblem.message("The print setup has a filament grouping Studio doesn't know.")
+            throw StudioProblem.message("The print setup has a filament grouping Polyform Slicer doesn't know.")
         }
         let nozzleMap = settings["filament_nozzle_map"] == nil ? [1] :
             (settings["filament_nozzle_map"]!.isEmpty ? [] : try integers("filament_nozzle_map"))
@@ -1267,7 +1267,7 @@ struct ProfileSelection: Equatable {
             let label = text.trimmingCharacters(in: .whitespaces)
             if label == "Hybrid" { return 2 }
             guard let mode = StudioNozzleFlow.labels.first(where: { $0.value == label })?.key else {
-                throw StudioProblem.message("The print setup has a nozzle mode Studio doesn't know.")
+                throw StudioProblem.message("The print setup has a nozzle mode Polyform Slicer doesn't know.")
             }
             return mode
         }
@@ -1282,7 +1282,7 @@ struct ProfileSelection: Equatable {
             let sizes = (settings["extruder_nozzle_diameter"] ?? "").split(separator: ",").map { Self.sizeText(String($0)) }
             let types = try (settings["extruder_nozzle_volume_type"] ?? "").split(separator: ",").map { text -> Int in
                 guard let type = StudioNozzleFlow.labels.first(where: { $0.value == text.trimmingCharacters(in: .whitespaces) })?.key else {
-                    throw StudioProblem.message("The print setup has a hotend type Studio doesn't know.")
+                    throw StudioProblem.message("The print setup has a hotend type Polyform Slicer doesn't know.")
                 }
                 return type
             }
@@ -1324,7 +1324,7 @@ struct ProfileSelection: Equatable {
                 guard pieces.count == 2, !pieces[1].isEmpty, pieces[1].allSatisfy({ $0 >= "0" && $0 <= "9" }),
                       let count = Int(pieces[1]), count >= 0,
                       let volume = StudioNozzleFlow.labels.first(where: { $0.value == String(pieces[0]) })?.key else {
-                    throw StudioProblem.message("The print setup has a hotend type or count Studio doesn't know. Review it before applying presets.")
+                    throw StudioProblem.message("The print setup has a hotend type or count Polyform Slicer doesn't know. Review it before applying presets.")
                 }
                 return StudioNozzleCount(volumeType: volume, count: count)
             }.sorted { $0.volumeType < $1.volumeType }
@@ -1383,7 +1383,7 @@ struct ProfileSelection: Equatable {
         guard identityKeys.allSatisfy({ settings[$0] != nil }) else { throw StudioProblem.message("The print setup's hotend types are incomplete.") }
         let types = settings["extruder_type"]!.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
         guard types.count == modes.count, types.allSatisfy({ $0 == "Direct Drive" || $0 == "Bowden" }) else {
-            throw StudioProblem.message("The print setup names a nozzle type Studio doesn't know.")
+            throw StudioProblem.message("The print setup names a nozzle type Polyform Slicer doesn't know.")
         }
         func variant(_ extruder: Int, _ flow: Int) -> String { types[extruder] + " " + StudioNozzleFlow.label(flow) }
         let materialVariants = parseSerializedStrings(settings["filament_extruder_variant"]!)
@@ -1406,7 +1406,7 @@ struct ProfileSelection: Equatable {
             let ids = tokens.compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
             guard ids.count == tokens.count, ids.count == variants.count, ids.allSatisfy({ $0 >= 1 && $0 <= modes.count }),
                   Set(ids.indices.map { "\(ids[$0])\u{1f}\(variants[$0])" }).count == ids.count else {
-                throw StudioProblem.message("The print setup lists a nozzle type twice, or one Studio doesn't know.")
+                throw StudioProblem.message("The print setup lists a nozzle type twice, or one Polyform Slicer doesn't know.")
             }
             for extruder in modes.indices {
                 let needed = positiveFlows > modes.count || modes[extruder] == 2 ? counts[extruder].filter { $0.count > 0 }.map(\.volumeType) : [modes[extruder]]
@@ -1511,11 +1511,11 @@ enum StudioEngineMessage {
         ("configured nozzle count exceeds printer bounds", "There are more hotends than the printer holds"),
         ("duplicate nozzle flow configuration", "The nozzle setup lists the same hotend type twice"),
         ("nozzle flow is not supported by logical extruder ", "This hotend type doesn't fit nozzle "),
-        ("unknown effective option override: ", "Studio doesn't know this setting: "),
+        ("unknown effective option override: ", "Polyform Slicer doesn't know this setting: "),
         ("missing bundled preset: ", "This preset isn't on this iPad: "),
         ("material count exceeds the core assignment limit", "There are too many filaments"),
         ("at least one ordered filament selection is required", "A project needs at least one filament"),
-        ("Studio couldn't match the saved settings to its slicer version.", "This version of PolyformSlicer couldn't open the project's saved settings. Your original 3MF is unchanged."),
+        ("Studio couldn't match the saved settings to its slicer version.", "This version of Polyform Slicer couldn't open the project's saved settings. Your original 3MF is unchanged."),
         ("External post-processing is unsupported", "This project uses a post-processing script. Remove it from the print settings before slicing on this device."),
     ]
 
@@ -1523,7 +1523,7 @@ enum StudioEngineMessage {
         var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
         for prefix in prefixes where result.hasPrefix(prefix) { result.removeFirst(prefix.count) }
         if result.hasPrefix("Unsupported 3MF package part (not discarded): ") {
-            return "This project includes extra data PolyformSlicer can’t preserve yet. The original file is safe."
+            return "This project includes extra data Polyform Slicer can’t preserve yet. The original file is safe."
         }
         for (raw, words) in phrases where result.hasPrefix(raw) { result = words + result.dropFirst(raw.count); break }
         // Bambu's plate check ("Plate 1: Cool Plate does not support filament 2") says what, not what to do.
@@ -1579,12 +1579,12 @@ enum StudioEngineMessage {
     static func sliceWarning(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed == "Print package unavailable: " + StudioPrintPackageFailurePresentation.paintedSurfaceError {
-            return "Preview is ready. PolyformSlicer couldn't make a print file from this painted model."
+            return "Preview is ready. Polyform Slicer couldn't make a print file from this painted model."
         }
         let packagePrefix = "Print package unavailable: "
         if trimmed.hasPrefix(packagePrefix),
            StudioPrintPackageFailurePresentation.concernsPlateImage(String(trimmed.dropFirst(packagePrefix.count))) {
-            return "You can preview this slice. PolyformSlicer couldn’t create the plate image needed for the print file."
+            return "You can preview this slice. Polyform Slicer couldn’t create the plate image needed for the print file."
         }
         if let match = trimmed.firstMatch(of: /^It seems object (.+) has (floating regions|floating cantilever|large overhangs)\. Please re-orient the object or enable support generation\.$/) {
             let what: String

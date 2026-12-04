@@ -393,7 +393,7 @@ final class StudioFlowDynamicsWizardTests: XCTestCase {
         let e3d = StudioFlowDynamicsNozzle(extruderID: 1, diameter: 0.4, flowLetter: "B")
         for method in [StudioFlowDynamicsMethod.automatic, .byEye] {
             XCTAssertEqual(StudioFlowDynamicsEligibility.problem(slot(128, 0, extruder: 1), nozzle: e3d, method: method),
-                           "Studio can't calibrate the E3D High Flow nozzle yet.", "no engine flow type for E3D High Flow")
+                           "Polyform Slicer can't calibrate the E3D High Flow nozzle yet.", "no engine flow type for E3D High Flow")
         }
 
         let mixed = [0: StudioFlowDynamicsNozzle(extruderID: 0, diameter: 0.6, flowLetter: "S"), 1: leftStd]
@@ -1107,7 +1107,7 @@ final class StudioFlowDynamicsWizardTests: XCTestCase {
     @MainActor
     func testAFailureAfterTheProjectWasReplacedDoesNotAskAgain() async throws {
         let package = try makePackage()
-        var outcomes: [StudioFlowDynamicsError?] = [.message("Studio has no filament profile for PLA Matte in A2."),
+        var outcomes: [StudioFlowDynamicsError?] = [.message("Polyform Slicer has no filament profile for PLA Matte in A2."),
                                                      .replaced("The calibration test couldn't be sliced."), nil]
         var calls = 0
         let (flow, transport, printer, defaults, suite) = try await connectedFlow(projectHasWork: true) { plan in
@@ -1128,7 +1128,7 @@ final class StudioFlowDynamicsWizardTests: XCTestCase {
         flow.tapStart()
         flow.confirmReplace(try XCTUnwrap(flow.replacing))
         try await settle()
-        XCTAssertEqual(flow.notice?.text, "Studio has no filament profile for PLA Matte in A2.")
+        XCTAssertEqual(flow.notice?.text, "Polyform Slicer has no filament profile for PLA Matte in A2.")
         flow.tapStart()
         let plan = try XCTUnwrap(flow.replacing, "asked again")
 
@@ -1189,7 +1189,7 @@ final class StudioFlowDynamicsWizardTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite); StudioFlowDynamicsSimulator.reset() }
         XCTAssertEqual(flow.page, .manual)
         let problem = try XCTUnwrap(flow.manualSaveProblem)
-        XCTAssertEqual(problem, "This test wasn't started in Studio, so Studio can't tell which filament it used. Save the value on the printer.")
+        XCTAssertEqual(problem, "This test wasn't started in Polyform Slicer, so Polyform Slicer can't tell which filament it used. Save the value on the printer.")
         flow.manualKText = "0.025"
         let before = transport.fixture.sent.count
         flow.saveManual()
