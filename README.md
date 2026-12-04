@@ -8,12 +8,19 @@ Polyform Slicer is a landscape iPad slicer and a companion iPhone app for Bambu 
 
 ## Download Polyform Slicer Companion
 
-Use the Polyform Slicer Companion beta with Polyform Slicer 1.1.0 (124.69) on iPad or iPhone.
+Use the Polyform Slicer Companion beta with Polyform Slicer 1.1.0 (124.70) on iPad or iPhone.
 
-- **Apple silicon Mac, macOS 14 or later.** Unzip the download, move the app to **Applications**, and open it. [Download Polyform Slicer Companion for Mac (build 25)](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-macOS-arm64-build25.zip)
-- **Windows 11 x64.** Run Setup, or extract the entire portable ZIP before opening Companion. This beta is unsigned, so Windows may show **Unknown publisher**. [Download Polyform Slicer Companion for Windows](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64.zip)
+- **Apple silicon Mac, macOS 14 or later.** Unzip the download, move the app to **Applications**, and open it. [Download Polyform Slicer Companion for Mac (build 26)](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-macOS-arm64-build26.zip)
+- **Windows 11 x64.** Run Setup, or extract the entire portable ZIP before opening Companion. This beta is unsigned, so Windows may show **Unknown publisher**. [Download Polyform Slicer Companion for Windows](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-Windows-x64.zip)
 
 The release page includes the matching source archives, checksums, and setup instructions. [Polyform Slicer Companion releases](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases)
+
+<details>
+<summary>Previous downloads for 124.69</summary>
+
+[Mac build 25](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-macOS-arm64-build25.zip) · [Windows installer](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64-Setup.exe) · [Portable Windows ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64.zip)
+
+</details>
 
 ## Platforms
 
