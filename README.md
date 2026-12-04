@@ -2,7 +2,14 @@
 
 PolyformSlicer is a landscape iPad slicer and a companion iPhone app for Bambu printers. On iPad you can open an editable 3MF, arrange and modify the parts, adjust process and filament settings, slice on the device, and inspect the resulting toolpaths. On iPhone you can monitor and control a supported printer. The phone opens the printer interface directly.
 
-**v0.1 Beta** is the first public source release. Source build instructions, platform checks and outstanding distribution requirements are recorded below. No public installer, App Store listing or TestFlight invitation is supplied by this repository. [Build instructions](docs/release/BUILD.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md)
+## Download PolyformSlicer Companion
+
+Use the Companion beta with PolyformSlicer 1.1.0 (124.69) on iPad or iPhone.
+
+- **Apple silicon Mac, macOS 14 or later.** Unzip the download, move **PolyformSlicer Companion** to **Applications**, and open it. [Download Mac Companion build 25](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-macOS-arm64-build25.zip)
+- **Windows 11 x64.** Run Setup, or extract the entire portable ZIP before opening Companion. This beta is unsigned, so Windows may show **Unknown publisher**. [Download Windows Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64.zip)
+
+The release page includes the matching source archives, checksums, and setup instructions. [Companion releases](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases)
 
 ## Platforms
 
@@ -10,7 +17,7 @@ PolyformSlicer is a landscape iPad slicer and a companion iPhone app for Bambu p
 | --- | --- | --- |
 | iPad app | iPadOS 26 or later, landscape | Project library, Prepare, Preview, Print review and Device |
 | iPhone app | iOS 26 or later | Printer status, camera, files, temperatures, fans, materials and supported printer controls |
-| Mac Companion | Apple silicon Mac, macOS 14 or later, with the required signing identity | Pairing, local printer communication and non-local access |
+| Mac Companion | Apple silicon Mac, macOS 14 or later | Pairing, local printer communication and non-local access |
 | Windows Companion | Windows 11 x64 | Per-user desktop Companion with pairing, printer communication and non-local access |
 | Relay | Cloudflare Workers and Durable Objects | Connects a paired phone or tablet to its Companion across networks |
 
@@ -21,7 +28,7 @@ The iPhone and iPad share an Apple app target. The independent source release nu
 1. On iPad, open **Projects**, import an editable model or 3MF project, and select the intended printer profile. A connected printer with a different model can be offered as a one-tap profile change.
 2. In **Prepare**, review the plate, materials and settings. Slice and open **Preview** to check layers, print time, and material use. Open **Print** to review spool and nozzle assignments before sending a job.
 3. For local printer access, enable the printer’s supported LAN Only and Developer Mode settings. Choose **Local connection** in the mobile app and follow its setup steps. Hardware and firmware determine which controls appear.
-4. For non-local access, run the Companion on a computer on the printer’s network. Choose **Pair a device** on the computer and **Pair a computer** on the phone or iPad. Enter the temporary code there. The release operator supplies the relay configuration when building the Companion. Customers do not need Cloudflare accounts.
+4. For non-local access, open Companion on a computer on the printer’s network. Put your iPad or iPhone on the same network for setup. Choose **Pair iPad**, **Pair iPhone**, or **Pair another device** on the computer. Open **Settings** on iPad or **Tools** on iPhone. Under **Printers**, tap **Connection** or the saved printer’s name. If you already connect locally, choose **Set up non-local access**. For a new setup, choose **Non-local connection**. Enter the six-digit code from Companion. Keep Companion running when connecting away from home.
 5. For an independent file copy on iPad, choose **Save on this iPad**. Files places the copy under **On My iPad → PolyformSlicer → Exports**. A repeated name creates a separate file. The original project and its undo history stay available.
 
 Printer commands can move or heat hardware. The app checks model, connection, and compatibility and requires the relevant confirmation. An uncertain print submission must be reconciled against the printer before another submission. [Architecture](ARCHITECTURE.md) · [Security and privacy](SECURITY.md)
