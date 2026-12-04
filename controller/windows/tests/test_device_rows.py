@@ -1,5 +1,6 @@
 """Exercise the Companion's real Tk device rows with an isolated window and no printer."""
 import gc
+import time
 import tkinter as tk
 import unittest
 from types import SimpleNamespace
@@ -46,6 +47,19 @@ class CompanionDeviceRowsTests(unittest.TestCase):
         self.window = None
         del window
         gc.collect()
+
+    def assert_widget_mapped(self, widget, mapped):
+        # Restoring a withdrawn Tk window on Windows posts native map events.
+        # Pump those events on Tk's owning thread before checking visibility.
+        deadline = time.monotonic() + 3
+        while True:
+            self.window.root.update()
+            if bool(widget.winfo_ismapped()) == mapped:
+                return
+            if time.monotonic() >= deadline:
+                self.fail(f"{widget} mapped={bool(widget.winfo_ismapped())}, "
+                          f"expected {mapped}; root mapped={self.window.root.winfo_ismapped()}")
+            time.sleep(0.01)
 
     def assert_row(self, kind, connected):
         status, actions = self.window.device_rows[kind]
@@ -129,8 +143,7 @@ class CompanionDeviceRowsTests(unittest.TestCase):
         window.show_ready()
         pair_action = window.pair_another
         window.root.deiconify()
-        window.root.update_idletasks()
-        self.assertTrue(pair_action.winfo_ismapped())
+        self.assert_widget_mapped(pair_action, True)
         self.assertFalse(window.details_expanded.get())
         self.assertIs(window.pairing_actions.pack_info()["in"], window.main_pairing_actions)
         def check_unconfirmed(kind):
@@ -158,11 +171,9 @@ class CompanionDeviceRowsTests(unittest.TestCase):
         self.assertEqual(window.device_rows["ipad"][0]["text"], "Paired · Offline")
         self.assert_row("iphone", False)
         self.assertIs(window.pairing_actions.pack_info()["in"], window.details)
-        window.root.update_idletasks()
-        self.assertFalse(window.pair_another.winfo_ismapped())
+        self.assert_widget_mapped(window.pair_another, False)
         window.details_button.invoke()
-        window.root.update_idletasks()
-        self.assertTrue(window.pair_another.winfo_ismapped())
+        self.assert_widget_mapped(window.pair_another, True)
 
     def test_printers_keep_separate_status_and_selections_as_devices_switch(self):
         w = self.window

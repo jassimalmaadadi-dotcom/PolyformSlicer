@@ -20,7 +20,7 @@ The release includes a Windows portable ZIP, the matching Mac and Windows source
 
 ## Connect a printer
 
-On **iPad**, open **Settings → Connection**. On **iPhone**, open **Printer** and tap **Set up** or **Connection**. Allow Local Network access when prompted.
+On **iPad**, open **Settings**. On **iPhone**, open **Tools**. Under **Printers**, tap **Connection** or **Set up your printer**. Allow Local Network access when prompted.
 
 ### Local connection
 
@@ -35,7 +35,7 @@ Use this when your phone or tablet and printer are on the same network.
 Use this to reach the printer when the phone or tablet moves to another network. Start pairing while the printer, computer and mobile device can reach each other on the printer’s network.
 
 1. Open **PolyformSlicer Companion** on the Mac or Windows PC that will stay with the printer. Choose **Pair iPad**, **Pair iPhone**, or **Pair another device**. Companion displays a six-digit code.
-2. In PolyformSlicer, open **Connection** for your printer. If the printer already works locally, choose **Set up non-local access**. If it is new, choose **Non-local connection** and follow the printer setup prompts.
+2. Return to **Settings** on iPad or **Tools** on iPhone. Under **Printers**, open **Connection** or tap your saved printer’s name. Choose **Set up non-local access** for a printer that already works locally. For first setup, choose **Non-local connection** and follow the printer setup prompts.
 3. In **Pair a computer**, choose your Mac or PC and enter the six-digit Companion code. Wait for **Computer paired**. You can add non-local access to an existing local connection without resetting the printer setup.
 4. Leave the computer awake, online and running Companion. On Mac, **Finish setup** closes the setup window and keeps the connection running. Reopen Companion and expand **Connection details** to see the saved printers, their status and which printer each device selected. Each device keeps its own printer list. Removing a shared printer from one device preserves it for the other.
 
