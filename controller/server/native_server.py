@@ -32,6 +32,7 @@ class NativeControllerService(ControllerService):
     def configure_fleet(self, store, serial, address, name):
         from controller.further_printers import PrinterFleet, primary_member
         self.printer_fleet = PrinterFleet(store, primary_member(serial, address, name), self.session_id, self.clock)
+        self.mobile_connections.confirm_device = self.printer_fleet.confirm_device
         try:
             self.printer_fleet.bind_primary()
         except (OSError, ValueError):

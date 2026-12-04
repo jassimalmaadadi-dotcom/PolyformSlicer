@@ -432,7 +432,7 @@ final class FlowGate: @unchecked Sendable {
             if status.fleet == nil {
                 XCTAssertEqual(field("companion.printer"), "Existing setup")
                 XCTAssertEqual(field("companion.selection.iPad"), "Selection not reported")
-                XCTAssertEqual(field("companion.selection.iPhone"), "Not connected")
+                XCTAssertEqual(field("companion.selection.iPhone"), "Offline")
             } else {
                 XCTAssertEqual(field("companion.printer.0"), fleet.printers[0].name)
                 XCTAssertEqual(field("companion.printerStatus.0"), "Printing")
@@ -586,8 +586,8 @@ final class FlowGate: @unchecked Sendable {
 
     func testStatusRowsUseExactConnectionWordsFromTheFirstHeartbeatThroughExpiry() throws {
         let cases: [(CompanionServiceStatus.Mobile, String)] = [
-            (.unreported, "Not connected"), (.connected, "Connected"),
-            (.disconnected, "Not connected"), (.unavailable, "Unavailable")
+            (.unreported, "Open app to check"), (.connected, "Connected"),
+            (.disconnected, "Paired · Offline"), (.unavailable, "Status unavailable")
         ]
         for (ipad, ipadLabel) in cases {
             for (iphone, iphoneLabel) in cases {
@@ -600,10 +600,115 @@ final class FlowGate: @unchecked Sendable {
                     XCTAssertEqual(field.stringValue, expected)
                     XCTAssertEqual(field.accessibilityValue() as? String, expected)
                     let button = view.descendant("companion.pair" + device.rawValue) as? NSButton
-                    XCTAssertEqual(button?.title, expected == "Connected" ? nil : device.pairTitle)
+                    XCTAssertNil(button)
                 }
             }
         }
+    }
+
+    func testAuthenticatedPairingSurvivesPresenceExpiryAndReconnection() throws {
+        let now = Date()
+        func status(_ state: String, complete: Any, paired: Any) -> CompanionServiceStatus {
+            let mobile: [String: Any] = ["schema_version": 1, "expires_after_seconds": 30,
+                "ipad": ["state": state], "iphone": ["state": "unreported"]]
+            let fleet: [String: Any] = ["schema_version": 1, "expires_after_seconds": 30, "printers": [], "devices": [],
+                                        "paired_devices": paired, "pairing_history_complete": complete]
+            return CompanionLiveEnvironment.serviceStatus(controller: ["ok": true, "mobile_connections": mobile, "printer_fleet": fleet],
+                                                         connector: nil, now: now)
+        }
+        XCTAssertEqual(status("connected", complete: true, paired: ["ipad"]).row(for: .ipad), .connected)
+        for state in ["not_connected", "unreported"] {
+            let offline = status(state, complete: true, paired: ["ipad"])
+            XCTAssertEqual(offline.row(for: .ipad), .pairedOffline)
+            XCTAssertEqual(offline.row(for: .iphone), .notPaired)
+        }
+        XCTAssertEqual(status("unreported", complete: false, paired: ["ipad"]).row(for: .iphone), .checkApp)
+        XCTAssertEqual(status("unreported", complete: 1, paired: ["tablet"]).row(for: .ipad), .checkApp)
+        XCTAssertEqual(status("connected", complete: false, paired: []).row(for: .ipad), .connected)
+    }
+
+    func testCredentialScopedPairingHistorySurvivesRestartAndClearsWhenKeysRotate() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("private")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let secret = String(repeating: "a", count: 64)
+        let scope = "d8340c6ae50dcdb1c4bc71d027c2fa2f803e500331b5b0d88f9acc5913e99931"
+        func write(_ name: String, _ document: [String: Any]) throws {
+            let url = folder.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            try CompanionSetupFiles.writeNew(JSONSerialization.data(withJSONObject: document), to: url)
+        }
+        let history = "pairing-history-" + scope + ".json"
+        try write("gateway.json", ["secret": secret])
+        try CompanionLiveEnvironment.recordCredentialIssue(in: folder, scope: scope)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(history).path))
+        try write(history, ["schema_version": 1, "scope": scope, "issued_count": 0])
+        let mobile: [String: Any] = ["schema_version": 1, "expires_after_seconds": 30,
+                                     "ipad": ["state": "unreported"], "iphone": ["state": "unreported"]]
+        try write("connector-health.json", ["pairing_scope": scope, "updated": Date().timeIntervalSince1970, "mobile_connections": mobile])
+        var status = await CompanionLiveEnvironment(root: root, home: root).serviceStatus()
+        XCTAssertEqual(status.row(for: .ipad), .notPaired)
+        try CompanionLiveEnvironment.recordCredentialIssue(in: folder, scope: scope)
+        status = await CompanionLiveEnvironment(root: root, home: root).serviceStatus()
+        XCTAssertEqual(status.row(for: .ipad), .checkApp)
+        try write("further-printers.json", ["schema_version": 3, "scope": scope, "paired_devices": ["ipad"]])
+        status = await CompanionLiveEnvironment(root: root, home: root).serviceStatus()
+        XCTAssertEqual(status.row(for: .ipad), .pairedOffline)
+        XCTAssertEqual(status.row(for: .iphone), .notPaired)
+        try CompanionLiveEnvironment.recordCredentialIssue(in: folder, scope: scope)
+        try CompanionLiveEnvironment.recordCredentialIssue(in: folder, scope: scope)
+        status = await CompanionLiveEnvironment(root: root, home: root).serviceStatus()
+        XCTAssertEqual(status.row(for: .iphone), .checkApp)
+        let document = try JSONSerialization.jsonObject(with: CompanionSetupFiles.read(folder.appendingPathComponent(history).path)) as? [String: Any]
+        XCTAssertEqual(document?["issued_count"] as? Int, 2)
+        try write("paired-device-" + scope + "-iphone.json", ["schema_version": 1, "scope": scope, "device_class": "iphone"])
+        status = await CompanionLiveEnvironment(root: root, home: root).serviceStatus()
+        XCTAssertEqual(status.row(for: .iphone), .pairedOffline)
+        try write("gateway.json", ["secret": String(repeating: "b", count: 64)])
+        status = await CompanionLiveEnvironment(root: root, home: root).serviceStatus()
+        XCTAssertTrue(status.pairedDevices.isEmpty)
+        XCTAssertFalse(status.pairingHistoryComplete)
+        XCTAssertEqual(status.ipad, .unavailable)
+        XCTAssertEqual(status.iphone, .unavailable)
+    }
+
+    func testMissingPairReceiptDoesNotClaimTheDeviceSavedItsSetup() async throws {
+        let env = FakeFlowEnvironment()
+        env.state = installed
+        let flow = await make(env)
+        flow.pairADevice(.ipad)
+        await settle(flow) { digits(flow) != nil }
+        let server = try XCTUnwrap(env.servers.first)
+        guard case .setup = await server.handoff(.init(printer: nil, confirmsSwitch: false)) else { return XCTFail("Expected setup") }
+        server.send(.finished(.sentWithoutReceipt))
+        await settle(flow) { flow.screen == .done(awayReady: true, receiptConfirmed: false) }
+        let view = CompanionScreenView.make(flow.screen, actions: .init())
+        defer { CompanionScreenView.release(view) }
+        XCTAssertEqual((view.descendant("companion.message") as? NSTextField)?.stringValue, "Setup sent")
+        XCTAssertTrue(env.status.pairedDevices.isEmpty)
+    }
+
+    func testPairingAReplacementIsAvailableWhileBothClassesAlreadyPaired() async throws {
+        let env = FakeFlowEnvironment()
+        env.state = installed
+        env.status = .init(printer: .unknown, relay: .connected, ipad: .unreported, iphone: .connected, pairedDevices: [.ipad, .iphone])
+        let flow = await make(env)
+        let owner = CompanionSetupWindow(flow: flow)
+        let window = try XCTUnwrap(owner.window)
+        defer { window.close() }
+        XCTAssertEqual((window.contentView?.descendant("companion.connection.iPad") as? NSTextField)?.stringValue, "Paired · Offline")
+        XCTAssertNil(window.contentView?.descendant("companion.pairiPad"))
+        let disclosure = try XCTUnwrap(window.contentView?.descendant("companion.connectionDetails") as? NSButton)
+        XCTAssertFalse(disclosure.isAccessibilityExpanded())
+        let replace = try XCTUnwrap(window.contentView?.descendant("companion.pairAnother") as? NSButton)
+        XCTAssertTrue(window.contentView!.bounds.contains(replace.convert(replace.bounds, to: window.contentView)))
+        replace.performClick(nil)
+        await settle(flow) { digits(flow) != nil }
+        try XCTUnwrap(window.contentView?.descendant("companion.cancelPairing") as? NSButton).performClick(nil)
+        await settle(flow) { if case .ready = flow.screen { return true }; return false }
+        XCTAssertEqual(env.status.pairedDevices, [.ipad, .iphone])
+        XCTAssertTrue(env.fakeInstaller.calls.isEmpty)
     }
 
     func testDisclosureKeepsExpansionAndKeyboardFocusAcrossDeviceChanges() async throws {
@@ -637,21 +742,22 @@ final class FlowGate: @unchecked Sendable {
         XCTAssertTrue(refreshed.isAccessibilityExpanded())
         XCTAssertTrue(window.firstResponder === refreshed)
         XCTAssertNil(window.contentView?.descendant("companion.pairiPad"))
-        XCTAssertNotNil(window.contentView?.descendant("companion.pairiPhone"))
+        XCTAssertNil(window.contentView?.descendant("companion.pairiPhone"))
+        XCTAssertNotNil(window.contentView?.descendant("companion.pairAnother"))
         refreshed.performClick(nil)
         XCTAssertFalse(try disclosure().isAccessibilityExpanded())
         XCTAssertNil(window.contentView?.descendant("companion.nonLocalAccess"))
     }
 
-    func testEachDisconnectedDevicePairsInOneClickAndCancelKeepsTheOtherConnection() async throws {
+    func testEachConfirmedUnpairedDevicePairsInOneClickAndCancelKeepsTheOtherConnection() async throws {
         _ = NSApplication.shared
         for device in CompanionMobileDevice.allCases {
             let other: CompanionMobileDevice = device == .ipad ? .iphone : .ipad
             let env = FakeFlowEnvironment()
             env.state = installed
             env.status = .init(printer: .waitingForUpdate, relay: .connected,
-                               ipad: device == .ipad ? .disconnected : .connected,
-                               iphone: device == .iphone ? .disconnected : .connected)
+                               ipad: device == .ipad ? .unreported : .connected,
+                               iphone: device == .iphone ? .unreported : .connected, pairingHistoryComplete: true)
             let flow = await make(env)
             let owner = CompanionSetupWindow(flow: flow)
             let window = try XCTUnwrap(owner.window)
@@ -662,7 +768,7 @@ final class FlowGate: @unchecked Sendable {
                 view.layoutSubtreeIfNeeded()
                 let disconnected = try XCTUnwrap(view.descendant("companion.connection." + device.rawValue) as? NSTextField)
                 XCTAssertEqual(disconnected.accessibilityLabel(), device.rawValue + " connection to this Mac")
-                XCTAssertEqual(disconnected.stringValue, CompanionWords.disconnected)
+                XCTAssertEqual(disconnected.stringValue, "Not paired")
                 XCTAssertEqual((view.descendant("companion.connection." + other.rawValue) as? NSTextField)?.stringValue, CompanionWords.connected)
                 XCTAssertNil(view.descendant("companion.pair" + other.rawValue))
                 let control = try XCTUnwrap(view.descendant("companion.pair" + device.rawValue) as? NSButton)
@@ -671,6 +777,7 @@ final class FlowGate: @unchecked Sendable {
                 XCTAssertTrue(view.bounds.contains(frame))
                 XCTAssertFalse(frame.intersects(statusFrame))
             }
+            XCTAssertNil(view.descendant("companion.pairAnother"))
             let pair = try XCTUnwrap(view.descendant("companion.pair" + device.rawValue) as? NSButton)
             XCTAssertEqual(pair.title, device.pairTitle)
             pair.performClick(nil)
@@ -753,8 +860,8 @@ final class FlowGate: @unchecked Sendable {
             let view = try XCTUnwrap(owner.window?.contentView)
             for kind in CompanionMobileDevice.allCases {
                 let value = try XCTUnwrap(view.descendant("companion.connection." + kind.rawValue) as? NSTextField)
-                XCTAssertEqual(value.stringValue, "Not connected")
-                XCTAssertEqual(value.accessibilityValue() as? String, "Not connected")
+                XCTAssertEqual(value.stringValue, "Not paired")
+                XCTAssertEqual(value.accessibilityValue() as? String, "Not paired")
             }
             try XCTUnwrap(view.descendant("companion.pair" + device.rawValue) as? NSButton).performClick(nil)
             XCTAssertEqual(digits(flow), initial)

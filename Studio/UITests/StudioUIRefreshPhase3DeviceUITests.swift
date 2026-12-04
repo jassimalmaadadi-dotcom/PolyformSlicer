@@ -172,6 +172,25 @@ import XCTest
         assertNoPhysicalWork()
     }
 
+    func testAnsweringCompanionWithoutAPrinterReport() throws {
+        try launch(device: "phase3-storage-endpoint", controller: "phase3-companion-only")
+        XCTAssertEqual(element("device.connection.status").label, "Not connected")
+        XCTAssertEqual(element("device.connection.route").label, "Companion reachable")
+        app.buttons["app.settings.open"].tap()
+        app.buttons["app.settings.connection"].tap()
+        wait("exists == true", element("connection.headline"))
+        XCTAssertEqual(element("connection.headline").label, "Not connected")
+        XCTAssertEqual(element("connection.route").label, "Companion is reachable. Waiting for a printer report.")
+    }
+
+    func testPrinterConnectionHeaderNamesTheReportingRoute() throws {
+        for (fixture, route) in [("phase3-idle", "Direct to printer"), ("phase3-remote-printing", "Printer via Companion")] {
+            try launch(device: fixture, controller: nil)
+            wait("exists == true AND label == 'Connected'", element("device.connection.status"))
+            XCTAssertEqual(element("device.connection.route").label, route)
+        }
+    }
+
     func testRemoteRouteAndUnknownSpeed() throws {
         try launch(device: "phase3-remote-printing")
         tap("device.camera.play")

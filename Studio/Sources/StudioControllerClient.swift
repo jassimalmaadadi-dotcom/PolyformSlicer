@@ -3,6 +3,7 @@ import Darwin
 import CryptoKit
 import Network
 import Security
+import UIKit
 
 @MainActor protocol StudioControllerAPI: AnyObject {
     var hasActiveRequests: Bool { get }
@@ -11,9 +12,7 @@ import Security
     /// the home network.
     var usesProtectedRemotePairing: Bool { get }
     func registerPrintNotifications(controllerID: UUID, sessionID: UUID, installationID: UUID, token: String, enabled: Bool) async throws -> StudioPushRegistration
-    /// Further printers of this iPad's list: the Mac then pipes their status and camera
-    /// ports too (controller/further_printers.py). Returns the list the Mac now holds.
-    func registerFurtherPrinters(hosts: [String]) async throws -> [String]
+    func reportFleet(_ report: StudioMobileFleetReport) async throws
     func health() async throws -> StudioControllerHealth
     func status() async throws -> StudioControllerStatus
     func startCamera(controllerID: UUID, sessionID: UUID, printerID: String) async throws -> StudioCameraSession
@@ -82,7 +81,7 @@ extension StudioControllerAPI {
     func storageContent(id: UUID, expected: StudioRemoteStorageOperation.File, to destination: URL,
                         progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws { throw StudioRemoteStorageError.unavailable }
     func settleStorageOperation(id: UUID, identity: StudioFileTransferIdentity, acknowledge: Bool) async throws -> StudioRemoteStorageOperation? { throw StudioRemoteStorageError.unavailable }
-    func registerFurtherPrinters(hosts: [String]) async throws -> [String] { throw StudioControllerError.incompatibleAPI }
+    func reportFleet(_ report: StudioMobileFleetReport) async throws { throw StudioControllerError.incompatibleAPI }
     func registerPrintNotifications(controllerID: UUID, sessionID: UUID, installationID: UUID, token: String, enabled: Bool) async throws -> StudioPushRegistration { throw StudioControllerError.incompatibleAPI }
     func submitBridgePrint(_ body: [String: Any]) async throws -> StudioBridgePrintJob { throw StudioControllerError.incompatibleAPI }
     func bridgePrint(id: UUID) async throws -> StudioBridgePrintJob { throw StudioControllerError.incompatibleAPI }
@@ -151,6 +150,22 @@ final class StudioControllerPeerVerification: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return rejected && !accepted
     }
+}
+
+/// Anonymous identity shared by this app's paired transports. The gateway ALPN exposes only the class.
+struct StudioMobilePresence: Sendable {
+    enum DeviceClass: String, Sendable { case ipad, iphone }
+    let device: DeviceClass
+    let session: UUID
+
+    @MainActor static let current: Self? = {
+        guard !ProcessInfo.processInfo.isiOSAppOnMac else { return nil }
+        switch UIDevice.current.userInterfaceIdiom {
+        case .pad: return .init(device: .ipad, session: UUID())
+        case .phone: return .init(device: .iphone, session: UUID())
+        default: return nil
+        }
+    }()
 }
 
 /// Separate control/upload sessions per trusted endpoint. No redirects, cookies, shared credential
@@ -277,6 +292,10 @@ final class StudioControllerPeerVerification: @unchecked Sendable {
         var request = URLRequest(url: configuration.baseURL.appendingPathComponent(path))
         request.httpMethod = method; request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if method == "GET", path == "v1/health" || path == "v1/status", let presence = StudioMobilePresence.current {
+            request.setValue(presence.device.rawValue, forHTTPHeaderField: "X-Polyform-Device-Class")
+            request.setValue(presence.session.uuidString.lowercased(), forHTTPHeaderField: "X-Polyform-Mobile-Session")
+        }
         request.httpShouldHandleCookies = false
         return request
     }
@@ -467,19 +486,15 @@ final class StudioControllerPeerVerification: @unchecked Sendable {
         guard try decode(Released.self, data: response.data, response: response.response, accepted: [200]).released else { throw StudioCameraError.invalidFrame }
     }
 
-    func registerFurtherPrinters(hosts: [String]) async throws -> [String] {
-        struct List: Decodable { let schema_version: Int; let hosts: [String] }
-        guard hosts.count <= StudioFurtherPrinterRegistry.limit, hosts.allSatisfy(StudioFurtherPrinterRegistry.isHomeAddress) else {
-            throw StudioControllerError.invalidResponse
-        }
-        var r = request("v1/remote/printers", method: "PUT")
-        r.httpBody = try JSONSerialization.data(withJSONObject: ["schema_version": 1, "hosts": hosts])
+    func reportFleet(_ report: StudioMobileFleetReport) async throws {
+        struct Reply: Decodable { let schema_version: Int; let accepted: Bool }
+        var r = request("v1/remote/fleet", method: "PUT")
+        r.httpBody = try JSONEncoder().encode(report)
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.timeoutInterval = readTimeout
         let received = try await boundedCameraRead(r, maximum: 4096)
-        let result = try decode(List.self, data: received.data, response: received.response, accepted: [200])
-        guard result.schema_version == 1, result.hosts == hosts else { throw StudioControllerError.invalidResponse }
-        return result.hosts
+        let reply = try decode(Reply.self, data: received.data, response: received.response, accepted: [200])
+        guard reply.schema_version == 1, reply.accepted else { throw StudioControllerError.invalidResponse }
     }
 
     func registerPrintNotifications(controllerID: UUID, sessionID: UUID, installationID: UUID, token: String, enabled: Bool) async throws -> StudioPushRegistration {

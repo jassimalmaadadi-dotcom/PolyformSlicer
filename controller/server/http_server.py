@@ -335,7 +335,13 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
                     classes = self.headers.get_all("X-Polyform-Device-Class", [])
                     sessions = self.headers.get_all("X-Polyform-Mobile-Session", [])
                     if len(classes) == len(sessions) == 1:
-                        self.server.mobile_connections.observe(classes[0], sessions[0])
+                        confirmed = self.server.mobile_connections.observe(classes[0], sessions[0])
+                        fleet = result.get("printer_fleet")
+                        if confirmed and fleet is not None and classes[0] not in fleet["paired_devices"]:
+                            # This very request may complete the outstanding untyped setup.
+                            refreshed = service.fleet_snapshot()
+                            if refreshed is not None:
+                                result["printer_fleet"] = refreshed
                     if self.path == "/v1/status":
                         result["mobile_connections"] = self.server.mobile_connections.snapshot()
                     self.respond(200, result)

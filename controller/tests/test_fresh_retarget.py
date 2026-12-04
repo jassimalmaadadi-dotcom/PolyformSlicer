@@ -51,6 +51,14 @@ class Base(unittest.TestCase):
         after = self.snapshot()
         return sorted(name for name in set(after) | set(self.before) if after.get(name) != self.before.get(name))
 
+    def current_history_marker(self):
+        from controller.further_printers import FileStore, NAME
+        from controller.remote_access import direct_tag_key
+        gateway = json.loads(f.read_private(self.private/'gateway.json'))
+        store = FileStore(self.private/NAME, direct_tag_key(gateway['secret']))
+        self.assertTrue(store.pairing_history_complete([]))
+        return 'pairing-history-' + store.scope + '.json'
+
     def admitted(self):
         return admitted_manifest(self.private/'installation.json', runtime_factory=runtime)
 
@@ -60,7 +68,7 @@ class RetargetTests(Base):
         result = self.installer.retarget({'printer': OTHER, 'rotate': True}, self.transaction, build=self.build)
         self.assertTrue(result['retargeted']); self.assertTrue(result['rotated'])
         self.assertEqual(self.changed(), ['Studio Companion Setup.json', 'controller.json', 'gateway.json', 'installation.json',
-                                          'remote.json', 'setup-intent.json', 'worker.json'])
+                                          self.current_history_marker(), 'remote.json', 'setup-intent.json', 'worker.json'])
         manifest, config, worker = self.admitted()
         self.assertEqual(worker['expectedPrinterSerial'], OTHER['serial']); self.assertEqual(worker['reports']['host'], OTHER['host'])
         gateway = json.loads(f.read_private(self.private/'gateway.json'))
@@ -90,7 +98,7 @@ class RetargetTests(Base):
 
     def test_sign_out_changes_only_the_token_and_gateway_secret(self):
         self.installer.retarget({'printer': PRINTER, 'rotate': True}, self.transaction, build=self.build)
-        self.assertEqual(self.changed(), ['Studio Companion Setup.json', 'controller.json', 'gateway.json', 'installation.json', 'remote.json'])
+        self.assertEqual(self.changed(), ['Studio Companion Setup.json', 'controller.json', 'gateway.json', 'installation.json', self.current_history_marker(), 'remote.json'])
         old, new = json.loads(self.before['remote.json']), json.loads(f.read_private(self.private/'remote.json'))
         self.assertEqual({k for k in old if old[k] != new[k]}, {'secret'})
         oldg, newg = json.loads(self.before['gateway.json']), json.loads(f.read_private(self.private/'gateway.json'))

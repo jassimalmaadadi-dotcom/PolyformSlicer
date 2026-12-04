@@ -49,7 +49,16 @@ def new_identity():
             "key": key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                      serialization.NoEncryption()).decode("ascii"),
             "gateway_user": "studio-win-" + secrets.token_hex(12), "gateway_secret": secrets.token_hex(32),
-            "printer": None, "activation": None, "schema_version": 1}
+            "printer": None, "activation": None, "schema_version": 1, "mobile_setup_count": 0}
+
+
+def pairing_history_complete(state, paired):
+    if paired is None:
+        return False
+    if not state or not state.get("printer"):
+        return True
+    count = state.get("mobile_setup_count")
+    return type(count) is int and 0 <= count <= len(paired)
 
 
 def setup_data(state):
@@ -112,7 +121,7 @@ class Host:
             self.vault.write("installation", state)
             self.identity = state
 
-    def configure(self, selected, confirmed, progress, cancelled):
+    def configure(self, selected, confirmed, progress, cancelled, *, mobile_handoff=False):
         with self.lock:
             state = self.prepare_identity()
             current = state["printer"]
@@ -139,6 +148,8 @@ class Host:
                     raise PairingError("setup_failed")
                 progress("preparing")
                 stage = dict(state, printer=selected)
+                if current is None:
+                    stage["mobile_setup_count"] = 0
                 if stage["activation"] is None or self.renew_route:
                     if self.relay_host is None:
                         raise PairingError("setup_failed")
@@ -149,6 +160,7 @@ class Host:
                 if switching:
                     stage["gateway_secret"] = secrets.token_hex(32)
                     stage["token"] = secrets.token_urlsafe(32)
+                    stage["mobile_setup_count"] = 0
                 if cancelled.is_set():
                     raise PairingError("setup_failed")
                 progress("saving")
@@ -169,6 +181,20 @@ class Host:
         ready = self.ready.wait(15)
         if cancelled.is_set() or not ready or not self.controller_healthy(stage):
             raise PairingError("setup_failed")
+        if mobile_handoff:
+            with self.lock:
+                if self.identity is not stage:
+                    raise PairingError("setup_failed")
+                # The v3 receipt has no device class. Count potential handoffs
+                # before disclosure, so a dropped receipt cannot imply "unpaired".
+                count = stage.get("mobile_setup_count")
+                if type(count) is int and 0 <= count < 2:
+                    try:
+                        self.vault.write("installation", dict(stage, mobile_setup_count=count + 1))
+                    except (OSError, ValueError):
+                        raise PairingError("code_not_saved") from None
+                    # Keep the identity object used by the active scoped store.
+                    stage["mobile_setup_count"] = count + 1
         return setup_data(stage)
 
     @staticmethod
@@ -195,15 +221,28 @@ class Host:
             current = self.identity
             if current is None or current["printer"] is None:
                 return
-            state = dict(current, token=secrets.token_urlsafe(32), gateway_secret=secrets.token_hex(32))
+            state = dict(current, token=secrets.token_urlsafe(32), gateway_secret=secrets.token_hex(32),
+                         mobile_setup_count=0)
             self._save_identity(state)
             running = not self.cancel.is_set()
         if running and not self.restart():
             raise OSError("companion_still_stopping")
 
+    def saved_device_classes(self):
+        # Load even when the user has paused Companion before restarting Windows.
+        with self.lock:
+            if not self.identity or not self.identity.get("printer"):
+                return set()
+            try:
+                record = self.further_printers(self.identity).read_document()
+                return set(record.get("paired_devices", []))
+            except (OSError, ValueError):
+                return None
+
     def further_printers(self, state):
         return FurtherPrinterStore(self.vault, state["gateway_secret"], self.further_printers_lock,
-                                   active=lambda: self.identity is state)
+                                   active=lambda: self.identity is state,
+                                   history_complete=lambda paired: pairing_history_complete(state, paired))
 
     def start(self):
         with self.lock:

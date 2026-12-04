@@ -241,7 +241,9 @@ class MobileTunnelPresenceTests(unittest.IsolatedAsyncioTestCase):
         async def dial(host, port):
             return await asyncio.open_connection('127.0.0.1',endpoint.sockets[0].getsockname()[1])
         self.now = 100.0
-        self.presence = MobileConnections(lambda: self.now)
+        from controller.further_printers import FileStore, NAME
+        self.fleet_store = FileStore(self.cert.parent / NAME, b'synthetic-scope')
+        self.presence = MobileConnections(lambda: self.now, self.fleet_store.confirm_tunnel_device)
         self.gateway = Gateway(USER,SECRET,['127.0.0.1:8883','127.0.0.1:322','127.0.0.1:9443'],dial=dial,header_timeout=25,connect_timeout=25)
         self.gateway.mobile_connections = self.presence
         self.direct = await asyncio.start_server(self.gateway.handle,'127.0.0.1',0)
@@ -304,11 +306,14 @@ class MobileTunnelPresenceTests(unittest.IsolatedAsyncioTestCase):
         phone = await self.monitor('iphone',v3=True)
         pad = await self.monitor('ipad',v3=False)
         self.assertEqual((self.state('iphone'),self.state('ipad')),('unreported','unreported'))
+        self.assertEqual(self.fleet_store.confirmed_tunnel_devices(), [])
         await self.exchange(phone)
         await self.exchange(pad)
+        self.assertEqual(self.fleet_store.confirmed_tunnel_devices(), ['ipad','iphone'])
         self.assertEqual((self.state('iphone'),self.state('ipad')),('connected','connected'))
         self.now += 31
         self.assertEqual((self.state('iphone'),self.state('ipad')),('not_connected','not_connected'))
+        self.assertEqual(self.fleet_store.confirmed_tunnel_devices(), ['ipad','iphone'])
         await self.exchange(pad)
         self.assertEqual((self.state('iphone'),self.state('ipad')),('not_connected','connected'))
         self.presence.observe('iphone',str(uuid.uuid4()))
@@ -329,6 +334,7 @@ class MobileTunnelPresenceTests(unittest.IsolatedAsyncioTestCase):
             await self.exchange(monitor)
             monitor.close()
         self.assertEqual((self.state('iphone'),self.state('ipad')),('unreported','unreported'))
+        self.assertEqual(self.fleet_store.confirmed_tunnel_devices(), [])
 
     async def test_retired_tunnel_cannot_clear_a_newer_tunnel_or_revive_itself(self):
         session = str(uuid.uuid4())

@@ -50,8 +50,10 @@ class MobileConnections:
     """Process-local presence of authenticated readers. Never grants printer authority."""
     expires_after = 30
 
-    def __init__(self, clock):
+    def __init__(self, clock, confirm_device=None):
         self.clock = clock
+        self.confirm_device = confirm_device
+        self.confirmed = set()
         self.lock = threading.Lock()
         self.last_seen = {'ipad': None, 'iphone': None}
         self.tunnels = {}
@@ -67,10 +69,25 @@ class MobileConnections:
             return False
         return str(parsed) == session and parsed.version == 4
 
+    def _remember(self, device):
+        # The scoped owner store acknowledges the first authenticated contact.
+        # A storage failure leaves liveness usable and the next contact can retry.
+        if self.confirm_device is None:
+            return False
+        if device not in self.confirmed:
+            try:
+                self.confirm_device(device)
+            except (OSError, ValueError):
+                return False
+            self.confirmed.add(device)
+        return True
+
     def observe(self, device, session):
         if self.valid_device(device, session):
             with self.lock:
                 self.last_seen[device] = self.clock()
+                return self._remember(device)
+        return False
 
     def open_tunnel(self, device, session):
         if not self.valid_device(device, session):
@@ -88,6 +105,7 @@ class MobileConnections:
                 device, _ = self.tunnels[handle]
                 self.tunnels[handle] = (device, self.clock())
                 self.observed_tunnels.add(device)
+                self._remember(device)
 
     def close_tunnel(self, handle):
         with self.lock:

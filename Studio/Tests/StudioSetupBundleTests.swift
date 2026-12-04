@@ -685,7 +685,7 @@ extension StudioSetupBundleTests {
         let iffy = A.presentation(A.State(devicePhase: .failed, macTransportFresh: true, macStatusFresh: true))
         XCTAssertEqual(P.reason(blocked: false, connection: iffy, printerMessage: "Printer said no", macMessage: "Mac"), "Printer said no")
         XCTAssertEqual(P.reason(blocked: false, connection: iffy, printerMessage: nil, macMessage: nil),
-                       "Studio lost its line to the printer. Tap Connect to try again.")
+                       "Printer monitoring stopped. Tap Connect to retry it.")
         var other = A.State(devicePhase: .connected, monitoringFresh: true); other.mismatched = true
         XCTAssertEqual(P.reason(blocked: false, connection: A.presentation(other), printerMessage: "x", macMessage: nil),
                        "Your computer is set up for a different printer. Pair your computer again to switch it.")
@@ -789,14 +789,6 @@ extension StudioSetupBundleTests {
             XCTAssertEqual($0 as? StudioSetupError, .recoveryUnreadable)
         }
         XCTAssertNotNil(g.device.endpoint); XCTAssertNotNil(g.controller.configuration)
-    }
-
-    func testConnectionPageOpensOnTheTabThatWasUsed() {
-        XCTAssertEqual(StudioConnectionPage.Tab.initial(hasPrinter: false, hasMac: false), .automatic)
-        XCTAssertEqual(StudioConnectionPage.Tab.initial(hasPrinter: true, hasMac: true), .automatic)
-        XCTAssertEqual(StudioConnectionPage.Tab.initial(hasPrinter: false, hasMac: true), .automatic)
-        // A printer entered by hand, with no Mac paired, opens on its own fields.
-        XCTAssertEqual(StudioConnectionPage.Tab.initial(hasPrinter: true, hasMac: false), .manual)
     }
 
     private static var setupReport: Data { Data("{\"print\":{\"command\":\"push_status\",\"msg\":0,\"printer_type\":\"O1C2\",\"gcode_state\":\"IDLE\"}}".utf8) }

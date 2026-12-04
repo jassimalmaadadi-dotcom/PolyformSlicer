@@ -22,6 +22,8 @@ MAX_PRINTERS = 7
 MAX_BYTES = 48 * 1024
 MAX_OWNERS = 8
 FRESH_SECONDS = 30
+DEVICE_CLASSES = ("ipad", "iphone")
+_MISSING = object()
 STATES = frozenset(("idle", "preparing", "printing", "paused", "finished", "failed", "connected", "offline", "unknown"))
 # The printer's authenticated status stream and its camera stream.
 PORTS = (8883, 322)
@@ -63,36 +65,50 @@ def targets(values):
     return frozenset((address, port) for address in values for port in PORTS)
 
 
-def read_document(path, scope=None):
-    """The saved list. A missing file is an empty list; anything else unexpected is an error."""
+def _read_private_json(path, maximum=MAX_BYTES):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
-        return document([])
+        return _MISSING
     with os.fdopen(fd, 'rb') as source:
         info = os.fstat(source.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600 or
-                info.st_nlink != 1 or info.st_size > MAX_BYTES):
+                info.st_nlink != 1 or info.st_size > maximum):
             raise ValueError('private_printer_list_required')
-        raw = source.read(MAX_BYTES + 1)
+        raw = source.read(maximum + 1)
+        if len(raw) > maximum:
+            raise ValueError("private_printer_list_required")
     try:
-        value = json.loads(raw)
+        return json.loads(raw)
     except RecursionError:
         raise ValueError("invalid_printer_list") from None
+
+
+def read_document(path, scope=None):
+    value = _read_private_json(path)
+    if value is _MISSING:
+        return document([])
     if type(value) is dict and 'scope' in value:
         saved = _digest(value.pop('scope'))
         if scope is not None and scope != saved:
             return document([])
+    elif scope is not None and type(value) is dict and value.get('schema_version') == 3:
+        raise ValueError('pairing_scope_required')
     return validate_document(value)
 
 
 def write_document(path, value, scope=None):
     """Replaces the list in one step; the previous list stays if anything fails."""
-    path = Path(path)
     verified = validate_document(value)
     if scope is not None:
         verified = dict(verified, scope=_digest(scope))
-    raw = json.dumps(verified, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    _write_private_json(path, verified)
+    return value
+
+
+def _write_private_json(path, value):
+    path = Path(path)
+    raw = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     if len(raw) > MAX_BYTES:
         raise ValueError('invalid_printer_list')
     parent = path.parent
@@ -109,7 +125,6 @@ def write_document(path, value, scope=None):
         try: os.unlink(temporary)
         except OSError: pass
         raise
-    return value
 
 
 def read(path):
@@ -193,8 +208,14 @@ def validate_document(value):
         raise ValueError('invalid_printer_list')
     if value['schema_version'] == 1:
         parse(value)
-    elif value['schema_version'] == 2:
-        _keys(value, 'schema_version primary legacy_hosts owners')
+    elif value['schema_version'] in (2, 3):
+        fields = 'schema_version primary legacy_hosts owners'
+        if value['schema_version'] == 3:
+            fields += ' paired_devices'
+            paired = value.get('paired_devices')
+            if type(paired) is not list or paired != [cls for cls in DEVICE_CLASSES if cls in paired]:
+                raise ValueError('invalid_paired_devices')
+        _keys(value, fields)
         member(value['primary'])
         hosts(value['legacy_hosts'])
         owners = value['owners']
@@ -234,7 +255,7 @@ def route_hosts(record):
 
 class FileStore:
     def __init__(self, path, scope_key=None):
-        self.path = path
+        self.path = Path(path)
         self.scope = hashlib.sha256(scope_key).hexdigest() if scope_key is not None else None
 
     def read_document(self):
@@ -242,6 +263,57 @@ class FileStore:
 
     def write_document(self, value):
         return write_document(self.path, value, self.scope)
+
+
+    def _history_path(self):
+        return self.path.with_name(f'pairing-history-{self.scope}.json')
+
+    def begin_pairing_history(self):
+        # Call only while minting fresh credentials, before a device can receive them.
+        if self.scope is None:
+            raise ValueError('pairing_scope_required')
+        path = self._history_path()
+        if os.path.lexists(path):
+            return None  # Resuming setup must never reset a previous issuance.
+        _write_private_json(path, {'schema_version': 1, 'scope': self.scope, 'issued_count': 0})
+        return path
+
+    def pairing_history_complete(self, paired):
+        if self.scope is None:
+            return False
+        try:
+            saved = _read_private_json(self._history_path(), maximum=512)
+            _keys(saved, 'schema_version scope issued_count')
+            return (type(saved['schema_version']) is int and saved['schema_version'] == 1 and
+                    saved['scope'] == self.scope and type(saved['issued_count']) is int and
+                    0 <= saved['issued_count'] <= len(paired))
+        except (OSError, ValueError):
+            return False
+
+    def _tunnel_marker(self, device):
+        if self.scope is None or device not in DEVICE_CLASSES:
+            raise ValueError('invalid_paired_device')
+        path = self.path.with_name(f'paired-device-{self.scope}-{device}.json')
+        return path, {'schema_version': 1, 'scope': self.scope, 'device_class': device}
+
+    def confirm_tunnel_device(self, device):
+        # The separate connector process never edits the controller's roster.
+        # A delayed connector from a revoked generation can write only its old marker.
+        path, value = self._tunnel_marker(device)
+        _write_private_json(path, value)
+
+    def confirmed_tunnel_devices(self):
+        confirmed = []
+        if self.scope is not None:
+            for device in DEVICE_CLASSES:
+                path, value = self._tunnel_marker(device)
+                try:
+                    saved = _read_private_json(path, maximum=512)
+                    if saved == value and type(saved['schema_version']) is int:
+                        confirmed.append(device)
+                except (OSError, ValueError):
+                    continue
+        return confirmed
 
 
 class FleetConflict(ValueError):
@@ -264,10 +336,10 @@ class PrinterFleet:
             except (TypeError, ValueError):
                 raise OSError('printer_list_unavailable') from None
         if previous['schema_version'] == 1:
-            return {'schema_version': 2, 'primary': self.primary,
-                    'legacy_hosts': previous['hosts'], 'owners': []}
+            return {'schema_version': 3, 'primary': self.primary,
+                    'legacy_hosts': previous['hosts'], 'owners': [], 'paired_devices': []}
         # Only the local setup determines which printer is primary after retargeting.
-        return dict(previous, primary=self.primary)
+        return dict(previous, schema_version=3, primary=self.primary, paired_devices=previous.get('paired_devices', []))
 
     def bind_primary(self):
         # Upgrade old address-only files and bind the gateway to the installed primary.
@@ -276,9 +348,19 @@ class PrinterFleet:
             record = self._record(previous)
             claimed = claimed_addresses(record)
             record['legacy_hosts'] = [v for v in record['legacy_hosts'] if v not in claimed]
-            if previous != record and (record['legacy_hosts'] or record['owners'] or
+            if previous != record and (record['paired_devices'] or record['legacy_hosts'] or record['owners'] or
                                        previous.get('hosts') or previous.get('legacy_hosts')):
                 self.store.write_document(validate_document(record))
+
+    def confirm_device(self, device):
+        """Called only after a class-labeled request or tunnel has authenticated."""
+        if device not in DEVICE_CLASSES:
+            raise ValueError('invalid_paired_device')
+        with self.lock:
+            record = self._record()
+            if device not in record['paired_devices']:
+                paired = sorted([*record['paired_devices'], device])
+                self.store.write_document(validate_document(dict(record, paired_devices=paired)))
 
     def legacy(self, submitted=None):
         with self.lock:
@@ -329,17 +411,21 @@ class PrinterFleet:
                 raise FleetConflict('fleet_limit_reached')
             record = self._record()
             previous = next((item['printers'] for item in record['owners'] if item['owner'] == owner), [])
+            updated = dict(record)
             if printers != previous:
                 owners = [item for item in record['owners'] if item['owner'] != owner]
                 if printers:
                     owners.append({'owner': owner, 'printers': printers})
                 if len(owners) > MAX_OWNERS:
                     raise FleetConflict('fleet_limit_reached')
-                updated = dict(record, owners=owners)
+                updated['owners'] = owners
                 # Once any modern owner claims an unscoped address, its lifetime
                 # follows explicit ownership. Other devices' references survive removal.
                 claimed = claimed_addresses(updated)
                 updated['legacy_hosts'] = [v for v in record['legacy_hosts'] if v not in claimed]
+            if device not in record['paired_devices']:
+                updated['paired_devices'] = sorted([*record['paired_devices'], device])
+            if updated != record:
                 self.store.write_document(validate_document(updated))
             now = self.clock()
             self.revisions[owner] = revision
@@ -350,7 +436,11 @@ class PrinterFleet:
 
     def snapshot(self, primary_state=None):
         with self.lock:
-            rows = registered(self._record())
+            record = self._record()
+            rows = registered(record)
+            paired = set(record['paired_devices'])
+            if isinstance(self.store, FileStore):
+                paired.update(self.store.confirmed_tunnel_devices())
             devices, latest = [], {}
             now = self.clock()
             for owner, (received, device, observations) in list(self.live.items()):
@@ -373,8 +463,12 @@ class PrinterFleet:
                     state = primary_state
                 members.append(dict(row, primary=first, state=state))
             devices.sort(key=lambda item: (item['device_class'], item['session_id']))
-            return {'schema_version': 1, 'expires_after_seconds': FRESH_SECONDS,
-                    'printers': members, 'devices': devices}
+            result = {'schema_version': 1, 'expires_after_seconds': FRESH_SECONDS,
+                      'printers': members, 'devices': devices, 'paired_devices': sorted(paired),
+                      'pairing_history_complete': self.store.pairing_history_complete(paired)}
+            if self.store.scope is not None:
+                result['pairing_scope'] = self.store.scope
+            return result
 
 
 class Destinations:

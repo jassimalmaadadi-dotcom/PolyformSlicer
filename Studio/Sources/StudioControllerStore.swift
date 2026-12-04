@@ -315,14 +315,18 @@ import Foundation
     var clientInstanceID: UUID? { clientIdentity?.id }
     var supportsPrintNotifications: Bool { phase == .connected && status?.capabilities["print_notifications"] == true }
 
-    /// Tells the paired Mac which further printers this iPad holds, so its pipe reaches
-    /// them away from home. Addresses only: no access code, no printer command.
-    func registerFurtherPrinters(hosts: [String]) async throws -> [String] {
-        guard phase == .connected, let api = client else { throw StudioControllerError.incompatibleAPI }
-        let epoch = generation
-        let result = try await api.registerFurtherPrinters(hosts: hosts)
-        guard generation == epoch else { throw StudioControllerError.invalidResponse }
-        return result
+    private var fleetInstallationID: UUID?
+
+    /// Bind a dashboard update to this paired connection and the current Companion process.
+    func reportFleet(_ inventory: StudioMobileFleetInventory, presence: StudioMobilePresence) async throws {
+        guard phase == .connected, let api = client, let report = status,
+              report.controller_id == controllerID, report.session_id == selectionSession,
+              let localID = clientInstanceID else { throw StudioControllerError.unavailable }
+        let installation = try fleetInstallationID ?? StudioMobileFleetReport.installationID(for: localID)
+        fleetInstallationID = installation
+        let revision = try StudioMobileFleetReport.nextRevision(for: installation)
+        try await api.reportFleet(.init(inventory: inventory, presence: presence, installation: installation,
+                                       controllerSession: report.session_id, revision: revision))
     }
 
     /// Registration only; no printer control, print submission or credential discovery.
@@ -837,6 +841,20 @@ import Foundation
             setRecovery(!persistenceBroken && Self.isTransientConnectionError(error) ? .reconnecting : .needsAttention)
         }
         if generation == g { setBusy(false) }
+    }
+
+    /// A newly committed pairing can report in the foreground even when its first
+    /// printer is offline. Explicit Disconnect clears the saved reconnect preference.
+    var canStartPairedMonitoring: Bool {
+        configuration != nil && savedTokenAvailable && reconnectAutomatically == true &&
+            connectionIntentID == nil && connectionRecovery == .stopped && phase == .disconnected &&
+            !isBusy && !setupRecoveryRequired && !persistenceBroken
+    }
+
+    func startPairedMonitoring() {
+        guard canStartPairedMonitoring else { return }
+        reconnectConfiguration = configuration
+        connectionIntentID = UUID()
     }
 
     /// Restores this paired transport only. It never prepares, reconciles,

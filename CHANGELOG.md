@@ -1,5 +1,11 @@
 # Changelog
 
+## Apple 1.1.0 build 124.69 · Mac Companion build 25
+
+- Add non-local access from the connection screen of a printer that already works locally.
+- Pair your iPad or iPhone with Companion using its six-digit code. The connection screen shows when the computer is paired and offers to pair again.
+- Publish the notarized Mac Companion build 25 and the unsigned Windows 11 x64 installer and portable ZIP with their matching source archives.
+
 ## Companion multi-printer beta for mobile build 124.68
 
 - Connection details shows the saved printers, fresh printer status, and each paired device’s selection.

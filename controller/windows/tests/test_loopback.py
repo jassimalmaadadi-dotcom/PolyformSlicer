@@ -295,12 +295,18 @@ class PrinterLoopbackTests(unittest.TestCase):
                         self.assertEqual(fleet["devices"][0]["selected_printer_id"], second["id"])
                         self.assertEqual({p["id"]: p["state"] for p in fleet["printers"]}[second["id"]], "paused")
                         self.assertTrue(fleet_visible.wait(3), "The Windows dashboard gets the service snapshot")
+                        self.assertEqual(set(fleet["paired_devices"]), {"ipad", "iphone"})
+                        self.assertTrue(fleet["pairing_history_complete"])
                         self.assertEqual(additional_targets(), {(h, p) for h in (extra, second["host"]) for p in (322, 8883)})
                         self.assertEqual(companion.identity["printer"], PRINTER)
                     finally:
                         connection.close()
                 finally:
                     self.assertTrue(companion.stop())
+                restarted = host.Host(vault, None, notify)
+                self.assertEqual(restarted.saved_device_classes(), {"ipad", "iphone"})
+                restarted.revoke_devices()
+                self.assertEqual(restarted.saved_device_classes(), set())
 
 
 class RelayLoopbackTests(unittest.IsolatedAsyncioTestCase):

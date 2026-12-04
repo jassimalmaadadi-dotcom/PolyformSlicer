@@ -433,16 +433,46 @@ extension StudioControllerStoreTests {
 
     func testRouteSummaryUsesActualMonitoringTransportWithoutChangingConnectionState() {
         typealias A = StudioPrinterConnectionAction
-        var state = A.State(devicePhase: .connected, monitoringFresh: true)
-        XCTAssertEqual(A.presentation(state).summary, "Connected")
-        XCTAssertTrue(A.presentation(state).connected)
-        state.monitoringUsesRemoteAccess = true
-        XCTAssertEqual(A.presentation(state).summary, "Connected")
-        XCTAssertTrue(A.presentation(state).connected)
+        var state = A.State(devicePhase: .connected, monitoringFresh: true, macTransportFresh: true)
+        XCTAssertNil(A.presentation(state).detail)
+        state.monitoringRoute = .home
+        XCTAssertEqual(A.presentation(state).detail, .direct)
+        state.macStatusFresh = true
+        XCTAssertEqual(A.presentation(state).detail, .direct)
+        state.pairAgain = true
+        XCTAssertEqual(A.presentation(state).level, .attention)
+        XCTAssertEqual(A.presentation(state).detail, .direct)
+        state.monitoringRoute = .macRelay
+        XCTAssertNil(A.presentation(state).detail)
+        state.pairAgain = false
+        for route in [StudioActiveRoute.macDirect, .macRelay] {
+            state.monitoringRoute = route
+            XCTAssertEqual(A.presentation(state).detail, .companion)
+        }
+        state.monitoringFresh = false
+        state.monitoringRoute = .home
+        XCTAssertEqual(A.presentation(state).detail, .companion)
+        state.macStatusFresh = false
+        XCTAssertFalse(A.presentation(state).connected)
+        XCTAssertEqual(A.presentation(state).level, .connecting)
+        XCTAssertEqual(A.presentation(state).detail, .companionOnly)
+        state.devicePhase = .awaitingStatus
+        XCTAssertEqual(A.presentation(state).detail, .companionOnly)
+        state.devicePhase = .disconnected
+        XCTAssertFalse(A.presentation(state).connected)
+        XCTAssertEqual(A.presentation(state).summary, "Not connected")
+        XCTAssertEqual(A.presentation(state).detail?.explanation, "Companion is reachable. Waiting for a printer report.")
+        state.macStatusFresh = true
+        state.devicePhase = .disconnected
+        XCTAssertEqual(A.presentation(state).detail, .companion)
+        state.devicePhase = .failed
+        XCTAssertEqual(A.presentation(state).level, .attention)
+        XCTAssertEqual(A.presentation(state).detail, .companion)
         state.mismatched = true
         XCTAssertEqual(A.presentation(state).summary, "Needs attention")
         XCTAssertEqual(A.presentation(state).level, .attention)
         XCTAssertFalse(A.presentation(state).connected)
+        XCTAssertNil(A.presentation(state).detail)
     }
 
     /// Owner, 12 Nov 2026: green and "Connected", red and "Not connected" for whatever reason,
@@ -3515,6 +3545,12 @@ extension StudioControllerStoreTests {
     }
 }
 @MainActor private final class ControllerTestAPI: StudioControllerAPI {
+    var fleetReports: [StudioMobileFleetReport] = []
+    var fleetHandler: (() async throws -> Void)?
+    func reportFleet(_ report: StudioMobileFleetReport) async throws {
+        fleetReports.append(report)
+        try await fleetHandler?()
+    }
     var storageHandler: ((StudioRemoteStorageRequest) async throws -> StudioRemoteStorageOperation)?
     var contentHandler: ((UUID, StudioRemoteStorageOperation.File, URL) async throws -> Void)?
     var storageKinds: [StudioRemoteStorageRequest.Kind] = []
@@ -5535,5 +5571,157 @@ extension StudioControllerStoreTests {
             await f.store.controlTask(action, expected: control.task, stopConfirmed: action == .stop)
             XCTAssertEqual(f.api.taskSubmissions.count, action == .resume ? 0 : 1, action.rawValue)
         }
+    }
+}
+
+extension StudioControllerStoreTests {
+    func testTwoMobileInstallationsKeepIndependentSelectionsAcrossSwitchRemovalAndResume() async throws {
+        let primary = StudioPrinterEndpoint(name: "Primary", host: "192.168.1.20", serial: "PRIMARY00001")
+        let extra = StudioPrinterEndpoint(name: "Second", host: "192.168.1.21", serial: "SECOND000001")
+        let primaryID = try XCTUnwrap(StudioMobileFleetInventory.Printer(primary)).id
+        let extraID = try XCTUnwrap(StudioMobileFleetInventory.Printer(extra)).id
+        let extraSlot = UUID()
+        let installations = [UUID(), UUID()]
+        func setup(_ installation: UUID) throws -> (ControllerStoreFixture, StudioPrinterFleet, [RouteProofTransport]) {
+            let f = try ControllerStoreFixture(identity: .init(id: installation, createdAt: Date()))
+            let endpoints = StudioPrinterMemoryEndpoint()
+            try endpoints.save(primary)
+            let roster = StudioPrinterRosterMemory()
+            try StudioPrinterRosterSlot(id: extraSlot, roster: roster).save(extra)
+            let transports = [RouteProofTransport(), RouteProofTransport()]
+            let first = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints,
+                                          makeTransport: { transports[0] }, modelHistory: f.modelHistory)
+            let fleet = StudioPrinterFleet(first: first, roster: roster) { endpoints, _ in
+                StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints,
+                                  makeTransport: { transports[1] }, modelHistory: f.modelHistory)
+            }
+            fleet.firstController = f.store
+            return (f, fleet, transports)
+        }
+        func wait(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+            for _ in 0..<250 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("Fleet report did not arrive", file: file, line: line)
+        }
+        let (a, fleetA, transports) = try setup(installations[0])
+        let (b, fleetB, _) = try setup(installations[1])
+        defer {
+            fleetA.setReportingActive(false); fleetB.setReportingActive(false)
+            a.store.disconnect(); b.store.disconnect()
+            fleetA.each { $0.disconnect() }; fleetB.each { $0.disconnect() }
+        }
+        fleetB.pick(extraSlot)
+        for (index, endpoint) in [primary, extra].enumerated() {
+            XCTAssertTrue(fleetA.members[index].store.connect(name: endpoint.name, host: endpoint.host,
+                serial: endpoint.serial, accessCode: "synthetic-code", remember: false))
+            transports[index].emit(.subscribed)
+            let state = index == 0 ? "RUNNING" : "PAUSE"
+            transports[index].emit(.message(try JSONSerialization.data(withJSONObject: ["print": [
+                "command": "push_status", "msg": 0, "gcode_state": state, "bed_temper": 55
+            ]])))
+        }
+        await a.connect(); await b.connect()
+        fleetA.setReportingActive(true); fleetB.setReportingActive(true)
+        try await wait { a.api.fleetReports.last?.inventory.observations.count == 2 && !b.api.fleetReports.isEmpty }
+        let first = try XCTUnwrap(a.api.fleetReports.last)
+        XCTAssertEqual(first.installation, try StudioMobileFleetReport.installationID(for: installations[0]))
+        XCTAssertEqual(first.controllerSession, a.api.report.session_id)
+        XCTAssertEqual(first.inventory.selected, primaryID)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: first.inventory.observations.map { ($0.id, $0.state) }),
+                       [primaryID: "printing", extraID: "paused"])
+        XCTAssertEqual(b.api.fleetReports.last?.installation, try StudioMobileFleetReport.installationID(for: installations[1]))
+        XCTAssertEqual(b.api.fleetReports.last?.inventory.selected, extraID)
+        XCTAssertEqual(b.api.fleetReports.last?.inventory.observations, [])
+
+        var release: CheckedContinuation<Void, Never>?
+        a.api.fleetHandler = { await withCheckedContinuation { release = $0 } }
+        fleetA.pick(extraSlot)
+        try await wait { release != nil }
+        XCTAssertEqual(a.api.fleetReports.last?.inventory.selected, extraID)
+        XCTAssertEqual(a.api.fleetReports.last?.inventory.observations.count, 2)
+        let inFlight = a.api.fleetReports.count
+        fleetA.pick(StudioPrinterFleet.firstID); fleetA.remove(extraSlot)
+        await Task.yield()
+        XCTAssertEqual(a.api.fleetReports.count, inFlight)
+        a.api.fleetHandler = nil; release?.resume()
+        try await wait { a.api.fleetReports.last?.inventory.printers.map(\.id) == [primaryID] }
+        let afterRemoval = try XCTUnwrap(a.api.fleetReports.last)
+        XCTAssertEqual(afterRemoval.inventory.selected, primaryID)
+        XCTAssertGreaterThan(afterRemoval.revision, first.revision)
+        XCTAssertEqual(afterRemoval.inventory.observations.map(\.id), [primaryID])
+        XCTAssertEqual(b.api.fleetReports.last?.inventory.printers.map(\.id), [primaryID, extraID])
+        XCTAssertEqual(b.api.fleetReports.last?.inventory.selected, extraID)
+
+        fleetB.setReportingActive(false)
+        let beforeBackground = b.api.fleetReports.count
+        fleetB.pick(StudioPrinterFleet.firstID); fleetB.syncCompanion()
+        await Task.yield()
+        XCTAssertEqual(b.api.fleetReports.count, beforeBackground, "Background must let the server expire this device")
+        fleetB.setReportingActive(true)
+        try await wait { b.api.fleetReports.last?.inventory.selected == primaryID }
+        b.store.disconnect()
+        let disconnected = b.api.fleetReports.count
+        fleetB.pick(extraSlot); fleetB.syncCompanion()
+        await Task.yield()
+        XCTAssertEqual(b.api.fleetReports.count, disconnected)
+        await b.connect()
+        try await wait { b.api.fleetReports.last?.inventory.selected == extraID }
+    }
+
+    func testNewPairingCanReportSecondarySelectionWithOfflinePrimaryAndHonorsManualDisconnect() async throws {
+        let f = try ControllerStoreFixture(identity: .init(id: UUID(), createdAt: Date()),
+                                          connectionPollSleep: { _ in throw CancellationError() })
+        let primary = StudioPrinterMemoryEndpoint()
+        try primary.save(.init(name: "Primary", host: "192.168.1.20", serial: "PRIMARY00001"))
+        let roster = StudioPrinterRosterMemory(), second = UUID()
+        let extra = StudioPrinterEndpoint(name: "Secondary", host: "192.168.1.21", serial: "SECOND000001")
+        try StudioPrinterRosterSlot(id: second, roster: roster).save(extra)
+        let fleet = StudioPrinterFleet(first: StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+            endpoints: primary), roster: roster) { endpoints, _ in
+            StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints)
+        }
+        defer { fleet.setReportingActive(false); f.store.disconnect() }
+        fleet.firstController = f.store; fleet.pick(second)
+        let setup = try f.store.prepareSetup(f.configuration, token: "synthetic-controller-token")
+        try setup.write(); setup.publish()
+        XCTAssertNil(f.store.connectionObservationID, "Committing saved setup performs no network work")
+        XCTAssertTrue(f.store.canStartPairedMonitoring)
+        XCTAssertEqual(fleet.members[0].store.phase, .disconnected)
+        f.api.report = f.report(printer: false)
+        fleet.setReportingActive(true)
+        f.store.startPairedMonitoring()
+        XCTAssertNotNil(f.store.connectionObservationID)
+        await f.store.maintainConnection()
+        for _ in 0..<200 where f.api.fleetReports.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(f.api.fleetReports.last?.inventory.selected, try XCTUnwrap(StudioMobileFleetInventory.Printer(extra)).id)
+        XCTAssertEqual(f.api.fleetReports.last?.inventory.observations, [])
+        XCTAssertEqual(fleet.members[0].store.phase, .disconnected)
+        f.store.disconnect()
+        XCTAssertFalse(f.store.canStartPairedMonitoring)
+        f.store.startPairedMonitoring()
+        XCTAssertNil(f.store.connectionObservationID)
+        try f.store.forgetPairing()
+        XCTAssertFalse(f.store.canStartPairedMonitoring)
+    }
+
+    func testOlderCompanionMissingFleetEndpointIsProbedOncePerConnection() async throws {
+        let installation = UUID()
+        let f = try ControllerStoreFixture(identity: .init(id: installation, createdAt: Date()))
+        let fleet = StudioPrinterFleet(first: StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+            endpoints: StudioPrinterMemoryEndpoint()), roster: StudioPrinterRosterMemory()) { endpoints, _ in
+            StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints)
+        }
+        defer { fleet.setReportingActive(false); f.store.disconnect() }
+        fleet.firstController = f.store
+        f.api.fleetHandler = { throw StudioControllerError.notFound }
+        await f.connect(); fleet.setReportingActive(true)
+        for _ in 0..<100 where f.api.fleetReports.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<5 { fleet.syncCompanion(); await Task.yield() }
+        XCTAssertEqual(f.api.fleetReports.count, 1)
+        XCTAssertEqual(f.api.fleetReports.first?.inventory.printers, [])
+        XCTAssertEqual(f.store.phase, .connected)
+        XCTAssertTrue(f.api.submissions.isEmpty)
     }
 }

@@ -9,6 +9,7 @@ import socket
 import ssl
 import threading
 import unittest
+from unittest.mock import patch
 
 from cryptography.exceptions import InvalidTag
 
@@ -100,6 +101,39 @@ class HostTests(unittest.TestCase):
         self.assertEqual(bundle["remote"]["controller_certificate_sha256"], pin)
         self.assertEqual(bundle["remote"]["controller_address"], bundle["controller"]["address"])
         self.assertNotIn("PRIVATE KEY", host.setup_data(state).decode())
+
+    def test_only_mobile_setup_disclosure_counts_until_authenticated_class_arrives(self):
+        state = dict(host.new_identity(), printer=PRINTER,
+                     activation={"proxy_host": "relay.example.test", "app_username": "synthetic-app-user",
+                                 "app_secret": "d" * 64})
+        class MemoryVault(dict):
+            def read(self, name):
+                return self.get(name)
+            def write(self, name, value):
+                self[name] = value
+        vault = MemoryVault(installation=state)
+        instance = host.Host(vault, None, lambda *_: None)
+        self.assertEqual(instance.saved_device_classes(), set())
+        instance.ready.set()
+        with patch.object(instance, "start"), patch.object(instance, "controller_healthy", return_value=True):
+            args = (None, False, lambda *_: None, threading.Event())
+            instance.configure(*args)  # Manual setup on the PC.
+            self.assertEqual(vault["installation"]["mobile_setup_count"], 0)
+            with patch.object(instance, "controller_healthy", return_value=False):
+                with self.assertRaises(pairing.PairingError):
+                    instance.configure(*args, mobile_handoff=True)
+            self.assertEqual(vault["installation"]["mobile_setup_count"], 0)
+            instance.configure(*args, mobile_handoff=True)
+            self.assertEqual(vault["installation"]["mobile_setup_count"], 1)
+            self.assertIs(instance.identity, state)
+            self.assertEqual(instance.saved_device_classes(), set())
+            instance.configure(*args, mobile_handoff=True)
+            instance.configure(*args, mobile_handoff=True)
+            self.assertEqual(vault["installation"]["mobile_setup_count"], 2)
+        restarted = host.Host(vault, None, lambda *_: None)
+        self.assertEqual(restarted.identity["mobile_setup_count"], 2)
+        restarted.revoke_devices()
+        self.assertEqual(vault["installation"]["mobile_setup_count"], 0)
 
     def test_sign_out_rotates_both_device_credentials_without_switching_printer(self):
         previous = dict(host.new_identity(), printer=PRINTER)

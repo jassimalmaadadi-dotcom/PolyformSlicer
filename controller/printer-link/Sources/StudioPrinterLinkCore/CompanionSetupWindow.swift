@@ -9,6 +9,7 @@ import Foundation
     var pairADevice: () -> Void = {}
     var pairMobile: (CompanionMobileDevice) -> Void = { _ in }
     var cancelDevicePairing: () -> Void = {}
+    var pairingAnotherDevice = false
     var retrySetup: () -> Void = {}
     var refreshStatus: () -> Void = {}
     var detailsExpanded = false
@@ -130,17 +131,12 @@ import Foundation
             return field
         }
 
-        func deviceRows(_ connection: (CompanionMobileDevice) -> CompanionServiceStatus.Mobile) -> NSStackView {
+        func deviceRows(_ connection: (CompanionMobileDevice) -> CompanionServiceStatus.DeviceRow) -> NSStackView {
             let devices = NSStackView()
             devices.orientation = .vertical; devices.alignment = .leading; devices.spacing = 8
             for device in CompanionMobileDevice.allCases {
                 let state = connection(device)
-                let value: String
-                switch state {
-                case .connected: value = CompanionWords.connected
-                case .disconnected, .unreported: value = CompanionWords.disconnected
-                case .unavailable: value = CompanionWords.presenceUnavailable
-                }
+                let value = state.title
                 let icon = symbol(device == .ipad ? "ipad" : "iphone", size: 20, color: .labelColor)
                 icon.widthAnchor.constraint(equalToConstant: 25).isActive = true
                 let name = label(device.rawValue, size: 16, weight: .semibold)
@@ -150,8 +146,8 @@ import Foundation
                                    id: "companion.connection." + device.rawValue)
                 status.setAccessibilityLabel(device.rawValue + " connection to this Mac")
                 status.setAccessibilityValue(value)
-                if state == .unreported {
-                    let help = "Older app versions can use this Mac without reporting a device connection."
+                if state == .checkApp {
+                    let help = "Open PolyformSlicer on your " + device.rawValue + " to check its existing pairing with this Mac."
                     status.toolTip = help
                     status.setAccessibilityHelp(help)
                 }
@@ -160,7 +156,7 @@ import Foundation
                 row.spacing = 8; row.alignment = .centerY
                 row.widthAnchor.constraint(equalToConstant: 372).isActive = true
                 row.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
-                if state != .connected {
+                if state == .notPaired {
                     let pair = button(device.pairTitle, id: "companion.pair" + device.rawValue) { actions.pairMobile(device) }
                     pair.controlSize = .regular
                     row.addArrangedSubview(pair)
@@ -185,20 +181,21 @@ import Foundation
             }
         case let .code(model):
             views = codeViews(model, label: label, digits: digits, symbol: symbol, spinner: spinner, button: button, actions: actions)
-            if model.device != nil && model.line != .claimed {
+            if (model.device != nil || actions.pairingAnotherDevice) && model.line != .claimed {
                 footer = button(CompanionWords.cancel, link: true, id: "companion.cancelPairing", actions.cancelDevicePairing)
             } else if model.firstSetup && model.digits != nil {
-                footer = deviceRows { _ in .unreported }
+                footer = deviceRows { _ in .notPaired }
             }
         case .settingUp, .signingOut:
             views = [spinner(),
                      label(screen == .signingOut ? CompanionWords.signingOut : CompanionWords.settingUp,
                            size: 17, weight: .medium, id: "companion.message"),
                      label(CompanionWords.keepOpen, size: 13, color: .secondaryLabelColor, id: "companion.detail")]
-        case let .done(awayReady):
+        case let .done(awayReady, receiptConfirmed):
             views = [symbol("checkmark.circle.fill", size: 36, color: .systemGreen),
-                     label(CompanionWords.allSet, size: 22, weight: .semibold, id: "companion.message"),
-                     label(awayReady ? CompanionWords.worksEverywhere : CompanionWords.worksAtHome, size: 13, id: "companion.detail"),
+                     label(receiptConfirmed ? CompanionWords.allSet : "Setup sent", size: 22, weight: .semibold, id: "companion.message"),
+                     label(receiptConfirmed ? (awayReady ? CompanionWords.worksEverywhere : CompanionWords.worksAtHome)
+                                            : "Open PolyformSlicer on your device to check that it saved the setup.", size: 13, id: "companion.detail"),
                      label(CompanionWords.keepOn, size: 11, color: .secondaryLabelColor)]
             if !awayReady { views.append(label(CompanionWords.awayLater, size: 11, color: .secondaryLabelColor, id: "companion.awayLater")) }
             views.append(label(CompanionWords.backgroundService, size: 13, id: "companion.backgroundService"))
@@ -218,10 +215,14 @@ import Foundation
             disclosure.setAccessibilityExpanded(actions.detailsExpanded)
             let separator = NSBox(); separator.boxType = .separator
             separator.widthAnchor.constraint(equalToConstant: 372).isActive = true
+            let hasPairButton = CompanionMobileDevice.allCases.contains { model.status.row(for: $0) == .notPaired }
+            let pairAnother = button("Pair another device…", link: true, id: "companion.pairAnother", actions.pairADevice)
             views = [label(CompanionWords.deviceConnections, size: 20, weight: .semibold, id: "companion.message"),
-                     deviceRows(model.status.connection(to:)), separator, disclosure]
+                     deviceRows(model.status.row(for:))]
+            if !hasPairButton { views.append(pairAnother) }
+            views.append(contentsOf: [separator, disclosure])
             if actions.detailsExpanded {
-                let panel = FleetPanel(model: model, maximumHeight: max(70, min(maximumHeight, 720) - 304))
+                let panel = FleetPanel(model: model, maximumHeight: max(70, min(maximumHeight, 720) - 334))
                 let relay = model.status.relay
                 let value = relay == .connected ? CompanionWords.serviceReady : relay == .disconnected
                     ? CompanionWords.serviceNotReady : CompanionWords.unconfirmed
@@ -234,7 +235,8 @@ import Foundation
                 service.spacing = 6
                 service.widthAnchor.constraint(equalToConstant: 372).isActive = true
                 views.append(contentsOf: [panel, service])
-                root.setFrameSize(NSSize(width: size.width, height: max(size.height, panel.visibleHeight + 304)))
+                if hasPairButton { views.append(pairAnother) }
+                root.setFrameSize(NSSize(width: size.width, height: max(size.height, panel.visibleHeight + 334)))
             }
             let check = CompanionBrandButton(checkboxWithTitle: CompanionWords.keepAwake, target: nil, action: nil)
             check.rendersCheckbox = true; check.focusRingType = .exterior
@@ -428,8 +430,7 @@ import Foundation
                         description: title + " selected printer")
                 }
             } else {
-                let state = model.status.connection(to: kind)
-                let value = state == .disconnected ? CompanionWords.disconnected : "Selection not reported"
+                let value = model.status.row(for: kind) == .pairedOffline ? "Offline" : "Selection not reported"
                 row(text(kind.rawValue, size: 13), value: value, id: baseID, description: kind.rawValue + " selected printer")
             }
         }
@@ -541,6 +542,7 @@ import Foundation
         actions.showCode = { [weak self] in self?.flow.showACode() }
         actions.pairADevice = { [weak self] in self?.flow.pairADevice() }
         actions.pairMobile = { [weak self] device in self?.flow.pairADevice(device) }
+        actions.pairingAnotherDevice = flow.pairingAnotherDevice
         actions.cancelDevicePairing = { [weak self] in self?.flow.cancelDevicePairing() }
         actions.detailsExpanded = detailsExpanded
         actions.toggleDetails = { [weak self] in

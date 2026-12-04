@@ -194,6 +194,9 @@ class WebSocketConnector:
                 if self.route_gone: value['route_gone'] = True
                 if self.mobile_connections is not None and not stopped:
                     value['mobile_connections'] = self.mobile_connections.snapshot()
+                    scope = getattr(self.mobile_connections, 'pairing_scope', None)
+                    if scope is not None:
+                        value['pairing_scope'] = scope
                 atomic(self.health_path, canonical(value))
         async def heartbeat():
             while True:
@@ -262,7 +265,9 @@ async def run(gateway_config, host_config):
             report('remote_target_unreachable' + ((' errno=' + str(error.errno)) if type(error.errno) is int and error.errno >= 0 else ''))
             raise
     from .server.service import MobileConnections
-    presence = MobileConnections(time.monotonic)
+    store = further_printers.FileStore(Path(gateway_config).parent / further_printers.NAME, gateway.direct_key)
+    presence = MobileConnections(time.monotonic, store.confirm_tunnel_device)
+    presence.pairing_scope = store.scope
     gateway.mobile_connections = direct_gateway.mobile_connections = presence
     gateway.dial = direct_gateway.dial = dial
     # Further printers registered by the paired iPad: more home-network destinations

@@ -6,7 +6,7 @@ enum CompanionScreen: Equatable {
     case gettingReady(CompanionReadyProblem?)
     case code(CompanionCodeScreen)
     case settingUp, signingOut
-    case done(awayReady: Bool)
+    case done(awayReady: Bool, receiptConfirmed: Bool = true)
     case ready(CompanionReadyScreen)
     case finishingUpdate, updateNeedsAttention
 }
@@ -116,6 +116,39 @@ struct CompanionServiceStatus: Equatable, Sendable {
     var iphone: Mobile = .unavailable
     var fleet: Fleet?
 
+    /// A class is known only after an authenticated device used this credential
+    /// generation. The class chosen on the setup screen is an instruction choice.
+    var pairedDevices: Set<CompanionMobileDevice> = []
+    var pairingHistoryComplete = false
+
+    enum DeviceRow: Equatable {
+        case connected, pairedOffline, pairedUnavailable, checkApp, unavailable, notPaired
+
+        var title: String {
+            switch self {
+            case .connected: return CompanionWords.connected
+            case .pairedOffline: return "Paired · Offline"
+            case .pairedUnavailable: return "Paired · Status unavailable"
+            case .checkApp: return "Open app to check"
+            case .unavailable: return "Status unavailable"
+            case .notPaired: return "Not paired"
+            }
+        }
+    }
+
+    func row(for device: CompanionMobileDevice) -> DeviceRow {
+        switch connection(to: device) {
+        case .connected: return .connected
+        case .disconnected: return .pairedOffline
+        case .unreported:
+            if pairedDevices.contains(device) { return .pairedOffline }
+            return pairingHistoryComplete ? .notPaired : .checkApp
+        case .unavailable:
+            if pairedDevices.contains(device) { return .pairedUnavailable }
+            return pairingHistoryComplete ? .notPaired : .unavailable
+        }
+    }
+
     func connection(to device: CompanionMobileDevice) -> Mobile {
         device == .ipad ? ipad : iphone
     }
@@ -206,6 +239,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
     private var asksToPair = false
     private var firstSetup = false
     private var pairingDevice: CompanionMobileDevice?
+    private(set) var pairingAnotherDevice = false
     /// Failed codes since the last human action (window open, click).
     private var failedCodes = 0
     private var pauses = 0
@@ -330,14 +364,16 @@ extension StudioPairingServerV3: CompanionPairingServing {}
             return
         default: return
         }
+        pairingAnotherDevice = true
         pairingDevice = device
         failedCodes = 0; untriedSince = nil
         requestCode()
     }
 
     func cancelDevicePairing() {
-        guard !busy, !closed, case var .code(model) = screen, model.device != nil, model.line != .claimed else { return }
+        guard !busy, !closed, case var .code(model) = screen, model.device != nil || pairingAnotherDevice, model.line != .claimed else { return }
         pairingDevice = nil
+        pairingAnotherDevice = false
         if model.firstSetup {
             model.device = nil
             screen = .code(model)
@@ -471,7 +507,9 @@ extension StudioPairingServerV3: CompanionPairingServing {}
             if lastReplySucceeded {
                 failedCodes = 0; pauses = 0; untriedSince = nil; asksToPair = false
                 firstSetup = false
-                screen = .done(awayReady: lastAwayReady)
+                pairingAnotherDevice = false
+                pairingDevice = nil
+                screen = .done(awayReady: lastAwayReady, receiptConfirmed: outcome == .received)
             } else { Task { await afterFailure() } }
         case .sentFailure, .broken:
             // A failure behind a correct code does not count toward the guessing limits.
@@ -697,6 +735,8 @@ extension StudioPairingServerV3: CompanionPairingServing {}
             return false
         }
         note("signed_out")
+        pairingAnotherDevice = false
+        pairingDevice = nil
         asksToPair = true; failedCodes = 0; untriedSince = nil
         await showCode()
         return true

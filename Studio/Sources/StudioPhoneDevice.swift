@@ -113,7 +113,10 @@ extension StudioDeviceView {
     private func phoneConnectionChip(_ connection: StudioPrinterConnectionAction.Presentation) -> some View {
         connectionStatus(connection)
             .padding(.horizontal, StudioSpace.x12)
-            .background { Capsule().fill(StudioColor.surface).frame(height: dynamicTypeSize.isAccessibilitySize ? nil : 30) }
+            .background {
+                Capsule().fill(StudioColor.surface)
+                    .frame(height: dynamicTypeSize.isAccessibilitySize ? nil : (connection.detail == nil ? 30 : 42))
+            }
             .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: true)
     }
 
@@ -238,7 +241,7 @@ extension StudioDeviceView {
             VStack(spacing: StudioSpace.x8) {
                 Text("Set up your printer").studioPhoneFont(22, relativeTo: .title2, weight: .semibold).foregroundStyle(StudioColor.textPrimary)
                     .accessibilityAddTraits(.isHeader)
-                Text("Find your printer on Wi-Fi, then enter the code on its screen.")
+                Text("Connect directly to your printer on Wi-Fi, or pair with Companion on your computer.")
                     .studioFont(.body).foregroundStyle(StudioColor.textSecondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }

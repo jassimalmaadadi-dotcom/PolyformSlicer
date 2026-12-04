@@ -480,6 +480,9 @@ import PrinterFileTransfer
     }
     private var staleStatusRecovery: StaleStatusRecovery?
     private var lastDisplayState: (value: String, uptime: TimeInterval)?
+    // A transport failure after this printer authenticated, timed at the transport callback.
+    private var fleetDisconnect: (endpoint: StudioPrinterEndpoint, uptime: TimeInterval)?
+    private var fleetConnectedReceipt: TimeInterval?
     private var subscribedUptime: TimeInterval?
     private var activeAccessCode: String?
     private var rememberCode = true
@@ -653,6 +656,31 @@ import PrinterFileTransfer
         return .init(serialSHA256: serialSHA256(endpoint.serial), state: state)
     }
 
+    func savedFleetEndpoint() throws -> StudioPrinterEndpoint? { try endpoints.read() }
+
+    /// An authenticated, endpoint-bound observation for the Companion dashboard. A delta
+    /// about temperature or inventory cannot extend the lifetime of a printer's job state.
+    func fleetObservation(for printer: StudioMobileFleetInventory.Printer) -> StudioMobileFleetInventory.Observation? {
+        guard !sceneIsBackgrounded, let endpoint, printer.matches(endpoint) else { return nil }
+        let now = uptime()
+        func observation(_ state: String, _ receipt: TimeInterval?) -> StudioMobileFleetInventory.Observation? {
+            guard let receipt, now >= receipt else { return nil }
+            let age = ceil(now - receipt)
+            guard (0..<30).contains(age) else { return nil }
+            return .init(id: printer.id, state: state, age_seconds: Int(age))
+        }
+        if let status = localPrinterStatusForDisplay, status.serialSHA256 == printer.id,
+           let state = StudioMobileFleetInventory.states[status.state],
+           let current = observation(state, lastDisplayState?.uptime) { return current }
+        if acceptedSubscription, !foregroundAuthorityBlocked, [.awaitingStatus, .connected].contains(phase) {
+            return observation("connected", fleetConnectedReceipt)
+        }
+        if let lost = fleetDisconnect, lost.endpoint == endpoint {
+            return observation("offline", lost.uptime)
+        }
+        return nil
+    }
+
     /// Explicit one-button recovery uses the exact retained printer. No field
     /// edits, new printer selection or physical operation are performed here.
     var savedReconnectWouldReplaceSession: Bool { transport != nil && !statusIsFresh && !isBusy }
@@ -787,6 +815,7 @@ import PrinterFileTransfer
     func sceneEnteredBackground() {
         guard !sceneIsBackgrounded else { return }
         sceneIsBackgrounded = true
+        fleetDisconnect = nil; fleetConnectedReceipt = nil
         backgroundBoundary = uptime()
         backgroundFullReceipt = nil
         foregroundAuthorityBlocked = true
@@ -1182,6 +1211,8 @@ import PrinterFileTransfer
         let oldPreference = try oldEndpoint.map { try endpoints.automaticReconnectPreference(serial: $0.serial) }
         let oldCode = try credentials.read(serial: selected.serial)
         let oldRecoveryEndpoint = try credentials.savedEndpoint(serial: selected.serial)
+        let keepLocalSession = !setupRecoveryRequired && !connectionUsesRemoteAccess && statusIsFresh &&
+            endpoint?.serial == selected.serial && endpoint?.host == selected.host && activeAccessCode == code
         return .init(write: { [self] in
             try credentials.save(code, serial: selected.serial)
             try credentials.saveEndpoint(selected, serial: selected.serial)
@@ -1197,10 +1228,14 @@ import PrinterFileTransfer
             ])
         }, publish: { [self] in
             setupRecoveryRequired = false; setupRecoveryNeedsSupport = false
-            invalidateTransport(); setPhase(.disconnected)
             if endpoint != selected { endpoint = selected }
             savedSerial = selected.serial
             if !savedAccessCodeAvailable { savedAccessCodeAvailable = true }
+            if keepLocalSession {
+                rememberCode = true
+                return
+            }
+            invalidateTransport(); setPhase(.disconnected)
             activeAccessCode = nil; resumeRequested = false; attemptedSavedConnection = false
             clearSnapshot(); lastStatusDate = nil; establishedMonitoring = false
         })
@@ -1247,7 +1282,8 @@ import PrinterFileTransfer
             peerRejectionRequiresRemote = recovery.rejectedLocalPeer
         }
         advanceH2CSelection(from: endpoint, to: selected)
-        if endpoint != selected { endpoint = selected }
+        if endpoint != selected { fleetDisconnect = nil; endpoint = selected }
+        fleetConnectedReceipt = nil
         activeAccessCode = accessCode; rememberCode = remember; resumeRequested = true
         let savedCode = (try? credentials.read(serial: selected.serial)) != nil
         if savedAccessCodeAvailable != savedCode { savedAccessCodeAvailable = savedCode }
@@ -1493,11 +1529,18 @@ import PrinterFileTransfer
     }
 
     private func receive(_ event: StudioLANEvent, receipt: TransportReceipt) {
+        if acceptedSubscription, let endpoint {
+            switch event {
+            case .disconnected, .interrupted, .failed: fleetDisconnect = (endpoint, receipt.receivedUptime)
+            default: break
+            }
+        }
         switch event {
         case .connecting: setPhase(.connecting)
         case .authenticating: setPhase(.authenticating)
         case .subscribed:
             peerRejectionRequiresRemote = false
+            fleetDisconnect = nil; fleetConnectedReceipt = receipt.receivedUptime
             acceptedSubscription = true; subscribedUptime = uptime(); setPhase(.awaitingStatus)
             if fastPhoneRecoveryIsActive(), let endpoint { lastPhoneLocalLikelihood = routeRace?.localRouteLikely(endpoint.host) }
             bindObservedH2CInventory()
@@ -1638,6 +1681,7 @@ import PrinterFileTransfer
         if skip != skipObjectsObservation { skipObjectsObservation = skip }
         recordTrace(report: result.jobReport, receipt: receipt)
         if result.acceptedStatusUpdate && result.hasFullStatus {
+            fleetConnectedReceipt = h2cReceiptAccepted ? receipt.receivedUptime : nil
             if h2cReceiptAccepted, sceneIsBackgrounded, result.h2cEvent?.report?.kind == .full,
                let boundary = backgroundBoundary, receipt.receivedUptime.isFinite,
                receipt.receivedUptime > boundary {
@@ -1843,6 +1887,7 @@ import PrinterFileTransfer
     }
 
     func disconnect() {
+        fleetDisconnect = nil; fleetConnectedReceipt = nil
         attemptedSavedConnection = true
         invalidateTransport(); setPhase(.disconnected); resumeRequested = false; activeAccessCode = nil
         localRouteReevaluationPending = false; nextConnectionRoute = .local

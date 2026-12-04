@@ -102,6 +102,13 @@ class NativeActionHTTPTests(GuardedFixture,test_controller.ControllerFixture,uni
         self.assertEqual(self.request('PUT', url, b'{}', headers)[0], 400)
         self.assertEqual(self.request('PUT', url, body, {'Content-Type':'text/plain'})[0], 415)
         self.assertFalse(native.further_printers_path.exists())
+        tagged = {"X-Polyform-Device-Class": "ipad", "X-Polyform-Mobile-Session": str(uuid.uuid4())}
+        self.assertEqual(self.request("GET","/v1/status", headers=tagged, token=False)[0], 401)
+        self.request("GET","/v1/health", headers={**tagged, "X-Polyform-Mobile-Session": "bad"})
+        self.assertEqual(native.fleet_snapshot()['paired_devices'], [])
+        self.assertFalse(native.further_printers_path.exists())
+        self.assertEqual(self.request("GET","/v1/status", headers=tagged)[1]["printer_fleet"]["paired_devices"], ["ipad"])
+        self.assertEqual(native.fleet_snapshot()['devices'], [])
         self.assertEqual(self.request('PUT', url, body, headers), (200, {'accepted':True,'schema_version':1}))
         self.assertEqual(self.request('PUT', url, body, headers)[0], 409)
         status = self.request('GET','/v1/status')[1]
@@ -130,6 +137,7 @@ class NativeActionHTTPTests(GuardedFixture,test_controller.ControllerFixture,uni
         wall[0] += 30
         status = self.request('GET','/v1/status')[1]
         self.assertEqual(status['printer_fleet']['devices'], [])
+        self.assertEqual(status['printer_fleet']['paired_devices'], ['ipad','iphone'])
         self.assertEqual([p['state'] for p in status['printer_fleet']['printers']], ['unknown','unknown'])
         own.disconnect()
         self.assertEqual(self.worker.calls, [])

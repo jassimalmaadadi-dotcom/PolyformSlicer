@@ -8,7 +8,7 @@ enum StudioRemoteAccessError: LocalizedError {
     case invalidPairing, unavailable, credentialReadFailed, differentPrinter, pairingUpgradeRequired, proxyUnavailable
     var errorDescription: String? {
         switch self {
-        case .pairingUpgradeRequired: return "Update PolyformSlicer Companion on your computer, then choose Pair again in Remote access. This older pairing cannot protect the computer gateway credential from the relay."
+        case .pairingUpgradeRequired: return "Update PolyformSlicer Companion on your computer. In the app, open Connection, choose Reset connection and pair your computer again. This older pairing cannot protect the computer gateway credential from the relay."
         case .invalidPairing: return "This pairing file is invalid. Import the file made by Studio Companion on your computer."
         case .unavailable, .credentialReadFailed:
             return "Saved remote access could not be opened. Unlock the " + StudioDeviceWord.name + ", then check Remote access in printer settings."
@@ -214,6 +214,7 @@ final class StudioWebSocketProxy: @unchecked Sendable {
     private let pairingGeneration = StudioPairAgain.currentGeneration
     private let queue = DispatchQueue(label: "org.polyform.studio.remote.websocket")
     private let route: StudioRemoteAccess
+    private let monitorPresence: StudioMobilePresence?
     private let username = UUID().uuidString.lowercased()
     private let secret = UUID().uuidString.replacingOccurrences(of: "-", with: "") + UUID().uuidString.replacingOccurrences(of: "-", with: "")
     /// Only this proxy's internal direct-link signaling client knows it; it is
@@ -231,7 +232,8 @@ final class StudioWebSocketProxy: @unchecked Sendable {
 
     /// Told when the Mac's own certificate is refused (set before `start` or `configuration`).
     var gatewayVerdict: StudioTrustVerdict?
-    init(route: StudioRemoteAccess) throws {
+    init(route: StudioRemoteAccess, monitorPresence: StudioMobilePresence? = nil) throws {
+        self.monitorPresence = monitorPresence
         guard route.isValid, route.usesWebSocket else { throw StudioRemoteAccessError.invalidPairing }
         // Transition: an iPad that still holds its original pairing keeps using
         // it, so the app, the Mac and the relay can be updated on different
@@ -279,7 +281,7 @@ final class StudioWebSocketProxy: @unchecked Sendable {
                     if self.direct == nil { self.takeDirectLease() }
                     let id = UUID()
                     let stream = StudioWebSocketStream(connection: connection, route: self.route, pairingGeneration: self.pairingGeneration,
-                        localAuthorization: Self.authorization(self.username, self.secret),
+                        monitorPresence: self.monitorPresence, localAuthorization: Self.authorization(self.username, self.secret),
                         signalingAuthorization: self.signalingAuthorization, direct: self.direct, queue: self.queue) { [weak self] in
                             self?.streams.removeValue(forKey: id)
                         }
@@ -305,6 +307,18 @@ final class StudioWebSocketProxy: @unchecked Sendable {
         "Basic " + Data("\(username):\(secret)".utf8).base64EncodedString()
     }
 
+    /// Legacy gateways select the ordinary protocol. Only a dedicated printer monitor offers a class.
+    static func gatewayProtocols(monitorPresence: StudioMobilePresence?) -> [String] {
+        let standard = "studio-mac-gateway-3"
+        guard let monitorPresence else { return [standard] }
+        return [standard + "-" + monitorPresence.device.rawValue, standard]
+    }
+
+    #if targetEnvironment(simulator)
+    /// Exercise the same pinned v3 TLS proxy against a disposable loopback gateway.
+    func loopbackConfigurationForTests(port: NWEndpoint.Port) -> ProxyConfiguration { configuration(port) }
+    #endif
+
     private func configuration(_ port: NWEndpoint.Port) -> ProxyConfiguration {
         if route.schemaVersion == 3 {
             // Network.framework negotiates Mac TLS through this opaque byte
@@ -314,7 +328,9 @@ final class StudioWebSocketProxy: @unchecked Sendable {
             let paired = try! route.gatewayTLSConfiguration() // validated by init
             sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
             sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, paired.baseURL.host!)
-            sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "studio-mac-gateway-3")
+            for name in Self.gatewayProtocols(monitorPresence: monitorPresence) {
+                sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, name)
+            }
             let verdict = gatewayVerdict
             sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, peerTrust, complete in
                 let trust = sec_trust_copy_ref(peerTrust).takeRetainedValue()
@@ -350,7 +366,8 @@ final class StudioWebSocketProxy: @unchecked Sendable {
 /// The direct-link signaling target is admitted only with `signaling`, the
 /// proxy's internal credential, and only it forwards a `Studio-Direct-Offer`.
 enum StudioWebSocketAdmission {
-    static func request(_ header: Data, authorization: String, route: StudioRemoteAccess, signaling: String? = nil) -> Data? {
+    static func request(_ header: Data, authorization: String, route: StudioRemoteAccess, signaling: String? = nil,
+                        monitorPresence: StudioMobilePresence? = nil) -> Data? {
         guard header.count <= 8192, let text = String(data: header, encoding: .ascii),
               text.hasSuffix("\r\n\r\n") else { return nil }
         let lines = String(decoding: header.dropLast(4), as: UTF8.self).components(separatedBy: "\r\n")
@@ -371,12 +388,16 @@ enum StudioWebSocketAdmission {
         guard headers["proxy-authorization"] == (signals ? signaling : authorization),
               headers["host"] == nil || headers["host"] == fields[1],
               headers["content-length"] == nil, headers["transfer-encoding"] == nil else { return nil }
-        var offer = ""
+        var additionalHeaders = ""
         if signals {
             guard let value = headers["studio-direct-offer"], StudioDirectBase64URL.isWellFormed(value, limit: 2048) else { return nil }
-            offer = "Studio-Direct-Offer: \(value)\r\n"
+            additionalHeaders = "Studio-Direct-Offer: \(value)\r\n"
         }
-        return normalized(target: fields[1], route: route, extra: offer)
+        if let monitorPresence, fields[1] == "\(route.printerHost):8883" {
+            additionalHeaders += "X-Polyform-Device-Class: \(monitorPresence.device.rawValue)\r\n"
+            additionalHeaders += "X-Polyform-Mobile-Session: \(monitorPresence.session.uuidString.lowercased())\r\n"
+        }
+        return normalized(target: fields[1], route: route, extra: additionalHeaders)
     }
     /// The normalized CONNECT to the paired controller, exactly as the relay
     /// would send it: the direct link's trust check (the Mac trusts a new link
@@ -431,6 +452,7 @@ private final class StudioWebSocketStream: NSObject, URLSessionWebSocketDelegate
     private let connection: NWConnection
     private let pairingGeneration: UUID
     private let route: StudioRemoteAccess
+    private let monitorPresence: StudioMobilePresence?
     private let localAuthorization: String
     private let signalingAuthorization: String?
     private let direct: StudioDirectLink.Lease?
@@ -465,10 +487,12 @@ private final class StudioWebSocketStream: NSObject, URLSessionWebSocketDelegate
     private var targetPort = "?"
     private static let log = Logger(subsystem: "org.polyform.Studio", category: "remote-relay")
 
-    init(connection: NWConnection, route: StudioRemoteAccess, pairingGeneration: UUID, localAuthorization: String,
+    init(connection: NWConnection, route: StudioRemoteAccess, pairingGeneration: UUID,
+         monitorPresence: StudioMobilePresence?, localAuthorization: String,
          signalingAuthorization: String? = nil, direct: StudioDirectLink.Lease? = nil,
          queue: DispatchQueue, finished: @escaping () -> Void) {
         self.pairingGeneration = pairingGeneration
+        self.monitorPresence = monitorPresence
         self.connection = connection; self.route = route; self.localAuthorization = localAuthorization
         self.signalingAuthorization = signalingAuthorization; self.direct = direct
         self.queue = queue; self.finished = finished
@@ -510,7 +534,8 @@ private final class StudioWebSocketStream: NSObject, URLSessionWebSocketDelegate
             if let delimiter = self.header.range(of: Data("\r\n\r\n".utf8)) {
                 guard delimiter.upperBound <= 8192,
                       let request = StudioWebSocketAdmission.request(self.header.prefix(delimiter.upperBound),
-                            authorization: self.localAuthorization, route: self.route, signaling: self.signalingAuthorization) else {
+                            authorization: self.localAuthorization, route: self.route,
+                            signaling: self.signalingAuthorization, monitorPresence: self.monitorPresence) else {
                     self.reject(); return
                 }
                 self.normalizedRequest = request

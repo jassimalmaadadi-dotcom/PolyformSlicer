@@ -28,10 +28,11 @@ class CompanionDeviceRowsTests(unittest.TestCase):
         window.details_expanded = tk.BooleanVar(root, value=False)
         window.code = tk.StringVar(root)
         window.expiry = tk.StringVar(root)
-        window.host = SimpleNamespace(identity={"printer": {"name": "Test printer"}})
+        window.host = SimpleNamespace(identity={"printer": {"name": "Test printer"}, "mobile_setup_count": 0})
         window.invitation = None
         window.mobile_connections = {}
         window.printer_fleet = {}
+        window.paired_devices = set()
         window.apply_awake = Mock()
         window.start_pairing = Mock(side_effect=window.show_pairing)
 
@@ -48,7 +49,7 @@ class CompanionDeviceRowsTests(unittest.TestCase):
 
     def assert_row(self, kind, connected):
         status, actions = self.window.device_rows[kind]
-        self.assertEqual(str(status.cget("text")), "Connected" if connected else "Not connected")
+        self.assertEqual(str(status.cget("text")), "Connected" if connected else "Not paired")
         self.assertEqual(actions.winfo_manager(), "" if connected else "grid")
         return actions.winfo_children()[0]
 
@@ -81,7 +82,7 @@ class CompanionDeviceRowsTests(unittest.TestCase):
         window.show_welcome()
         self.assertEqual(str(self.assert_row("ipad", False).cget("text")), "Pair iPad")
         self.assertEqual(str(self.assert_row("iphone", False).cget("text")), "Pair iPhone")
-        window.host.identity = {"printer": {"name": "Test printer"}}
+        window.host.identity = {"printer": {"name": "Test printer"}, "mobile_setup_count": 0}
         window.running = True
         window.show_ready()
         window.event("mobile_connections", {"ipad": {"state": "connected"}, "iphone": {"state": "connected"}})
@@ -90,6 +91,78 @@ class CompanionDeviceRowsTests(unittest.TestCase):
         window.event("mobile_connections", {"ipad": {"state": "not_connected"}, "iphone": {"state": "connected"}})
         self.assert_row("ipad", False)
         self.assert_row("iphone", True)
+
+    def test_confirmed_devices_remain_paired_when_offline_and_can_pair_a_replacement(self):
+        window = self.window
+        window.host.identity["mobile_setup_count"] = 1
+        window.paired_devices = {"ipad"}  # Loaded from the credential-scoped vault on startup.
+        window.running = False
+        window.show_ready()
+        def check_offline():
+            status, actions = window.device_rows["ipad"]
+            self.assertEqual(status["text"], "Paired · Offline")
+            self.assertEqual(actions.winfo_manager(), "")
+            self.assert_row("iphone", False)
+        check_offline()
+        window.event("running", True)
+        window.event("mobile_connections", {"ipad": {"state": "connected"}})
+        self.assert_row("ipad", True)
+        window.event("mobile_connections", {})
+        check_offline()
+        window.event("running", False)
+        window.event("printer_fleet", None)
+        check_offline()
+        window.details_button.invoke()
+        window.pair_another.invoke()
+        window.start_pairing.assert_called_with(None)
+        self.assertEqual(window.page, "pair")
+        window.cancel_pairing()
+        check_offline()
+        window.host.identity["mobile_setup_count"] = 0
+        window.event("revoked", None)
+        self.assert_row("ipad", False)
+        self.assert_row("iphone", False)
+
+    def test_legacy_and_unclassified_setup_wait_for_authenticated_device_identity(self):
+        window = self.window
+        del window.host.identity["mobile_setup_count"]
+        window.show_ready()
+        pair_action = window.pair_another
+        window.root.deiconify()
+        window.root.update_idletasks()
+        self.assertTrue(pair_action.winfo_ismapped())
+        self.assertFalse(window.details_expanded.get())
+        self.assertIs(window.pairing_actions.pack_info()["in"], window.main_pairing_actions)
+        def check_unconfirmed(kind):
+            status, actions = window.device_rows[kind]
+            self.assertEqual(status["text"], "Open app to check pairing")
+            self.assertEqual(actions.winfo_manager(), "")
+        check_unconfirmed("ipad")
+        check_unconfirmed("iphone")
+        window.event("printer_fleet", {"paired_devices": ["iphone"], "devices": [], "printers": []})
+        check_unconfirmed("ipad")
+        self.assertEqual(window.device_rows["iphone"][0]["text"], "Paired · Offline")
+        self.assertIs(window.pair_another, pair_action)
+        self.assertIs(window.pairing_actions.pack_info()["in"], window.main_pairing_actions)
+        pair_action.invoke()
+        window.start_pairing.assert_called_with(None)
+        window.cancel_pairing()
+        window.host.saved_device_classes = Mock(return_value=set())
+        window.host.identity["mobile_setup_count"] = 1
+        window.settings = {}
+        window.save_settings = Mock()
+        window.event("paired", True)  # Receipt confirms delivery, not iPad or iPhone.
+        check_unconfirmed("ipad")
+        check_unconfirmed("iphone")
+        window.event("printer_fleet", {"paired_devices": ["ipad"], "devices": [], "printers": []})
+        self.assertEqual(window.device_rows["ipad"][0]["text"], "Paired · Offline")
+        self.assert_row("iphone", False)
+        self.assertIs(window.pairing_actions.pack_info()["in"], window.details)
+        window.root.update_idletasks()
+        self.assertFalse(window.pair_another.winfo_ismapped())
+        window.details_button.invoke()
+        window.root.update_idletasks()
+        self.assertTrue(window.pair_another.winfo_ismapped())
 
     def test_printers_keep_separate_status_and_selections_as_devices_switch(self):
         w = self.window

@@ -208,25 +208,17 @@ enum StudioBuildInfo {
             .task(id: scenePhase == .active ? controller.connectionObservationID : nil) {
                 if scenePhase == .active { await controller.maintainConnection() }
             }
-            // The Mac's link is restored in the background once the printer is connected.
-            .task(id: StudioMacLinkRestoreKey(active: scenePhase == .active, printerConnected: device.phase == .connected,
-                                              paired: controller.configuration != nil,
-                                              hasIntent: controller.connectionObservationID != nil, phase: controller.phase,
-                                              recovery: controller.connectionRecovery,
-                                              blocked: controller.setupRecoveryRequired || device.setupRecoveryRequired)) {
-                guard scenePhase == .active, StudioPrinterConnectionAction.restoresMacLinkInThisProcess,
-                      StudioPrinterConnectionAction.restoresMacLink(printerConnected: device.phase == .connected,
-                          macPaired: controller.configuration != nil, macHasIntent: controller.connectionObservationID != nil,
-                          macPhase: controller.phase, macRecovery: controller.connectionRecovery,
-                          blocked: controller.setupRecoveryRequired || device.setupRecoveryRequired) else { return }
-                controller.bindPrinterMonitoring(serial: device.endpoint?.serial)
-                guard controller.printerIdentityMatchesMonitoring != false else { return }
-                await controller.reconnectSavedConnection()
+            .onChange(of: scenePhase == .active && controller.canStartPairedMonitoring && !device.setupRecoveryRequired,
+                      initial: true) { _, shouldStart in
+                if shouldStart && StudioPrinterConnectionAction.restoresMacLinkInThisProcess {
+                    controller.startPairedMonitoring()
+                }
             }
             .task(id: scenePhase == .active ? controller.jobObservationID : nil) {
                 if scenePhase == .active { await controller.observeExistingJob() }
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
+                fleet.setReportingActive(phase == .active)
                 // Keep the screen awake while Studio is in front, like a
                 // print monitor: a locked iPad can't be driven or watched.
                 UIApplication.shared.isIdleTimerDisabled = phase == .active
@@ -576,13 +568,4 @@ final class StudioAppDelegate: UIResponder, UIApplicationDelegate {
 extension Notification.Name {
     static let studioPushToken = Notification.Name("StudioPushToken")
     static let studioPushRegistrationFailed = Notification.Name("StudioPushRegistrationFailed")
-}
-
-/// Everything the background restore of the Mac's link depends on: it is looked at again
-/// whenever one of these changes.
-struct StudioMacLinkRestoreKey: Equatable {
-    let active: Bool, printerConnected: Bool, paired: Bool, hasIntent: Bool
-    let phase: StudioControllerStore.Phase
-    let recovery: StudioControllerStore.ConnectionRecovery
-    let blocked: Bool
 }

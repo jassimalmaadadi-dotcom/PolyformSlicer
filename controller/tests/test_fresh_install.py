@@ -80,6 +80,20 @@ class FreshInstallTests(unittest.TestCase):
         with self.assertRaises(f.SetupError):self.installer.prepare(changed)
         self.assertEqual(f.read_private(self.installer.root/'private/controller.json'),config)
 
+    def test_pairing_history_begins_only_for_a_new_gateway_credential(self):
+        from controller.further_printers import FileStore, NAME
+        from controller.remote_access import direct_tag_key
+        self.installer.prepare(self.request)
+        private = self.installer.root/'private'
+        gateway = json.loads(f.read_private(private/'gateway.json'))
+        store = FileStore(private/NAME, direct_tag_key(gateway['secret']))
+        self.assertTrue(store.pairing_history_complete([]))
+        marker = private/f'pairing-history-{store.scope}.json'
+        marker.unlink()  # Simulate an existing generation created by a previous release.
+        self.installer.prepare(self.request)
+        self.assertFalse(store.pairing_history_complete([]))
+        self.assertFalse(marker.exists())
+
     def test_relay_authority_is_sealed_before_activation_and_native_startup(self):
         self.installer.prepare(self.request);private=self.installer.root/'private'
         manifest=json.loads(f.read_private(private/'installation.json'))

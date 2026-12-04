@@ -36,10 +36,12 @@ enum StudioMacPairingWords {
     // Step words (I-3).
     static let title = "Pair a computer"
     static let firstDetail = "Open PolyformSlicer Companion on your Mac or Windows PC."
-    static let againDetail = "On your computer, open PolyformSlicer Companion. If it doesn’t show a code, click Pair a device."
+    static var againDetail: String {
+        "Use the six-digit code in PolyformSlicer Companion. To get a code, choose Pair " + StudioDeviceWord.name + " or Pair another device."
+    }
     static let searching = "Looking for your computer…"
     static let searchingDetail = "Keep both devices on the same network."
-    static let searchingSlowDetail = "Open PolyformSlicer Companion on your computer. If it doesn’t show a code, click Pair a device."
+    static var searchingSlowDetail: String { againDetail }
     static let found = "Found on this network"
     static let choose = "Choose your computer"
     static let codeTitle = "Type the code your computer is showing"

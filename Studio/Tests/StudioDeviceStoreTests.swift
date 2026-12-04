@@ -278,6 +278,34 @@ import XCTest
         store.disconnect()
     }
 
+    func testFleetObservationBindsIdentityAndAgeToTheOriginalStateAndDisconnect() async throws {
+        let receipts = H2CReceiptSource(h2cReceipt(100))
+        let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }), store = fixture.store
+        let a = try XCTUnwrap(StudioMobileFleetInventory.Printer(printerA))
+        let b = try XCTUnwrap(StudioMobileFleetInventory.Printer(printerB))
+        XCTAssertTrue(connect(store, to: printerA, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.first)
+        XCTAssertNil(store.fleetObservation(for: a))
+        transport.emit(.subscribed); transport.emit(.message(fullStatus(progress: 1))); await drainCallbacks()
+        XCTAssertEqual(store.fleetObservation(for: a), .init(id: a.id, state: "printing", age_seconds: 0))
+        XCTAssertNil(store.fleetObservation(for: b))
+        fixture.clock.advance(12); receipts.set(h2cReceipt(112))
+        transport.emit(.message(json(#"{"print":{"command":"push_status","msg":1,"bed_temper":30}}"#)))
+        await drainCallbacks()
+        XCTAssertEqual(store.fleetObservation(for: a), .init(id: a.id, state: "printing", age_seconds: 12))
+        fixture.clock.advance(18)
+        XCTAssertNotEqual(store.fleetObservation(for: a)?.state, "printing")
+        receipts.set(h2cReceipt(130))
+        transport.emit(.failed("lost authenticated printer")); await drainCallbacks()
+        XCTAssertEqual(store.fleetObservation(for: a), .init(id: a.id, state: "offline", age_seconds: 0))
+        XCTAssertNil(store.fleetObservation(for: b))
+        fixture.clock.advance(30)
+        XCTAssertNil(store.fleetObservation(for: a))
+        XCTAssertTrue(connect(store, to: printerB, code: codeB))
+        XCTAssertNil(store.fleetObservation(for: a)); XCTAssertNil(store.fleetObservation(for: b))
+        store.disconnect()
+    }
+
     func testDisplayStatusRequiresSubscribedFullReportAndExpiresWithoutTimerTick() async throws {
         let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
         XCTAssertNil(store.localPrinterStatusForDisplay)

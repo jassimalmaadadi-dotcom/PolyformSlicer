@@ -60,26 +60,22 @@ def copy_release_notices(folder, wheels):
     shutil.copyfile(NATIVE / "LICENSE", folder / "LICENSE")
     project = NATIVE / "THIRD_PARTY_NOTICES.md"
     shutil.copyfile(project, notices / "PROJECT-THIRD-PARTY-NOTICES.md")
-    tag = "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer"
-    version = "v1.1.0-beta.12468"
-
+    # This private installer is distributed together with its corresponding source.
     def project_link(match):
-        path = match.group(1)
+        label, path = match.groups()
         if path == "LICENSE" or path.startswith(("https://", "http://", "#")):
             return match.group(0)
-        target = NATIVE / path
-        if not target.exists():
+        if not (NATIVE / path).exists():
             raise ValueError("unresolved_project_notice_link")
-        kind = "tree" if target.is_dir() else "blob"
-        return f"]({tag}/{kind}/{version}/{path})"
+        return f"{label} (source path `{path}`)"
 
-    index = re.sub(r"\]\(([^)]+)\)", project_link, project.read_text(encoding="utf-8"))
+    index = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", project_link, project.read_text(encoding="utf-8"))
     (folder / "THIRD_PARTY_NOTICES.md").write_text(index, encoding="utf-8")
 
 
 def windows_release_version():
     version, display = release_version()
-    return f"{version}.12468", f"{display} (124.68)"
+    return f"{version}.12469", f"{display} (124.69)"
 
 
 def launcher_resources(version, display):

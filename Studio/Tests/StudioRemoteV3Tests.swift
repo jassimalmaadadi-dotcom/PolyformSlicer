@@ -38,7 +38,7 @@ final class StudioRemoteV3Tests: XCTestCase {
         XCTAssertTrue(route.requiresPairingUpgrade, "Remote access asks the owner to pair again")
         XCTAssertEqual(route.webSocketURL.path, "/studio/v1/stream", "The old pairing never speaks to the v3 route")
         XCTAssertNoThrow(try StudioWebSocketProxy(route: route), "The old pairing keeps working until it is replaced")
-        XCTAssertTrue(StudioRemoteAccessError.pairingUpgradeRequired.localizedDescription.contains("Pair again"))
+        XCTAssertTrue(StudioRemoteAccessError.pairingUpgradeRequired.localizedDescription.contains("Reset connection"))
     }
     func testActiveStreamSurvivesSixtyMinutesButIdleExpires() {
         for now in stride(from: 0.0, through: 3600.0, by: 15.0) {

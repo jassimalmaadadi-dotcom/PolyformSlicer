@@ -278,6 +278,12 @@ def valid_controller_config(config):
     return config
 
 
+def begin_pairing_history(private, gateway_secret):
+    from .further_printers import FileStore, NAME
+    from .remote_access import direct_tag_key
+    return FileStore(private/NAME, direct_tag_key(gateway_secret)).begin_pairing_history()
+
+
 def gateway_targets(host): return ['127.0.0.1:9443',host+':8883',host+':322']
 def host_record(remote): return {'schema_version':1,'username':remote['host_username'],'secret':remote['host_secret'],'targets':['127.0.0.1:1']}
 def host_endpoint(remote): return ('wss://'+remote['proxy_host']+'/studio/v3/host\n').encode()
@@ -462,6 +468,7 @@ class FreshInstaller:
                     mac_secret not in (remote['app_secret'],remote['host_secret']), 'gateway_identity_invalid')
         else:
             mac_user, mac_secret = 'studio-mac-' + self.token_hex(12), self.token_hex(32)
+            begin_pairing_history(private, mac_secret)
         pairing={'schema_version':3,'proxy_host':remote['proxy_host'],'proxy_port':443,'username':mac_user,
                  'secret':mac_secret,'relay_username':remote['app_username'],'relay_secret':remote['app_secret'],
                  'gateway_certificate_pem':certificate.decode('ascii'),'controller_address':address,'controller_certificate_sha256':pin,
@@ -548,14 +555,21 @@ class FreshInstaller:
         worker['expectedPrinterSerial'] = selected['serial']; worker['reports'] = {**worker['reports'],'host':selected['host']}
         remote['printer_host'] = selected['host']; remote['printer_serial_sha256'] = digest(selected['serial'].encode())
         gateway['targets'] = gateway_targets(selected['host'])
+        history_marker = None
         if rotate:
             config['bearer_token'] = self.token_urlsafe(32); valid_controller_config(config)
             secret = self.token_hex(32)
             require(secret != remote['secret'] and secret != remote['relay_secret'], 'gateway_identity_invalid')
+            history_marker = begin_pairing_history(private, secret)
             remote['secret'] = secret; gateway['secret'] = secret
         after = {'setup-intent.json':canonical(intent),'worker.json':canonical(worker),'remote.json':canonical(remote),
                  'gateway.json':canonical(gateway),'controller.json':canonical(config)}
-        result = self._commit(manifest, before, after, transaction, operation='retarget', build=build, printer_value=selected)
+        try:
+            result = self._commit(manifest, before, after, transaction, operation='retarget', build=build, printer_value=selected)
+        except BaseException:
+            if history_marker is not None:
+                history_marker.unlink(missing_ok=True)
+            raise
         return {'retargeted':True,'rotated':rotate,'changed':result,'printer_actions':0,'credentials_read':False}
 
     def reroute(self, request, transaction, *, build):

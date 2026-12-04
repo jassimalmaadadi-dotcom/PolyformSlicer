@@ -173,6 +173,125 @@ import XCTest
         XCTAssertEqual(route.webSocketURL.absoluteString, "wss://studio.example.com:443/studio/v1/stream")
         XCTAssertEqual(try StudioRemoteAccess.decode(JSONEncoder().encode(route)), route)
     }
+    func testOnlyThePrinterMonitorTagsTheAdmittedMQTTConnection() throws {
+        let route = try route()
+        let presence = try XCTUnwrap(StudioMobilePresence.current)
+        func normalized(_ target: String, _ monitor: StudioMobilePresence?, auth: String = "Basic local") -> String? {
+            let fields = "Host: \(target)\r\nProxy-Authorization: \(auth)\r\nX-Polyform-Device-Class: spoofed\r\n"
+            let header = Data("CONNECT \(target) HTTP/1.1\r\n\(fields)\r\n".utf8)
+            return StudioWebSocketAdmission.request(header, authorization: "Basic local", route: route,
+                                                    monitorPresence: monitor).map { String(decoding: $0, as: UTF8.self) }
+        }
+        let target = route.printerHost + ":8883"
+        let admitted = try XCTUnwrap(normalized(target, presence))
+        XCTAssertTrue(admitted.contains("X-Polyform-Device-Class: " + presence.device.rawValue + "\r\n"))
+        XCTAssertTrue(admitted.contains("X-Polyform-Mobile-Session: " + presence.session.uuidString.lowercased() + "\r\n"))
+        XCTAssertFalse(admitted.contains("spoofed"))
+        XCTAssertNil(normalized(target, presence, auth: "wrong"))
+        XCTAssertNil(normalized("127.0.0.2:8883", presence))
+        for unmarked in [normalized(target, nil), normalized(try XCTUnwrap(route.controllerTarget), presence),
+                         normalized(route.printerHost + ":322", presence)] {
+            XCTAssertFalse(try XCTUnwrap(unmarked).contains("X-Polyform-"))
+        }
+        XCTAssertEqual(StudioWebSocketProxy.gatewayProtocols(monitorPresence: nil), ["studio-mac-gateway-3"])
+        XCTAssertEqual(StudioWebSocketProxy.gatewayProtocols(monitorPresence: presence),
+                       ["studio-mac-gateway-3-" + presence.device.rawValue, "studio-mac-gateway-3"])
+    }
+
+    #if targetEnvironment(simulator)
+    /// Normal Network.framework HTTPS CONNECT and the app's pinned gateway TLS setup. The fixture
+    /// supplies a synthetic printer certificate and two loopback MacGatewayV3 endpoints.
+    func testRealPrinterMonitorNegotiatesModernAndLegacyPinnedGateways() async throws {
+        guard let config = ProcessInfo.processInfo.environment["STUDIO_MONITOR_GATEWAY_FIXTURE_JSON"] else {
+            throw XCTSkip("Requires the disposable loopback MQTT gateway fixture.")
+        }
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(config.utf8)) as? [String: Any])
+        let route = try StudioRemoteAccess.decode(JSONSerialization.data(withJSONObject: try XCTUnwrap(fixture["route"])))
+        if fixture["requires_loopback_interface"] as? Bool == true,
+           ProcessInfo.processInfo.environment["STUDIO_MONITOR_GATEWAY_LOOPBACK_ONLY"] != "1" {
+            throw StudioRemoteAccessError.invalidPairing
+        }
+        let printerPin = try XCTUnwrap(fixture["printer_certificate_sha256"] as? String)
+        XCTAssertEqual(route.schemaVersion, 3)
+        // The runner verifies that this private source address belongs to the fixture host and routes via lo0.
+        guard route.printerHost == ProcessInfo.processInfo.environment["STUDIO_MONITOR_GATEWAY_ALLOWED_HOST"],
+              route.proxyHost == "relay.example.test" else {
+            throw StudioRemoteAccessError.invalidPairing
+        }
+        let presence = try XCTUnwrap(StudioMobilePresence.current)
+        let queue = DispatchQueue(label: "org.polyform.test.printer-monitor-gateway")
+        for name in ["modern_port", "legacy_port"] {
+            let port = try XCTUnwrap((fixture[name] as? NSNumber).flatMap { NWEndpoint.Port(rawValue: $0.uint16Value) })
+            if ProcessInfo.processInfo.environment["STUDIO_MONITOR_GATEWAY_PREFLIGHT"] == "1" {
+                let tcp = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+                let ready = expectation(description: name + " loopback gateway TCP listener is reachable")
+                tcp.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready: ready.fulfill()
+                    case .failed(let error): XCTFail("Loopback gateway TCP preflight: " + error.localizedDescription); ready.fulfill()
+                    default: break
+                    }
+                }
+                tcp.start(queue: queue)
+                let result = await XCTWaiter.fulfillment(of: [ready], timeout: 5)
+                tcp.cancel()
+                XCTAssertEqual(result, .completed)
+            }
+            let monitor = try StudioWebSocketProxy(route: route, monitorPresence: presence)
+            let privacy = NWParameters.PrivacyContext(description: "Isolated printer-monitor TLS fixture")
+            var proxy = monitor.loopbackConfigurationForTests(port: port)
+            if ProcessInfo.processInfo.environment["STUDIO_MONITOR_GATEWAY_MATCH_TARGET"] == "1" {
+                proxy.matchDomains = [route.printerHost]
+                proxy.excludedDomains = []
+            }
+            privacy.proxyConfigurations = [proxy]
+            let innerTLS = NWProtocolTLS.Options()
+            sec_protocol_options_set_verify_block(innerTLS.securityProtocolOptions, { _, peer, complete in
+                let trust = sec_trust_copy_ref(peer).takeRetainedValue()
+                let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
+                complete(leaf.map { StudioControllerConfiguration.sha256(SecCertificateCopyData($0) as Data) == printerPin } == true)
+            }, queue)
+            let params = NWParameters(tls: innerTLS, tcp: NWProtocolTCP.Options())
+            if ProcessInfo.processInfo.environment["STUDIO_MONITOR_GATEWAY_LOOPBACK_ONLY"] == "1" {
+                params.requiredInterfaceType = .loopback
+            }
+            params.setPrivacyContext(privacy)
+            let connection = NWConnection(host: NWEndpoint.Host(route.printerHost), port: 8883, using: params)
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready, .failed:
+                    connection.requestEstablishmentReport(queue: queue) { report in
+                        if let report { print("MONITOR_PROXY configured=\(report.proxyConfigured) used=\(report.usedProxy)") }
+                    }
+                default: break
+                }
+            }
+            connection.start(queue: queue)
+            defer { connection.cancel(); monitor.cancel() }
+            func exchange(_ bytes: Data, expected: Data) async throws {
+                let reply = expectation(description: name + " authenticated MQTT reply")
+                connection.send(content: bytes, completion: .contentProcessed { error in
+                    guard error == nil else { XCTFail("Fixture send failed: " + String(describing: error)); reply.fulfill(); return }
+                    connection.receive(minimumIncompleteLength: expected.count, maximumLength: expected.count) { data, _, _, error in
+                        XCTAssertNil(error)
+                        XCTAssertEqual(data, expected)
+                        reply.fulfill()
+                    }
+                })
+                let outcome = await XCTWaiter.fulfillment(of: [reply], timeout: 12)
+                XCTAssertEqual(outcome, .completed)
+                if outcome != .completed { throw StudioRemoteAccessError.proxyUnavailable }
+            }
+            let connect = try StudioMQTTCodec.connect(clientID: "Studio-monitor-fixture", accessCode: "fixture-code")
+            try await exchange(connect, expected: Data([0x20, 2, 0, 0]))
+            for _ in 0..<2 {
+                try await Task.sleep(for: .milliseconds(1300))
+                try await exchange(Data([0xc0, 0]), expected: Data([0xd0, 0]))
+            }
+        }
+    }
+    #endif
+
     func testLocalAdmissionStripsLocalCredentialsAndRestrictsTargets() throws {
         let route = try route()
         func header(_ target: String, auth: String = "Basic local-only", extra: String = "") -> Data {

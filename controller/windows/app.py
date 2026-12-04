@@ -1,6 +1,7 @@
 """User-facing Windows Companion. No network work runs on the Tk UI thread."""
 import argparse
 import ctypes
+from functools import partial
 import hashlib
 from pathlib import Path
 from queue import Empty, Queue
@@ -15,7 +16,7 @@ from tkinter import messagebox, ttk
 from controller.companion_identity import identity
 
 from . import lan, printer
-from .host import Host
+from .host import Host, pairing_history_complete
 from .pairing import Invitation, PairingError, Pake, valid_printer
 from .vault import Vault, instance
 
@@ -81,6 +82,7 @@ class CompanionWindow:
         self.settings = vault.read("preferences") or {}
         self.running = self.relay = self.printer = False
         self.mobile_connections = {}
+        self.paired_devices = self.host.saved_device_classes()
         self.printer_fleet = {}
         self.details_expanded = tk.BooleanVar(root, value=False)
         self.invitation = None
@@ -173,9 +175,13 @@ class CompanionWindow:
         self.button(self.actions, "Find a printer", self.show_discovery)
 
     def show_pairing(self, device):
-        path = "Settings → Connection" if device == "iPad" else "Printer → Set up or Connection"
-        self.layout("pair", 0, f"Pair {device}", f"On your {device}, open {path} in PolyformSlicer, "
-                    "choose Pair a computer, and enter the six-digit code below.")
+        if device:
+            path = "Settings → Connection" if device == "iPad" else "Printer → Set up or Connection"
+            instructions = f"On your {device}, open {path} in PolyformSlicer"
+        else:
+            instructions = "On iPad, open Settings → Connection. On iPhone, open Printer → Set up or Connection"
+        self.layout("pair", 0, f"Pair {device}" if device else "Pair another device",
+                    instructions + ", choose Pair a computer, and enter the six-digit code below.")
         self.label(self.card, "Pairing code", background=PANEL, weight="bold").pack(anchor="w")
         self.code.set("··· ···")
         self.expiry.set("Preparing a secure connection…")
@@ -209,7 +215,8 @@ class CompanionWindow:
                 name = "".join(c for c in socket.gethostname() if c.isalnum() or c in " -_").strip()
                 name = name.encode("utf-8")[:60].decode("utf-8", errors="ignore") or "Windows PC"
                 invitation = Invitation(self.pake, state["certificate_pin"], digest, name,
-                                        lan.invitation_advertisement(state["hostname"]), self.host.configure,
+                                        lan.invitation_advertisement(state["hostname"]),
+                                        partial(self.host.configure, mobile_handoff=True),
                                         self.emit)
                 self.invitation = invitation
                 self.emit("invitation_ready", None)
@@ -319,6 +326,8 @@ class CompanionWindow:
         heading = "Companion is running" if self.running else "Your Companion"
         self.layout("ready", 2, heading, "iPad and iPhone connections to this PC")
         self.show_device_rows()
+        self.main_pairing_actions = tk.Frame(self.card, background=PANEL)
+        self.main_pairing_actions.pack(fill="x")
         ttk.Separator(self.card).pack(fill="x", pady=6)
         self.details_button = tk.Checkbutton(self.card, text="Connection details", variable=self.details_expanded,
                                             command=self.show_connection_details, takefocus=True,
@@ -330,6 +339,9 @@ class CompanionWindow:
         self.make_printer_table()
         self.relay_status = tk.StringVar()
         self.status_value("Non-local access", self.relay_status)
+        self.pairing_actions = tk.Frame(self.card, background=PANEL)
+        self.pair_another = self.button(self.pairing_actions, "Pair another device", lambda: self.start_pairing(None))
+        self.refresh_device_rows()
         self.update_status()
         self.show_connection_details()
         checks = tk.Frame(self.main, background=BG)
@@ -366,6 +378,7 @@ class CompanionWindow:
         devices.pack(fill="x")
         devices.columnconfigure(0, weight=1)
         self.device_rows = {}
+        self.pairing_actions = None
         for row, (kind, name) in enumerate((("ipad", "iPad"), ("iphone", "iPhone"))):
             self.label(devices, name, background=PANEL, weight="bold").grid(row=row, column=0, sticky="w")
             status = self.label(devices, background=PANEL)
@@ -379,14 +392,29 @@ class CompanionWindow:
 
     def refresh_device_rows(self):
         reporting = {device["device_class"] for device in self.printer_fleet.get("devices", [])}
+        paired = self.paired_devices or set()
+        unconfirmed = not pairing_history_complete(self.host.identity, self.paired_devices)
+        offers_pair = False
         for kind, (status, actions) in self.device_rows.items():
             connected = self.running and (kind in reporting or
                                           self.mobile_connections.get(kind, {}).get("state") == "connected")
-            status.configure(text="Connected" if connected else "Not connected", foreground=GREEN if connected else MUTED)
             if connected:
+                label = "Connected"
+            elif kind in paired:
+                label = "Paired · Offline"
+            elif unconfirmed:
+                label = "Open app to check pairing"
+            else:
+                label = "Not paired"
+            status.configure(text=label, foreground=GREEN if connected else MUTED)
+            if connected or kind in paired or unconfirmed:
                 actions.grid_remove()
             else:
                 actions.grid()
+                offers_pair = True
+        if self.pairing_actions is not None:
+            parent = self.details if offers_pair else self.main_pairing_actions
+            self.pairing_actions.pack(in_=parent, fill="x", pady=(2, 5))
 
     def show_connection_details(self):
         if self.details_expanded.get():
@@ -580,14 +608,16 @@ class CompanionWindow:
             elif self.page == "discovery":
                 self.connect.configure(state="normal")
         elif name in ("paired", "connected"):
+            self.paired_devices = self.host.saved_device_classes()
             self.settings["paused"] = False
             self.save_settings()
             self.show_ready()
             if name == "paired" and not value:
                 self.status.set("Setup was delivered. Open PolyformSlicer to confirm the connection.")
             elif name == "paired":
-                self.status.set("Your device confirmed the connection.")
+                self.status.set("Setup confirmed. Open PolyformSlicer to check the connection.")
         elif name == "revoked":
+            self.paired_devices = set()
             self.printer_fleet = {}
             self.mobile_connections = {}
             if self.page == "ready":
@@ -615,6 +645,8 @@ class CompanionWindow:
                 self.expire_printer_reports()
             else:
                 self.printer_fleet = value
+                if "paired_devices" in value:
+                    self.paired_devices = set(value["paired_devices"])
             if self.page in ("ready", "welcome"):
                 self.refresh_device_rows()
             if self.page == "ready":

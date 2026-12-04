@@ -1,6 +1,7 @@
 """Owner roster updates across native and Windows stores, using synthetic printers only."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -87,7 +88,7 @@ class FleetTests(unittest.TestCase):
                 store.write_document(f.document([b['host'], '10.0.0.33']))
                 self.fleet = self.make(store)
                 self.fleet.bind_primary()
-                self.assertEqual(store.read_document()['schema_version'], 2)
+                self.assertEqual(store.read_document()['schema_version'], 3)
                 self.publish(self.tablet, 1, [a, b], b['id'])
                 self.assertEqual(len(self.fleet.snapshot()['printers']), 3)
                 self.assertEqual(self.fleet.legacy(['10.0.0.44']), ['10.0.0.44'])
@@ -193,6 +194,90 @@ class FleetTests(unittest.TestCase):
         self.publish(owners[0], 2, [])
         self.publish(owners[-1], 1, [printer(30)])
         self.assertEqual(len(self.fleet.snapshot()['printers']), 1+f.MAX_OWNERS)
+
+    def test_paired_classes_outlive_empty_rosters_expiry_and_restart_for_this_credential_scope(self):
+        vault = Vault()
+        windows = FurtherPrinterStore(vault, 'b'*64, threading.RLock(), active=lambda: True,
+                                      history_complete=lambda paired: True)
+        for store in (self.store, windows):
+            with self.subTest(store=type(store).__name__):
+                self.fleet = self.make(store)
+                first = self.fleet.snapshot()
+                self.assertEqual(first['paired_devices'], [])
+                self.assertEqual(first['pairing_history_complete'], store is windows)
+                if store is self.store:
+                    store.begin_pairing_history()
+                self.assertTrue(self.fleet.snapshot()['pairing_history_complete'])
+                self.publish(self.tablet, 1, [])
+                self.assertEqual(self.fleet.snapshot()['paired_devices'], ['ipad'])
+                self.now += 31
+                self.assertEqual(self.fleet.snapshot()['devices'], [])
+                self.assertEqual(self.make(store).snapshot()['paired_devices'], ['ipad'])
+                self.fleet.confirm_device('iphone')
+                self.assertEqual(self.make(store).snapshot()['paired_devices'], ['ipad','iphone'])
+                rotated = (f.FileStore(self.path, b'new-scope') if store is self.store else
+                           FurtherPrinterStore(vault, 'c'*64, threading.RLock(), active=lambda: True))
+                self.assertEqual(self.make(rotated).snapshot()['paired_devices'], [])
+                self.assertFalse(self.make(rotated).snapshot()['pairing_history_complete'])
+
+    def test_previous_roster_does_not_assign_hashed_owners_to_device_classes(self):
+        old = {'schema_version': 2, 'primary': printer(1), 'legacy_hosts': ['10.0.0.33'],
+               'owners': [{'owner': '0'*64, 'printers': [printer(2)]}]}
+        self.store.write_document(old)
+        self.fleet.bind_primary()
+        self.assertEqual(self.fleet.snapshot()['paired_devices'], [])
+        self.assertFalse(self.fleet.snapshot()['pairing_history_complete'])
+        self.assertEqual(set(self.fleet.legacy()), {'10.0.0.2','10.0.0.33'})
+        with self.assertRaises(ValueError):
+            self.publish(self.phone, 1, [], device_class='other')
+        self.assertEqual(self.fleet.snapshot()['paired_devices'], [])
+
+    def test_independent_gateway_markers_merge_without_replacing_owner_registry(self):
+        connector = f.FileStore(self.path, b'synthetic-scope')
+        with ThreadPoolExecutor(2) as executor:
+            published = executor.submit(self.publish, self.tablet, 1, [printer(2)])
+            flowed = executor.submit(connector.confirm_tunnel_device, 'iphone')
+            published.result()
+            flowed.result()
+        self.assertEqual(self.make(self.store).snapshot()['paired_devices'], ['ipad','iphone'])
+        self.assertEqual(self.store.read_document()['paired_devices'], ['ipad'])
+        self.assertFalse(self.fleet.snapshot()['pairing_history_complete'])
+        rotated = f.FileStore(self.path, b'rotated')
+        rotated.begin_pairing_history()
+        connector.confirm_tunnel_device('ipad')
+        self.assertEqual(self.make(rotated).snapshot()['paired_devices'], [])
+        self.assertTrue(self.make(rotated).snapshot()['pairing_history_complete'])
+        self.assertEqual(f.read(self.path), [printer(2)['host']])
+
+    def test_scope_and_untyped_setup_count_govern_negative_pairing_status(self):
+        self.store.begin_pairing_history()
+        initial = self.fleet.snapshot()
+        scope = self.store.scope
+        self.assertEqual(initial['pairing_scope'], scope)
+        self.assertTrue(initial['pairing_history_complete'])
+        path = self.path.with_name(f'pairing-history-{scope}.json')
+        def issued(n):
+            path.write_text(json.dumps({'schema_version': 1, 'scope': scope, 'issued_count': n}))
+        issued(1)
+        self.assertFalse(self.fleet.snapshot()['pairing_history_complete'])
+        self.publish(self.tablet, 1, [])
+        self.assertTrue(self.fleet.snapshot()['pairing_history_complete'])
+        issued(2)
+        self.store.begin_pairing_history()  # Idempotent prepare must not wipe issuance history.
+        self.assertFalse(self.fleet.snapshot()['pairing_history_complete'])
+        self.store.confirm_tunnel_device('iphone')
+        self.assertTrue(self.fleet.snapshot()['pairing_history_complete'])
+        for invalid in (True, 3, -1):
+            issued(invalid)
+            self.assertFalse(self.fleet.snapshot()['pairing_history_complete'])
+        issued(1)
+        path.chmod(0o644)
+        self.assertFalse(self.fleet.snapshot()['pairing_history_complete'])
+        # Even a correctly shaped confirmation cannot be imported without its credential scope.
+        record = self.store.read_document()
+        f.write_document(self.path, record)
+        with self.assertRaises(OSError):
+            self.fleet.snapshot()
 
     def test_failed_commit_keeps_previous_routes_status_and_revision_retryable(self):
         a, b = printer(1), printer(2)

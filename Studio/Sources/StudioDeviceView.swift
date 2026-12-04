@@ -1,6 +1,16 @@
 import SwiftUI
 import UIKit
 
+extension StudioStatusDot {
+    init(connection level: StudioPrinterConnectionAction.Level) {
+        switch level {
+        case .connected: self.init(.online)
+        case .connecting, .attention: self.init(.attention)
+        case .disconnected: self.init(.disconnected)
+        }
+    }
+}
+
 /// Device Status keeps the camera and filament together, with one Controls
 /// card alongside them. Status lines come from printer
 /// reports only; commands are never retried automatically.
@@ -631,7 +641,7 @@ struct StudioDeviceView: View {
     #if targetEnvironment(simulator)
     /// Isolated screen tests connect their synthetic Mac with a tap: they count every Mac call, so
     /// nothing may start by itself there. The product has no such button; Studio restores the
-    /// Mac's link in the background (StudioPrinterConnectionAction.restoresMacLink).
+    /// saved Companion link when foreground monitoring begins.
     private var testConnectsMac: Bool {
         controller.configuration != nil && !controller.transportIsFresh &&
             ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:)) != nil &&
@@ -648,17 +658,17 @@ struct StudioDeviceView: View {
     func connectionStatus(_ connection: StudioPrinterConnectionAction.Presentation) -> some View {
         let busy = connectingSavedPrinter || device.isBusy || controller.phase == .connecting
         let connectsMac = connection.connected && testConnectsMac
-        let dot: StudioStatusDot.State
-        switch connection.level {
-        case .connected: dot = .online
-        case .connecting, .attention: dot = .attention
-        case .disconnected: dot = .disconnected
-        }
         return HStack(spacing: StudioSpace.x8) {
-            StudioStatusDot(dot)
-            Text(connection.summary).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .accessibilityIdentifier("device.connection.status")
+            StudioStatusDot(connection: connection.level)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(connection.summary).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                    .accessibilityIdentifier("device.connection.status")
+                if let detail = connection.detail {
+                    Text(detail.rawValue).studioFont(.caption).foregroundStyle(StudioColor.textSecondary)
+                        .accessibilityIdentifier("device.connection.route")
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(minHeight: StudioSize.minimumTarget)
         .overlay {

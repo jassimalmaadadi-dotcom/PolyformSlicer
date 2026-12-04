@@ -18,7 +18,7 @@ enum StudioDeviceUIFixture {
     static let names = ["monitoring", "monitoring-expiring", "unknown", "sync", "task-controls"] + delayedSyncNames + motionFixtureNames + dropdownFixtureNames + phase3Names
     private static var phase3Names: [String] {
         #if targetEnvironment(simulator)
-        return ["phase3-printing", "phase3-overnight-printing", "phase3-paused", "phase3-idle", "phase3-finished", "phase3-remote-printing", "phase3-storage-endpoint", "saved-no-report", "phone-awaiting-report", "first-local-setup"]
+        return ["phase3-printing", "phase3-overnight-printing", "phase3-paused", "phase3-idle", "phase3-finished", "phase3-remote-printing", "phase3-storage-endpoint", "saved-no-report", "phone-awaiting-report", "phone-printer-rejected", "first-local-setup"]
         #else
         return []
         #endif
@@ -490,7 +490,7 @@ enum StudioDeviceUIFixture {
     #endif
 }
 
-private final class StudioDeviceFixtureTransport: StudioLANTransport {
+final class StudioDeviceFixtureTransport: StudioLANTransport {
     private let name: String
     private let taskFixtureID = UUID()
     private var printEvent: (@Sendable (StudioLANEvent) -> Void)?
@@ -524,6 +524,10 @@ private final class StudioDeviceFixtureTransport: StudioLANTransport {
         // Even an accidental reconnect cannot turn this identity-only fixture
         // into a telemetry connection or construct a real network transport.
         if name == "phase3-storage-endpoint" || name == "saved-no-report" { return }
+        if name == "phone-printer-rejected" {
+            event(.failed("The printer declined the access code."))
+            return
+        }
         #endif
         event(.connecting)
         event(.authenticating)

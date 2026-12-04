@@ -242,6 +242,7 @@ struct StudioLANConnectionDeadline {
 // never publish a previous connection's result into the next session.
 final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
     private let remoteAccess: StudioRemoteAccess?
+    private let monitorPresence: StudioMobilePresence?
     var usesRemoteAccess: Bool { remoteAccess != nil }
     /// This attempt's certificate verdict (nil before the first attempt: treated as refused).
     private var trustVerdict: StudioTrustVerdict?
@@ -250,19 +251,20 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
         return StudioDirectLink.isReady(username: remoteAccess.username)
     }
     private let connectionTimeout: TimeInterval
-    init(remoteAccess: StudioRemoteAccess? = nil, connectionTimeout: TimeInterval = 25) {
+    init(remoteAccess: StudioRemoteAccess? = nil, connectionTimeout: TimeInterval = 25, monitorPresence: StudioMobilePresence? = nil) {
         self.remoteAccess = remoteAccess; self.connectionTimeout = connectionTimeout
+        self.monitorPresence = monitorPresence
     }
-    static func production(route: StudioConnectionRoute) -> (any StudioLANTransport)? {
+    @MainActor static func production(route: StudioConnectionRoute) -> (any StudioLANTransport)? {
         if route == .local { return StudioLANConnection(connectionTimeout: 5) }
         do {
             guard let pairing = try StudioRemoteAccessKeychain.read() else { return nil }
-            return StudioLANConnection(remoteAccess: pairing)
+            return StudioLANConnection(remoteAccess: pairing, monitorPresence: StudioMobilePresence.current)
         } catch let error as StudioRemoteAccessError { return StudioRemoteAccessUnavailableTransport(error: error) }
         catch { return StudioRemoteAccessUnavailableTransport(error: .invalidPairing) }
     }
-    static func production() -> any StudioLANTransport {
-        do { return StudioLANConnection(remoteAccess: try StudioRemoteAccessKeychain.read()) }
+    @MainActor static func production() -> any StudioLANTransport {
+        do { return StudioLANConnection(remoteAccess: try StudioRemoteAccessKeychain.read(), monitorPresence: StudioMobilePresence.current) }
         catch let error as StudioRemoteAccessError { return StudioRemoteAccessUnavailableTransport(error: error) }
         catch { return StudioRemoteAccessUnavailableTransport(error: .invalidPairing) }
     }
@@ -339,7 +341,7 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
                 if let remoteAccess = self.remoteAccess {
                     try remoteAccess.carries(printerHost: host, serial: serial)
                     if remoteAccess.usesWebSocket {
-                        let bridge = try StudioWebSocketProxy(route: remoteAccess)
+                        let bridge = try StudioWebSocketProxy(route: remoteAccess, monitorPresence: self.monitorPresence)
                         bridge.gatewayVerdict = verdict
                         self.remoteBridge = bridge
                         event(.connecting)

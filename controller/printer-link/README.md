@@ -280,7 +280,7 @@ After Apple accepts the submission, staple the ticket to the signed app, archive
 
 ~~~sh
 companion_app="$COMPANION_RELEASE_OUTPUT/staged/PolyformSlicer Companion.app"
-download="$COMPANION_RELEASE_OUTPUT/PolyformSlicer-Companion-macOS-arm64-build24.zip"
+download="$COMPANION_RELEASE_OUTPUT/PolyformSlicer-Companion-macOS-arm64-build25.zip"
 xcrun stapler staple "$companion_app"
 ditto -c -k --norsrc --keepParent "$companion_app" "$download"
 ditto -x -k "$download" "$COMPANION_RELEASE_OUTPUT/verify"
