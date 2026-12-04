@@ -10,7 +10,7 @@ PolyformSlicer prepares and slices 3D printing projects on iPad. On iPhone it mo
 
 ## Connect your printer
 
-- **First setup.** On iPad, open **Settings → Connection**. On iPhone, open **Tools → Connection**. Start on the printer’s network and allow Local Network access when asked.
+- **First setup.** On iPad, open **Settings → Connection**. On iPhone, open **Printer** and tap **Set up** or **Connection**. Start on the printer’s network and allow Local Network access when asked.
 - **Printer missing.** Check that the printer is awake and on the same network. Check its LAN settings, then select it again. Use **Manual** in the connection screen if discovery does not find it.
 - **Which code?** The printer’s LAN page supplies an eight-character access code. The Companion on the computer supplies six digits when you pair the mobile device. If the temporary pairing code expires, request another in Companion.
 - **Works locally, stops on another network.** Confirm the paired computer is awake and online, Companion is running, and the computer can still reach the printer. A Mac setup window can close while Companion continues running.

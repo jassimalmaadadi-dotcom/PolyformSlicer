@@ -20,7 +20,7 @@ class MacCompanionMetadataTests(unittest.TestCase):
         self.assertEqual(manifest["NSLocalNetworkUsageDescription"],
                          "PolyformSlicer Companion pairs with your iPhone or iPad and connects to your printer over your local network.")
         self.assertEqual(manifest["CFBundleShortVersionString"], "0.1.0")
-        self.assertEqual(manifest["CFBundleVersion"], "20")
+        self.assertEqual(manifest["CFBundleVersion"], "24")
         self.assertEqual(manifest["StudioReleaseDisplayVersion"], "v0.1 Beta")
         self.assertEqual(manifest["StudioRelayHost"], "relay.example.test")
         self.assertNotIn("StudioSetupContextPath", manifest)

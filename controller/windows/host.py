@@ -245,6 +245,7 @@ class Host:
                 lifetime.callback(service.close)
                 destinations = self.further_printers(state)
                 service.further_printers_store = destinations
+                service.configure_fleet(destinations, state["printer"]["serial"], state["printer"]["host"], state["printer"]["name"])
                 serial_sha = hashlib.sha256(state["printer"]["serial"].encode()).hexdigest()
                 transport = WindowsPrinterTransport(state["printer"], self.anchors, service.artifacts,
                                                     model_fence=lambda: service.model_write_block(serial_sha))
@@ -275,7 +276,8 @@ class Host:
                     try:
                         asyncio.run(relay.run_carrier(state, remote_tls, cancelled,
                                                       lambda online, gone: self.relay_status(state, online, gone),
-                                                      additional_targets=destinations.targets))
+                                                      additional_targets=destinations.targets,
+                                                      mobile_connections=server.mobile_connections))
                     except (OSError, ValueError):
                         self.notify("relay", False)
 
@@ -283,12 +285,24 @@ class Host:
                 connector.start()
                 ready.set()
                 self.notify("running", True)
-                cancelled.wait()
+                last_connections = None
+                last_fleet = None
+                while not cancelled.is_set():
+                    connections = server.mobile_connections.snapshot()
+                    if connections != last_connections:
+                        self.notify("mobile_connections", connections)
+                        last_connections = connections
+                    fleet = service.fleet_snapshot()
+                    if fleet != last_fleet:
+                        self.notify("printer_fleet", fleet)
+                        last_fleet = fleet
+                    cancelled.wait(1)
                 connector.join(2)
         except Exception:
             self.notify("failure", "host_start_failed")
         finally:
             cancelled.set()
+            self.notify("printer_fleet", None)
             for name in ("running", "printer", "relay"):
                 self.notify(name, False)
 

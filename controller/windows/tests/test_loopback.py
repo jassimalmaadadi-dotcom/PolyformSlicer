@@ -12,6 +12,7 @@ import ssl
 import tempfile
 import threading
 import unittest
+import uuid
 from unittest.mock import patch
 
 from cryptography import x509
@@ -19,6 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from controller.further_printers import primary_member
 from controller.remote_access import Gateway, credentials
 from controller.remote_gateway_tls import PairingV3, StreamPair, TLSStream, client_context, connect_request, open_v3
 from controller.server.native_server import NativeControllerService
@@ -197,8 +199,8 @@ class PrinterLoopbackTests(unittest.TestCase):
 
             destinations = Queue()
 
-            async def no_relay(_state, _tls, _cancelled, notify, *, additional_targets):
-                destinations.put(additional_targets)
+            async def no_relay(_state, _tls, _cancelled, notify, *, additional_targets, mobile_connections):
+                destinations.put((additional_targets, mobile_connections))
                 notify(False, False)
 
             with (ExitStack() as platform_fixtures,
@@ -218,8 +220,11 @@ class PrinterLoopbackTests(unittest.TestCase):
                             *args, **kwargs, ledgers=(LanPrintJobs, PrinterStorageOperations))))
 
                 failures = []
+                fleet_visible = threading.Event()
 
                 def notify(event, value):
+                    if event == "printer_fleet" and value and value["devices"]:
+                        fleet_visible.set()
                     if event == "failure":
                         failures.append(value)
 
@@ -232,7 +237,7 @@ class PrinterLoopbackTests(unittest.TestCase):
                     trust.load_verify_locations(cadata=state["certificate"])
                     connection = HTTPSConnection("127.0.0.1", port, context=trust)
                     try:
-                        additional_targets = destinations.get(timeout=5)
+                        additional_targets, relay_presence = destinations.get(timeout=5)
                         api = "/v1/remote/printers"
                         extra = "192.168.43.23"
                         auth = {"Authorization": "Bearer " + state["token"], "Content-Type": "application/json"}
@@ -242,6 +247,14 @@ class PrinterLoopbackTests(unittest.TestCase):
                             connection.request(method, path, body=payload, headers=headers or {})
                             response = connection.getresponse()
                             return response.status, json.loads(response.read())
+
+                        tagged = {**auth, "X-Polyform-Device-Class": "ipad",
+                                  "X-Polyform-Mobile-Session": "34ccd530-496b-4d0d-8a21-054f37de28e7"}
+                        code, live = request("GET", "/v1/status", headers=tagged)
+                        self.assertEqual(code, 200)
+                        self.assertEqual(live["mobile_connections"], relay_presence.snapshot())
+                        self.assertEqual(relay_presence.snapshot()["ipad"]["state"], "connected")
+                        self.assertEqual(relay_presence.snapshot()["iphone"]["state"], "unreported")
 
                         code, status = request("GET", "/v1/status", headers=auth)
                         self.assertEqual(code, 200)
@@ -266,7 +279,23 @@ class PrinterLoopbackTests(unittest.TestCase):
                         self.assertEqual(request("GET", api, headers=auth), (200, document))
                         empty = {"schema_version": 1, "hosts": []}
                         self.assertEqual(request("PUT", api, empty, auth), (200, empty))
-                        self.assertEqual(additional_targets(), set())
+                        self.assertEqual(additional_targets(), {(extra, 322), (extra, 8883)})
+                        # An old unscoped app can register, but cannot erase another device.
+                        first = primary_member(PRINTER["serial"], PRINTER["host"], PRINTER["name"])
+                        second = primary_member("EXTRAUNIT12345", "192.168.43.24", "Second printer")
+                        publish = {"schema_version": 1, "controller_session_id": status["session_id"],
+                                   "device_class": "iphone", "session_id": str(uuid.uuid4()),
+                                   "installation_id": str(uuid.uuid4()), "revision": 1,
+                                   "printers": [first, second], "selected_printer_id": second["id"],
+                                   "observations": [{"id": second["id"], "state": "paused", "age_seconds": 0}]}
+                        self.assertEqual(request("PUT", "/v1/remote/fleet", publish, auth),
+                                         (200, {"schema_version": 1, "accepted": True}))
+                        fleet = request("GET", "/v1/status", headers=auth)[1]["printer_fleet"]
+                        self.assertEqual(len(fleet["printers"]), 3)
+                        self.assertEqual(fleet["devices"][0]["selected_printer_id"], second["id"])
+                        self.assertEqual({p["id"]: p["state"] for p in fleet["printers"]}[second["id"]], "paused")
+                        self.assertTrue(fleet_visible.wait(3), "The Windows dashboard gets the service snapshot")
+                        self.assertEqual(additional_targets(), {(h, p) for h in (extra, second["host"]) for p in (322, 8883)})
                         self.assertEqual(companion.identity["printer"], PRINTER)
                     finally:
                         connection.close()

@@ -48,7 +48,7 @@ if ((Get-FileHash (Join-Path $app 'LICENSE')).Hash -ne (Get-FileHash 'LICENSE').
         if ($source -cne $packed) { throw "Project notice does not match the checkout: $($pair[0])" }
     }
 }
-$expectedSource = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-1.1.0-build-124.65-source.tar.gz'
+$expectedSource = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12468/PolyformSlicer-Companion-Windows-124.68-source.tar.gz'
 if (!(Get-Content -Raw -LiteralPath (Join-Path $app 'CORRESPONDING-SOURCE.md')).Contains($expectedSource)) {
     throw 'Missing corresponding project source URL'
 }
@@ -59,6 +59,31 @@ if ($zeroconf.Hash -ne '830315497af9bbd75924c2218cd3b64f0bde0e808ee316aabb5d9288
 Write-Host 'Installed license, dependency notices and corresponding sources passed'
 $launcher = Join-Path $app 'PolyformSlicer Companion.exe'
 $bundled = Join-Path $app 'runtime\python.exe'
+foreach ($binary in @($setup, $launcher)) {
+    $info = (Get-Item -LiteralPath $binary).VersionInfo
+    $version = @($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart) -join '.'
+    if ($version -ne '0.1.0.12468') { throw "Unexpected Windows file version $version for $binary" }
+}
+$dashboardTest = Join-Path $PSScriptRoot '../tests/test_device_rows.py'
+@'
+import runpy
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+installed = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(installed))
+from controller.windows import app
+if Path(app.__file__).resolve() != installed / "controller/windows/app.py":
+    raise SystemExit("Fleet tests must exercise the installed dashboard")
+tests = SimpleNamespace(**runpy.run_path(sys.argv[2]))
+suite = unittest.defaultTestLoader.loadTestsFromModule(tests)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+if not result.wasSuccessful() or result.skipped or result.testsRun < 5:
+    raise SystemExit("Installed fleet dashboard scenarios failed or skipped")
+'@ | & $bundled -I -B - $app $dashboardTest
+if ($LASTEXITCODE -ne 0) { throw "Installed fleet dashboard tests returned $LASTEXITCODE" }
 $check = Start-Process -FilePath $launcher -ArgumentList '--self-test' -Wait -PassThru
 $report = Get-ChildItem (Join-Path $env:TEMP 'PolyformSlicer-Companion-self-test-*.json') |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1

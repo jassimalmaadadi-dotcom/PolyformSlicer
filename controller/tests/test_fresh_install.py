@@ -1,5 +1,7 @@
 """Offline first-install/activation tests. Every executable provider is fake."""
 import base64
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,8 @@ import threading
 import unittest
 import uuid
 from controller import fresh_install as f
-from controller.server.native_server import admitted_manifest, NativeReportSink
+from controller.server.native_server import admitted_manifest, NativeReports, NativeReportSink
+from controller.server.report_stream import ReportStreamError
 from controller.server.task_observation import TaskStreamReceipt
 from controller.server.service import utc
 
@@ -277,6 +280,69 @@ class FreshRuntimeQualificationTests(unittest.TestCase):
 
 
 class NativeReportsTests(unittest.TestCase):
+    def reader(self, run_once):
+        service = types.SimpleNamespace(lock=threading.RLock(), worker=None, clock=time.monotonic)
+        worker = {'expectedPrinterSerial': 'SYNTHETIC12345', 'reports': {'host': '192.0.2.1'},
+                  'lan_print': {'executable': '/synthetic', 'executable_sha256': 'a'*64}}
+        return NativeReports(service, worker, subscriber=lambda *args, **kwargs: types.SimpleNamespace(run_once=run_once))
+
+    def test_stale_and_truncated_sessions_reconnect_without_reusing_printer_state(self):
+        sessions, delays = [], []
+        def run_once(factory, *, cancel):
+            self.assertIsNone(reader.service.worker)
+            sink = factory(str(uuid.uuid4()), reader.sha)
+            sessions.append(sink.session)
+            try:
+                self.assertFalse(sink.has_current_full)
+                receipt = TaskStreamReceipt(sink.session, reader.sha, 1, time.time(), time.monotonic())
+                if len(sessions) == 1:
+                    sink.receive(b'{"print":{"command":"push_status","msg":0,"gcode_state":"IDLE"}}', receipt)
+                    self.assertIsNotNone(reader.service.worker)
+                    raise ReportStreamError('report_stream_stale')
+                sink.receive(b'{"print":{"command":"push_status","msg":1,"gcode_state":"IDLE"}}', receipt)
+                self.assertIsNone(reader.service.worker)
+                if len(sessions) == 2:
+                    raise ReportStreamError('report_stream_truncated')
+                cancel.set()
+                return 'report_cancelled'
+            finally:
+                sink.disconnect()
+
+        reader = self.reader(run_once)
+        reader.stop.wait = delays.append
+        with contextlib.redirect_stderr(io.StringIO()) as diagnostic:
+            reader._run()
+        self.assertEqual(len(set(sessions)), 3)
+        self.assertEqual(delays, [1, 3])
+        self.assertEqual([json.loads(line)['code'] for line in diagnostic.getvalue().splitlines()],
+                         ['report_stream_stale', 'report_stream_truncated'])
+
+    def test_helper_terminal_reason_is_honored_and_retries_back_off(self):
+        outcomes = iter(['report_network_unavailable'] * 7 + ['report_tls_rejected'])
+        delays = []
+        reader = self.reader(lambda factory, *, cancel: next(outcomes))
+        reader.stop.wait = delays.append
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            reader._run()
+        self.assertEqual(delays, [1, 3, 10, 30, 30, 30, 30])
+        records = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual([r['retry_after_seconds'] for r in records], [1, 3, 10, 30, None])
+        self.assertEqual(records[-1]['code'], 'report_tls_rejected')
+
+    def test_terminal_integrity_or_credential_failure_does_not_loop_or_leak_text(self):
+        for code in ('report_authentication_rejected', 'report_helper_unqualified', 'report_stream_invalid',
+                     'report_stream_order_changed', 'report_stream_consumer_failed', 'synthetic-private-detail'):
+            with self.subTest(code=code):
+                def fail(factory, *, cancel):
+                    raise ReportStreamError(code)
+                reader = self.reader(fail)
+                reader.stop.wait = lambda delay: self.fail('terminal error retried')
+                with contextlib.redirect_stderr(io.StringIO()) as output:
+                    reader._run()
+                record = json.loads(output.getvalue())
+                self.assertIsNone(record['retry_after_seconds'])
+                self.assertEqual(record['code'], 'report_source_unavailable' if code == 'synthetic-private-detail' else code)
+
     def test_authenticated_state_keeps_original_age_and_no_legacy_capabilities(self):
         service=types.SimpleNamespace(lock=threading.RLock(),worker=None,clock=time.monotonic)
         session=str(uuid.uuid4());sha='a'*64;sink=NativeReportSink(service,'SYNTHETIC12345',session,sha)

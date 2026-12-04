@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from controller.remote_access import MAX_HEADER, CHUNK, credentials, direct_tag_key
 
 ALPN = 'studio-mac-gateway-3'
+MOBILE_ALPNS = {ALPN + '-' + role: role for role in ('ipad', 'iphone')}
 class Refused(ValueError): pass
 
 @dataclass(frozen=True)
@@ -37,7 +38,7 @@ def server_context(cert,key,*,alpn=True):
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version=ssl.TLSVersion.TLSv1_2
     ctx.options |= ssl.OP_NO_COMPRESSION | ssl.OP_NO_TICKET
-    if alpn:ctx.set_alpn_protocols([ALPN])
+    if alpn:ctx.set_alpn_protocols([*MOBILE_ALPNS, ALPN])
     ctx.load_cert_chain(cert,key)
     return ctx
 
@@ -69,7 +70,10 @@ class TLSStream:
             while True:
                 try:self.tls.do_handshake();self._flush();await self.raw.drain();break
                 except ssl.SSLWantReadError:self._flush();await self.raw.drain();await self._receive()
-            if self.require_alpn and self.tls.selected_alpn_protocol()!=ALPN:raise Refused('v3_alpn_required')
+            negotiated = self.tls.selected_alpn_protocol()
+            if self.require_alpn and negotiated not in (*MOBILE_ALPNS, ALPN):
+                raise Refused('v3_alpn_required')
+            self.mobile_device_class = MOBILE_ALPNS.get(negotiated)
             if self.pin is not None:
                 actual=hashlib.sha256(self.tls.getpeercert(binary_form=True)).hexdigest()
                 if not hmac.compare_digest(actual,self.pin):raise Refused('mac_pin_mismatch')

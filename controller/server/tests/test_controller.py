@@ -410,6 +410,48 @@ class HTTPTests(ControllerFixture, unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/health")[0], 200)
         self.assertEqual(self.request("GET", "/v1/status")[1]["printer"], None)
 
+    def test_mobile_readers_have_independent_volatile_presence(self):
+        def headers(role):
+            return {"X-Polyform-Device-Class": role, "X-Polyform-Mobile-Session": str(uuid.uuid4())}
+        def states():
+            status, body = self.request("GET", "/v1/status")
+            self.assertEqual(status, 200)
+            snapshot = body["mobile_connections"]
+            self.assertEqual(snapshot, self.server.mobile_connections.snapshot())
+            self.assertEqual(snapshot["schema_version"], 1)
+            self.assertEqual(snapshot["expires_after_seconds"], 30)
+            return tuple(snapshot[role]["state"] for role in ("ipad", "iphone"))
+        pad, phone = headers("ipad"), headers("iphone")
+        self.assertEqual(states(), ("unreported", "unreported"))
+        self.assertEqual(self.request("GET", "/v1/health", headers=pad)[0], 200)
+        self.assertEqual(states(), ("connected", "unreported"))
+        self.clock.tick(12)
+        code, body = self.request("GET", "/v1/status", headers=phone)
+        self.assertEqual(code, 200)
+        self.assertEqual(body["mobile_connections"]["ipad"]["state"], "connected")
+        self.assertEqual(body["mobile_connections"]["iphone"]["state"], "connected")
+        self.assertNotIn(phone["X-Polyform-Mobile-Session"], json.dumps(body))
+        self.clock.tick(18)
+        self.assertEqual(states(), ("not_connected", "connected"))
+        another_pad = headers("ipad")
+        self.assertEqual(self.request("GET", "/v1/status", headers=another_pad)[0], 200)
+        self.clock.tick(12)
+        self.assertEqual(states(), ("connected", "not_connected"))
+        self.clock.tick(30)
+        self.assertEqual(states(), ("not_connected", "not_connected"))
+
+    def test_mobile_presence_requires_valid_metadata_on_successful_authenticated_reads(self):
+        valid = {"X-Polyform-Device-Class": "ipad", "X-Polyform-Mobile-Session": str(uuid.uuid4())}
+        self.assertEqual(self.request("GET", "/v1/health", headers=valid, token=False)[0], 401)
+        self.assertEqual(self.request("GET", "/v1/contracts/print-review", headers=valid)[0], 200)
+        for metadata in ({}, {"User-Agent": "iPad"}, {**valid, "X-Polyform-Device-Class": "mac"},
+                         {**valid, "X-Polyform-Mobile-Session": "invalid"},
+                         {**valid, "X-Polyform-Mobile-Session": valid["X-Polyform-Mobile-Session"].upper()},
+                         {"X-Polyform-Device-Class": "ipad"}):
+            self.assertEqual(self.request("GET", "/v1/status", headers=metadata)[0], 200)
+        self.assertEqual(self.server.mobile_connections.snapshot()["ipad"]["state"], "unreported")
+        self.assertEqual(self.server.mobile_connections.snapshot()["iphone"]["state"], "unreported")
+
     def test_fast_same_endpoint_restart_after_authenticated_close(self):
         port = self.server.server_port
         for _ in range(3):

@@ -6,10 +6,10 @@ Prepare, slice, and preview 3D prints on **iPad**. Use **iPhone** to follow a pr
 
 | Computer | Download and install |
 | --- | --- |
-| Apple silicon Mac with macOS 14 or later | [Download Mac Companion build 20](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-Companion-macOS-arm64-build20.zip). Unzip it, move **PolyformSlicer Companion** to **Applications**, then open it. Apple notarized this build. |
-| Windows 11 x64 PC | [Download Windows Companion Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12465/PolyformSlicer-Companion-Windows-x64-Setup.exe). Open Setup, then open **PolyformSlicer Companion** from the Start menu. This beta installer is unsigned. Windows may display **Unknown publisher**. |
+| Apple silicon Mac with macOS 14 or later | [Download Mac Companion build 24](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12468/PolyformSlicer-Companion-macOS-arm64-build24.zip). Unzip it, move **PolyformSlicer Companion** to **Applications**, then open it. Apple notarized this build. |
+| Windows 11 x64 PC | [Download Windows Companion Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12468/PolyformSlicer-Companion-Windows-x64-Setup.exe). Open Setup, then open **PolyformSlicer Companion** from the Start menu. This beta installer is unsigned. Windows may display **Unknown publisher**. |
 
-You can verify either download against the published SHA-256 checksum. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12465) · [Windows installation help](controller/windows/INSTALLER.md)
+You can verify either download against the published SHA-256 checksum. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12468) · [Windows installation help](controller/windows/INSTALLER.md)
 
 ## Try your first slice
 
@@ -20,7 +20,7 @@ You can verify either download against the published SHA-256 checksum. [Release 
 
 ## Connect a printer
 
-On **iPad**, open **Settings → Connection**. On **iPhone**, open **Tools → Connection** for initial setup. Allow Local Network access when prompted.
+On **iPad**, open **Settings → Connection**. On **iPhone**, open **Printer** and tap **Set up** or **Connection**. Allow Local Network access when prompted.
 
 ### Local connection
 
@@ -34,10 +34,10 @@ Use this when your phone or tablet and printer are on the same network.
 
 Use this to reach the printer when the phone or tablet moves to another network. Start pairing while the printer, computer and mobile device can reach each other on the printer’s network.
 
-1. Open **PolyformSlicer Companion** on the Mac or Windows PC that will stay with the printer. Start pairing so the computer displays a **six-digit pairing code**.
-2. In the mobile app’s connection settings, choose **Non-local connection**. If this is the first time the printer is being set up, follow the printer step using its LAN access code. When a configured Companion is available, the iPad can use its existing printer setup.
+1. Open **PolyformSlicer Companion** on the Mac or Windows PC that will stay with the printer. Choose **Pair iPad** or **Pair iPhone** beside the device you want to connect. Companion displays a six-digit code.
+2. In the mobile app’s connection settings, choose **Pair a computer** when offered. If this is the first time the printer is being set up, follow the printer step using its LAN access code. When a configured Companion is available, the iPad can use its existing printer setup.
 3. Select the computer and enter the **six digits shown by Companion**. Wait for **Connected**, then open the printer dashboard.
-4. Leave the computer awake, online and running Companion. On Mac, **Finish setup** closes the setup window and keeps the connection running. Reopen Companion to see its status.
+4. Leave the computer awake, online and running Companion. On Mac, **Finish setup** closes the setup window and keeps the connection running. Reopen Companion and expand **Connection details** to see each saved printer, its status and which printer each device selected. Use mobile build 124.68 or later for selection reporting. Each device keeps its own printer list. If both save a printer, removing it from one device preserves it for the other.
 
 | Prompt | Where to look | What it connects |
 | --- | --- | --- |

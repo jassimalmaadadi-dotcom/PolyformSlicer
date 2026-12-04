@@ -266,7 +266,7 @@ this is not a promise of complete process-memory zeroization.
 
 Build the reviewed PrinterOpenSSL framework with `python3 scripts/build-printer-openssl.py --jobs 1` from the source root. Set `STUDIO_RELAY_HOST` to your public deployment hostname. Run `controller/printer-link/build.sh` with `STUDIO_PRINTER_LINK_CONFIGURATION=release` and fresh absolute `STUDIO_PRINTER_LINK_APP_OUTPUT` and `STUDIO_PRINTER_LINK_SCRATCH` paths. The app output must end in `StudioPrinterLink.app`.
 
-Build 20 used a relocatable Apple silicon CPython 3.13.18 runtime with OpenSSL 3.5.9 and the wheels pinned in `controller/requirements-macos-runtime.txt`. The interpreter resides at `bin/python3.13` below the runtime root. The stage checks exercise the relocated standard library, package imports and dynamic-library dependencies. Run these commands from the repository root, supplying the paths and Developer ID identity for your build.
+Build 23 uses a relocatable Apple silicon CPython 3.13.18 runtime with OpenSSL 3.5.9 and the wheels pinned in `controller/requirements-macos-runtime.txt`. The interpreter resides at `bin/python3.13` below the runtime root. The stage checks exercise the relocated standard library, package imports and dynamic-library dependencies. Run these commands from the repository root, supplying the paths and Developer ID identity for your build.
 
 ~~~sh
 python3.12 controller/printer-link/package_release.py --app "$STUDIO_PRINTER_LINK_APP_OUTPUT" \
@@ -280,7 +280,7 @@ After Apple accepts the submission, staple the ticket to the signed app, archive
 
 ~~~sh
 companion_app="$COMPANION_RELEASE_OUTPUT/staged/PolyformSlicer Companion.app"
-download="$COMPANION_RELEASE_OUTPUT/PolyformSlicer-Companion-macOS-arm64-build20.zip"
+download="$COMPANION_RELEASE_OUTPUT/PolyformSlicer-Companion-macOS-arm64-build24.zip"
 xcrun stapler staple "$companion_app"
 ditto -c -k --norsrc --keepParent "$companion_app" "$download"
 ditto -x -k "$download" "$COMPANION_RELEASE_OUTPUT/verify"
@@ -291,4 +291,4 @@ spctl --assess --type execute --verbose=4 "$extracted"
 "$extracted/Contents/MacOS/studio-printer-link" --check-installation
 ~~~
 
-The notarization service needs the exact signed package. An Xcode export that re-signs the runtime binaries changes the file hashes in the sealed manifest. Build 20 used Xcode to submit the unchanged signed ZIP as a nested payload, then validated the ticket on the extracted customer app.
+The notarization service needs the exact signed package. An Xcode export that re-signs the runtime binaries changes the file hashes in the sealed manifest. Build 23 uses Xcode to submit the unchanged signed ZIP as a nested payload, then validated the ticket on the extracted customer app.

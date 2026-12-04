@@ -13,26 +13,32 @@ class FurtherPrinterStore:
         self.lock = lock
         self.active = active
 
-    def read(self):
+    def read_document(self):
         with self.lock:
             if not self.active():
-                return []
+                raise OSError("printer_list_scope_changed")
             record = self.vault.read(RECORD)
             if record is None:
-                return []
-            if type(record) is not dict or set(record) != {"scope", "schema_version", "hosts"}:
+                return further_printers.document([])
+            if type(record) is not dict or "scope" not in record:
                 raise ValueError("invalid_printer_list")
             if record["scope"] != self.scope:
-                return []
-            return further_printers.parse({"schema_version": record["schema_version"], "hosts": record["hosts"]})
+                return further_printers.document([])
+            return further_printers.validate_document({k: v for k, v in record.items() if k != "scope"})
 
-    def write(self, values):
-        document = further_printers.document(values)
+    def write_document(self, document):
+        further_printers.validate_document(document)
         with self.lock:
             if not self.active():
                 raise OSError("printer_list_scope_changed")
             self.vault.write(RECORD, {**document, "scope": self.scope})
-        return document["hosts"]
+        return document
+
+    def read(self):
+        return further_printers.route_hosts(self.read_document())
+
+    def write(self, values):
+        return self.write_document(further_printers.document(values))["hosts"]
 
     def targets(self):
         try:

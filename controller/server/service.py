@@ -46,6 +46,71 @@ WORKER_FRESHNESS = 15
 CLAIM_TTL = 120
 
 
+class MobileConnections:
+    """Process-local presence of authenticated readers. Never grants printer authority."""
+    expires_after = 30
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.last_seen = {'ipad': None, 'iphone': None}
+        self.tunnels = {}
+        self.observed_tunnels = set()
+
+    @staticmethod
+    def valid_device(device, session):
+        if device not in ('ipad', 'iphone') or not isinstance(session, str) or len(session) != 36:
+            return False
+        try:
+            parsed = uuid.UUID(session)
+        except ValueError:
+            return False
+        return str(parsed) == session and parsed.version == 4
+
+    def observe(self, device, session):
+        if self.valid_device(device, session):
+            with self.lock:
+                self.last_seen[device] = self.clock()
+
+    def open_tunnel(self, device, session):
+        if not self.valid_device(device, session):
+            return None
+        with self.lock:
+            if len(self.tunnels) >= 32:
+                return None
+            handle = object()
+            self.tunnels[handle] = (device, None)
+            return handle
+
+    def flowing(self, handle):
+        with self.lock:
+            if handle in self.tunnels:
+                device, _ = self.tunnels[handle]
+                self.tunnels[handle] = (device, self.clock())
+                self.observed_tunnels.add(device)
+
+    def close_tunnel(self, handle):
+        with self.lock:
+            self.tunnels.pop(handle, None)
+
+    def snapshot(self):
+        with self.lock:
+            now = self.clock()
+            result = {'schema_version': 1, 'expires_after_seconds': self.expires_after}
+            for device, last in self.last_seen.items():
+                times = [t for cls, t in self.tunnels.values() if cls == device and t is not None]
+                if last is not None:
+                    times.append(last)
+                if any(0 <= now - value < self.expires_after for value in times):
+                    state = 'connected'
+                elif last is not None or device in self.observed_tunnels:
+                    state = 'not_connected'
+                else:
+                    state = 'unreported'
+                result[device] = {'state': state}
+            return result
+
+
 class ControllerError(Exception):
     def __init__(self, code, status=400):
         self.code, self.status = code, status
@@ -255,6 +320,7 @@ class ControllerService:
         self._prepared_review_origins = {}
         self.session_id = str(uuid.uuid4())
         self.clock, self.wall = clock, wall
+        self.mobile_connections = MobileConnections(clock)
         self.lock = threading.RLock()
         self.upload_lock = threading.Lock()
         self.worker = None

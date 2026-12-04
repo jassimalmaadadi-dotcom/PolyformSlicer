@@ -61,7 +61,7 @@ def copy_release_notices(folder, wheels):
     project = NATIVE / "THIRD_PARTY_NOTICES.md"
     shutil.copyfile(project, notices / "PROJECT-THIRD-PARTY-NOTICES.md")
     tag = "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer"
-    version = "v1.1.0-beta.12465"
+    version = "v1.1.0-beta.12468"
 
     def project_link(match):
         path = match.group(1)
@@ -77,8 +77,13 @@ def copy_release_notices(folder, wheels):
     (folder / "THIRD_PARTY_NOTICES.md").write_text(index, encoding="utf-8")
 
 
+def windows_release_version():
+    version, display = release_version()
+    return f"{version}.12468", f"{display} (124.68)"
+
+
 def launcher_resources(version, display):
-    number = version.replace(".", ",") + ",1"
+    number = version.replace(".", ",")
     return f'''1 ICON "companion.ico"
 1 VERSIONINFO
 FILEVERSION {number}
@@ -148,7 +153,7 @@ def build(args):
     if not re.search(r'^#\s*define\s+OPENSSL_VERSION_STR\s+"' + re.escape(OPENSSL_VERSION) + r'"$', version_header, re.MULTILINE):
         raise ValueError("openssl_version_does_not_match_build_pin")
     wheels = locked_wheels(args.wheels)
-    version, display = release_version()
+    version, display = windows_release_version()
     if len(args.relay_host) > 253 or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", args.relay_host) or not re.search(r"[a-z]", args.relay_host.rsplit(".", 1)[1]):
         raise ValueError("relay_host_must_be_a_dns_hostname")
     args.output.parent.mkdir(parents=True, exist_ok=True)

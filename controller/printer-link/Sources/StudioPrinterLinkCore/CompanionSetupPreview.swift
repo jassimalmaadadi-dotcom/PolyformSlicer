@@ -81,7 +81,11 @@ import Security
     func kickstartController() async {}
     func controllerHealthy(within seconds: TimeInterval) async -> Bool { true }
     func connectorReady(within seconds: TimeInterval) async -> Bool { true }
-    func serviceStatus() async -> CompanionServiceStatus { preview.state == .attention ? .printerUnreachable : .working }
+    func serviceStatus() async -> CompanionServiceStatus {
+        if preview.state == .ready { return CompanionSetupSnapshots.fleetStatus }
+        return .init(printer: preview.state == .attention ? .waitingForUpdate : .receivingUpdates,
+                     relay: .connected, ipad: .connected, iphone: .disconnected)
+    }
     func exportSetup() async throws -> Data { Data("{\"synthetic_preview\":true}".utf8) }
     func makeServer() -> any CompanionPairingServing { CompanionPreviewServer() }
     func now() -> Date { Date() }
@@ -110,6 +114,15 @@ final class CompanionPreviewServer: CompanionPairingServing, @unchecked Sendable
 
 /// QA: every screen of §1.3-§1.4, drawn by the window's own renderer, as PNG files.
 @MainActor enum CompanionSetupSnapshots {
+    static let fleetStatus = CompanionServiceStatus(
+        printer: .receivingUpdates, relay: .connected, ipad: .connected, iphone: .connected,
+        fleet: .init(printers: [
+            .init(id: "workshop", name: "Workshop H2C", host: "192.0.2.11", state: .printing),
+            .init(id: "office", name: "Office X1C", host: "192.0.2.12", state: .idle)
+        ], devices: [
+            .init(kind: .ipad, sessionID: UUID(), selectedPrinterID: "workshop"),
+            .init(kind: .iphone, sessionID: UUID(), selectedPrinterID: "office")
+        ]))
     static let screens: [(String, CompanionScreen)] = [
         ("m0-wrong-place", .wrongPlace), ("m0b-another-copy", .anotherCopy), ("m0c-older-companion", .olderCompanion),
         ("m1-getting-ready", .gettingReady(nil)), ("m1-offline", .gettingReady(.offline)), ("m1-relay-busy", .gettingReady(.relayBusy)),
@@ -124,11 +137,15 @@ final class CompanionPreviewServer: CompanionPairingServing, @unchecked Sendable
         ("m2-new-code-soon", .code(.init(line: .waiting, digits: nil, firstSetup: true))),
         ("m3-setting-up", .settingUp),
         ("m4-all-set", .done(awayReady: true)), ("m4-all-set-away-later", .done(awayReady: false)),
-        ("m6-working", .ready(.init(status: .working, printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
-        ("m6-printer-unreachable", .ready(.init(status: .printerUnreachable, printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
-        ("m6-away-off", .ready(.init(status: .awayOff, printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: false))),
-        ("m6-pair-an-ipad-code", .code(.init(line: .pair, digits: "507 219", firstSetup: false))),
-        ("m6-service-unavailable", .ready(.init(status: .serviceUnavailable, printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
+        ("m6-before-first-heartbeat", .ready(.init(status: .init(printer: .receivingUpdates, relay: .connected, ipad: .unreported, iphone: .unreported), printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
+        ("m6-fleet-details", .ready(.init(status: fleetStatus, printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
+        ("m6-connection-details", .ready(.init(status: .init(printer: .receivingUpdates, relay: .connected, ipad: .unreported, iphone: .unreported), printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
+        ("m6-working", .ready(.init(status: .init(printer: .receivingUpdates, relay: .connected, ipad: .connected, iphone: .disconnected), printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
+        ("m6-printer-unreachable", .ready(.init(status: .init(printer: .waitingForUpdate, relay: .connected, ipad: .disconnected, iphone: .connected), printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
+        ("m6-away-off", .ready(.init(status: .init(printer: .receivingUpdates, relay: .disconnected, ipad: .disconnected, iphone: .disconnected), printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: false))),
+        ("m6-pair-an-ipad-code", .code(.init(line: .pair, digits: "507 219", firstSetup: false, device: .ipad))),
+        ("m6-pair-an-iphone-code", .code(.init(line: .pair, digits: "507 219", firstSetup: false, device: .iphone))),
+        ("m6-service-unavailable", .ready(.init(status: .init(printer: .unknown, relay: .unknown), printerName: "Workshop H2C", serialSuffix: "2345", keepAwake: true))),
         ("m6-signing-out", .signingOut),
         ("m7-finishing-update", .finishingUpdate), ("m7-update-needs-attention", .updateNeedsAttention),
         ("m8-pair-again", .code(.init(line: .pairAgain, digits: "507 219", firstSetup: false))),
@@ -145,8 +162,10 @@ final class CompanionPreviewServer: CompanionPairingServing, @unchecked Sendable
                 window.title = CompanionSetupWindow.windowTitle; window.isReleasedWhenClosed = false
                 defer { window.close() }
                 window.appearance = NSAppearance(named: appearance)
-                let view = CompanionScreenView.make(screen, actions: CompanionScreenActions())
+                let view = CompanionScreenView.make(screen, actions: CompanionScreenActions(detailsExpanded: ["m6-connection-details", "m6-fleet-details"].contains(name)))
+                let size = view.frame.size
                 window.contentView = view
+                window.setContentSize(size)
                 guard let frame = view.superview else { continue }
                 frame.layoutSubtreeIfNeeded(); view.layoutSubtreeIfNeeded()
                 var image: Data?

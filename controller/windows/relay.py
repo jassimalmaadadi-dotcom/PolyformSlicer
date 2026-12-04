@@ -150,7 +150,7 @@ def endpoint_for(activation):
     return urlsplit("wss://" + host + "/studio/v3/host").geturl()
 
 
-async def run_carrier(state, context, cancelled, update, *, additional_targets=None, connector_factory=None, gateway_factory=Gateway):
+async def run_carrier(state, context, cancelled, update, *, additional_targets=None, mobile_connections=None, connector_factory=None, gateway_factory=Gateway):
     from controller.remote_websocket_connector import WebSocketConnector
 
     activation = state["activation"]
@@ -159,6 +159,7 @@ async def run_carrier(state, context, cancelled, update, *, additional_targets=N
         state["gateway_user"], state["gateway_secret"], ["127.0.0.1:9443", printer + ":8883", printer + ":322"],
         aliases={state["hostname"] + ":9443": "127.0.0.1:9443"}
     )
+    gateway.mobile_connections = mobile_connections
     if additional_targets is not None:
         gateway.further = additional_targets
     envelope = MacGatewayV3(context, gateway)

@@ -48,7 +48,7 @@
 0644	text	Packages/PrinterFileTransfer/Tests/PrinterFileTransferTests/Resources/transfer_server.py
 0644	text	README.md
 0644	text	SECURITY.md
-0644	reviewed-text	SUPPORT.md	b1e2a4d07be09e64764feeab7b7c6e0ae01bc778a8209bbfd35ec44d2b3dd96d
+0644	reviewed-text	SUPPORT.md	c38c65acce4f0a817aadbbc47485c58cd6e59c8fd14e3f451c72212d8eff5f80
 0644	text	Studio/Info.plist
 0644	text	Studio/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
 0644	png	Studio/Resources/Assets.xcassets/AppIcon.appiconset/StudioIcon-Dark.png	d46515c67257116c3782fb21f2554a6c77f1880b38546b3d79016cc36efb2f9b
@@ -840,7 +840,7 @@
 0644	reviewed-text	controller/fresh_install.py	9d54645a172314f72ecac10cc77b46da082a690e5c2fbaf93cf63d3b9f63ca05
 0644	text	controller/fresh_transaction.py
 0644	text	controller/fresh_update.py
-0644	reviewed-text	controller/further_printers.py	c5bbc2a4cfa0b16a71dcdab209f0d0430537294f711f8b2cee0761ddcc4518b1
+0644	reviewed-text	controller/further_printers.py	5424a3e8a5d112c7100f870e4f1d9438a110a076eceef5a1989fd71a82f9bea6
 0644	text	controller/host_launcher.py
 0644	text	controller/installation.py
 0644	reviewed-text	controller/lifecycle.py	71cdc6ff867c23c7f319af81503252b32a1555133b2f58bba9f9b12e886d96cd
@@ -864,7 +864,7 @@
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetup.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupFlow.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupPreparation.swift
-0644	reviewed-text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupPreview.swift	675da815059bd291cfeb4cfa035fa93f9031d25db2cff1b9cecfccfbcf44ba83
+0644	reviewed-text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupPreview.swift	7f41024bc3cdabb3cb9b0af9a0d7428fa808d1020a4315ee8f2713803a406fe2
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupWindow.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/FreshCompanionSetup.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/Generated/StudioMQTTCodec.swift
@@ -889,7 +889,7 @@
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionHeaderMarkTests.swift
 0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionMomEasyTests.swift	b364af1a6122c3321d9dc53e3fd9c04c24a4065b6602ff9b6a9fe824f185ac4c
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionPairingPresentationTests.swift
-0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupFlowTests.swift	b0a8199f302c6b80ccde9fda01a49ee524621ef240b4de83c79c76e02c4c74ae
+0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupFlowTests.swift	346f4e1469530e7113bd7bfeec2bee9ebd30139daa755da5e1fb1893a79e3ab1
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupPreparationTests.swift
 0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupTests.swift	804bc89bc1bc745a27761df8872a7cab40cdc51c07c956156a3d9b6f99517eaa
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupWizardTests.swift
@@ -912,7 +912,7 @@
 0644	text	controller/printer-link/package_release.py
 0644	text	controller/printer-link/source-manifest.json
 0644	text	controller/release_version.py
-0644	reviewed-text	controller/remote_access.py	3b6d4f4655547dfe6b673ac9ce91fb4399fb2bf5bcfd6939a5ac64ffd79937b9
+0644	reviewed-text	controller/remote_access.py	ca0f5d8015b4d1bb24569163d207d40e17644e77bc1d472edd34c2f45e072cad
 0644	text	controller/remote_direct.py
 0644	text	controller/remote_gateway_tls.py
 0644	text	controller/remote_relay.py
@@ -1032,7 +1032,7 @@
 0644	text	controller/server/tests/test_motion_runtime.py
 0644	text	controller/server/tests/test_motion_service_integration.py
 0644	reviewed-text	controller/server/tests/test_motion_startup.py	16c830cee36e12abdc8720e60d7b2c81feea44d9e6d9aae11c7ad92c50a315a6
-0644	reviewed-text	controller/server/tests/test_native_action_http.py	ee46d270023362f5fa910c5cd6d876edc1b9e2fb491cb00f68e17b48d6572a84
+0644	reviewed-text	controller/server/tests/test_native_action_http.py	94a11ddb529d08d56252101116c799acb8a0fc29abce6908a0ca6e7c5ac557a5
 0644	reviewed-text	controller/server/tests/test_native_camera.py	b4a37abdd453f4a9eae5a5926ec04af992fb4ecd37d5e42bf7bc78cfb528865a
 0644	text	controller/server/tests/test_native_model_evidence.py
 0644	text	controller/server/tests/test_native_notifications.py
@@ -1078,7 +1078,7 @@
 0644	text	controller/tests/test_connector_v3.py
 0644	text	controller/tests/test_diagnostic_log.py
 0644	text	controller/tests/test_fresh_exclusion.py
-0644	reviewed-text	controller/tests/test_fresh_install.py	ceba2cd6fc06cbdd0125d216c91656bb44161de4baf8caf5ba328a9152adfea5
+0644	reviewed-text	controller/tests/test_fresh_install.py	47e3e47f3564d03162d22e7878a183286f6fbc8ec7e591b631ba7f2b85e1ef42
 0644	text	controller/tests/test_fresh_night.py
 0644	reviewed-text	controller/tests/test_fresh_retarget.py	0761ed144864636f6a1892d1cac96cd6bb1e42608c95ce80f6ba795cab86343c
 0644	reviewed-text	controller/tests/test_fresh_split.py	9ce62b8d5230a6597b26380e3f6e5cce06e901a0b79003e11b2f4b4e4516345b
@@ -1092,9 +1092,10 @@
 0644	text	controller/tests/test_pairing_output_guard.py
 0644	text	controller/tests/test_pending_recovery.py
 0644	reviewed-text	controller/tests/test_prepare_setup_context.py	1a051bc97014331df3955e3f3e409ea0a2e16ed0c3c42e72784a9c2c997f55df
+0644	reviewed-text	controller/tests/test_printer_fleet.py	cf0ff38e833bd89bb09c0c0219a223f8f88b3f04aef929fdc6fbb4f282c4177b
 0644	text	controller/tests/test_printer_link_bundle_layout.py
-0644	reviewed-text	controller/tests/test_remote_access.py	d4094c8accf89360f8f53b12ad9d637ff738481029260aee75a9fd1106b52ad0
-0644	reviewed-text	controller/tests/test_remote_connector_lifecycle.py	fbb03e3920e12d52871d53b7e0b5fc8dd7ea30b01471b78be7fa1eb457621df2
+0644	reviewed-text	controller/tests/test_remote_access.py	27188027d3efeb54c8a3bcc76c83a6a1e89401b689c86311c14bdd1b83e5555a
+0644	reviewed-text	controller/tests/test_remote_connector_lifecycle.py	be19e6b56d1936f7416675a3a1e4554b88f0faeab5c6c9225c954eb10988968a
 0644	reviewed-text	controller/tests/test_remote_direct.py	2b84efdd703b970c62d7f5941da5b7b576ae93fecacfff1e8ce19b1ba90a55a9
 0644	text	controller/tests/test_remote_relay.py
 0644	text	controller/tests/test_remote_websocket.py
@@ -1155,9 +1156,10 @@
 0644	text	controller/windows/state.py
 0644	text	controller/windows/tests/test_artifacts.py
 0644	reviewed-text	controller/windows/tests/test_destinations.py	640ba8be1a6e0903ac3904265c27b2ad1e0e2a55d8d434639db964076d99b153
+0644	reviewed-text	controller/windows/tests/test_device_rows.py	09bb70fbf12c91cadc1ebc317ec93454554d4555ef290bae1e526877b9c825aa
 0644	reviewed-text	controller/windows/tests/test_ftps.py	38d591ec80e4293044f87f651ea6cf126c7cb837c5ebb04046c52b06c3ebd8d3
 0644	reviewed-text	controller/windows/tests/test_jobs.py	d57e3c016ee20af04f465bdd72ab1ffa4fa290bdeed6bd6afd08585db1119da9
-0644	reviewed-text	controller/windows/tests/test_loopback.py	ee19f3e25ee217a75edbc184cc51e12e8b4bdab95af5f1789d21ec6945c22d9a
+0644	reviewed-text	controller/windows/tests/test_loopback.py	06508d2a38bac5156aa007d9bdf012731c315287d32170e7498131d6a3717701
 0644	reviewed-text	controller/windows/tests/test_offline.py	6481da9806115477eaec5280aeb7f72a46f2afaf2c2ca1f01c97d8a405d4fd9c
 0644	text	controller/windows/vault.py
 0644	text	core/Attach.cmake

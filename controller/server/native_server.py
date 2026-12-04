@@ -27,6 +27,35 @@ class NativeControllerService(ControllerService):
     further_printers_path = None
     further_printers_store = None
 
+    printer_fleet = None
+
+    def configure_fleet(self, store, serial, address, name):
+        from controller.further_printers import PrinterFleet, primary_member
+        self.printer_fleet = PrinterFleet(store, primary_member(serial, address, name), self.session_id, self.clock)
+        try:
+            self.printer_fleet.bind_primary()
+        except (OSError, ValueError):
+            # The sealed primary controller stays available if the separate owner registry is damaged.
+            pass
+
+    def fleet_snapshot(self):
+        fleet = self.printer_fleet
+        if fleet is None:
+            return None
+        state = None
+        with self.lock:
+            sink = getattr(self, '_native_model_sink', None)
+            if (sink is not None and not sink.closed and sink.has_current_full and sink.printer is not None and
+                    sink.expected_sha == fleet.primary['id'] and sink.state_receipt is not None):
+                receipt = sink.state_receipt
+                if (0 <= self.clock() - receipt.received_uptime < 30 and
+                        0 <= self.wall() - receipt.received_at < 30):
+                    state = sink.printer['state']
+        try:
+            return fleet.snapshot(state)
+        except (OSError, ValueError, TypeError):
+            return None
+
     def status(self):
         result = super().status()
         # This identifies the native host process, not a printer observation.
@@ -42,6 +71,9 @@ class NativeControllerService(ControllerService):
                 subscription, evidence = sink.model_status()
                 if subscription is not None: result['printer_model_subscription'] = subscription
                 if evidence is not None: result['printer_model_evidence'] = evidence
+        fleet = self.fleet_snapshot()
+        if fleet is not None:
+            result['printer_fleet'] = fleet
         return result
 
 
@@ -59,6 +91,7 @@ class NativeReportSink:
         self.last_sequence = -1
         self.closed = False
         self.printer = None
+        self.state_receipt = None
         self.camera = camera
         self.notifications = notifications
         self.model_evidence = None
@@ -101,6 +134,7 @@ class NativeReportSink:
             self.service.worker={'id':'native-reports','seen':self.service.clock(),
                                  'capabilities':{key:False for key in KINDS},'printer':printer}
             self.printer=printer
+            self.state_receipt = receipt
         if self.notifications is not None:
             self.notifications.receive_shared_report(raw, receipt)
     def _observe_model(self, value, receipt):
@@ -160,21 +194,50 @@ class NativeReports:
         self.camera=camera
         self.notifications=notifications
     def start(self):
-        def run():
-            from .motion_startup import REPORT_TRANSIENT_REASONS
-            failures=0
-            while not self.stop.is_set():
-                reason=None
-                try:
-                    self.subscriber.run_once(lambda session,sha:
-                        NativeReportSink(self.service, self.serial, session, sha, self.camera, self.notifications), cancel=self.stop)
-                    reason='report_stream_ended'
-                except ReportStreamError as error:reason=error.code
-                except Exception:return
-                if reason not in REPORT_TRANSIENT_REASONS and reason != 'report_credential_unavailable':return
-                if self.stop.wait((1,3,10,30)[min(failures,3)]):return
-                failures+=1
-        self.thread=threading.Thread(target=run,name='studio-native-reports',daemon=True);self.thread.start()
+        self.thread = threading.Thread(target=self._run, name='studio-native-reports', daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        from .motion_startup import REPORT_DIAGNOSTIC_REASONS, REPORT_RETRY_BACKOFF, REPORT_TRANSIENT_REASONS
+        # Sleep and an interrupted pipe can both invalidate the current receipt.
+        # The decoder has already retired that sink. Only a new authenticated
+        # subscription and its own full report can reestablish printer status.
+        retryable = REPORT_TRANSIENT_REASONS | {
+            'report_stream_stale', 'report_stream_truncated', 'report_credential_unavailable',
+        }
+        failures = 0
+        last_diagnostic = None
+        while not self.stop.is_set():
+            sink = None
+            def open_sink(session, serial_hash):
+                nonlocal sink
+                sink = NativeReportSink(self.service, self.serial, session, serial_hash,
+                                        self.camera, self.notifications)
+                return sink
+
+            started = time.monotonic()
+            try:
+                reason = self.subscriber.run_once(open_sink, cancel=self.stop)
+            except ReportStreamError as error:
+                reason = error.code
+            except Exception:
+                reason = 'report_source_unavailable'
+            if self.stop.is_set():
+                return
+            if reason not in REPORT_DIAGNOSTIC_REASONS:
+                reason = 'report_source_unavailable'
+            if sink is not None and sink.has_current_full and time.monotonic() - started >= REPORT_RETRY_BACKOFF[-1]:
+                failures = 0
+            delay = REPORT_RETRY_BACKOFF[min(failures, len(REPORT_RETRY_BACKOFF) - 1)] if reason in retryable else None
+            diagnostic = (reason, delay)
+            if diagnostic != last_diagnostic:
+                print(json.dumps({'event': 'native_printer_reader', 'code': reason,
+                                  'retry_after_seconds': delay}), file=sys.stderr, flush=True)
+                last_diagnostic = diagnostic
+            if delay is None or self.stop.wait(delay):
+                return
+            failures += 1
+
     def close(self):
         self.stop.set()
         if self.thread is not None:self.thread.join(timeout=10)
@@ -251,6 +314,12 @@ def main():
         service=NativeControllerService(manifest['state'],config['controller_id'])
         from controller import further_printers
         service.further_printers_path=Path(manifest['gateway']).parent/further_printers.NAME
+        primary = json.loads(read_private(args.manifest.parent/'setup-intent.json')).get('printer', {})
+        name = primary.get('name') if primary.get('serial') == worker['expectedPrinterSerial'] else None
+        from controller.remote_access import direct_tag_key
+        gateway_scope = direct_tag_key(json.loads(read_private(manifest['gateway']))['secret'])
+        service.configure_fleet(further_printers.FileStore(service.further_printers_path, gateway_scope),
+                               worker['expectedPrinterSerial'], worker['reports']['host'], name)
         jobs,link=start_lan_print(service,worker)
         start_native_notifications(service, args.manifest.parent, worker['expectedPrinterSerial'])
         server=ControllerHTTPServer((manifest['bind'],manifest['port']),service,config['bearer_token'],manifest['cert'],manifest['key'])

@@ -23,6 +23,7 @@ class ControllerHTTPServer(http.server.ThreadingHTTPServer):
     def __init__(self, address, service, token, certificate, private_key, *, prepare_existing_print_review=None,
                  authorize_existing_print_review=None, acknowledge_chamber_light=None, confirm_existing_print_review=None, acknowledge_print=None):
         self.service, self.token = service, token
+        self.mobile_connections = service.mobile_connections
         self.prepare_existing_print_review = prepare_existing_print_review
         self.confirm_existing_print_review = confirm_existing_print_review
         self.authorize_existing_print_review = authorize_existing_print_review
@@ -240,12 +241,27 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
         from controller import further_printers
         try:
             with service.lock:
+                fleet = getattr(service, 'printer_fleet', None)
+                if fleet is not None:
+                    submitted = further_printers.parse(replacement) if replacement is not None else None
+                    return further_printers.document(fleet.legacy(submitted))
                 if replacement is None:
                     values = store.read() if store is not None else further_printers.read(path)
                 else:
-                    values = further_printers.parse(replacement)
-                    values = store.write(values) if store is not None else further_printers.write(path, values)
+                    submitted = further_printers.parse(replacement)
+                    previous = store.read() if store is not None else further_printers.read(path)
+                    merged = list(dict.fromkeys(previous + submitted))
+                    if len(merged) > further_printers.MAX_PRINTERS:
+                        raise further_printers.FleetConflict('fleet_limit_reached')
+                    if merged != previous:
+                        if store is not None:
+                            store.write(merged)
+                        else:
+                            further_printers.write(path, merged)
+                    values = submitted
                 return further_printers.document(values)
+        except further_printers.FleetConflict as error:
+            raise ControllerError(str(error), 409) from None
         except (ValueError, TypeError):
             raise ControllerError("invalid_printer_list") from None
         except OSError:
@@ -314,10 +330,15 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
             service = self.server.service
             if self.command == "GET":
                 self.length(0, required=False)
-                if self.path == "/v1/health":
-                    self.respond(200, service.health())
-                elif self.path == "/v1/status":
-                    self.respond(200, service.status())
+                if self.path in ("/v1/health", "/v1/status"):
+                    result = service.health() if self.path == "/v1/health" else service.status()
+                    classes = self.headers.get_all("X-Polyform-Device-Class", [])
+                    sessions = self.headers.get_all("X-Polyform-Mobile-Session", [])
+                    if len(classes) == len(sessions) == 1:
+                        self.server.mobile_connections.observe(classes[0], sessions[0])
+                    if self.path == "/v1/status":
+                        result["mobile_connections"] = self.server.mobile_connections.snapshot()
+                    self.respond(200, result)
                 elif self.path == "/v1/remote/printers":
                     self.respond(200, self.further_printers_call())
                 elif re.fullmatch(r"/v1/artifact-transfers/[0-9a-f-]{36}", self.path):
@@ -510,6 +531,26 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
                 self.length(0, required=False)
                 identifier, action = self.path.split("/")[3:5]
                 result = service.transfers().complete(identifier) if action == "complete" else service.transfers().cancel(identifier)
+                self.respond(200, result)
+            elif self.command == "PUT" and self.path == "/v1/remote/fleet":
+                from controller.further_printers import FleetConflict
+                fleet = getattr(service, "printer_fleet", None)
+                if fleet is None:
+                    raise ControllerError("capability_unavailable", 409)
+                count = self.length(16384)
+                if self.headers.get_content_type() != "application/json":
+                    raise ControllerError("unsupported_content_type", 415)
+                from .service import parse_json
+                body = parse_json(self.read_json(count))
+                try:
+                    result = fleet.publish(body)
+                except FleetConflict as error:
+                    raise ControllerError(str(error), 409) from None
+                except (ValueError, TypeError):
+                    raise ControllerError("invalid_printer_list") from None
+                except OSError:
+                    raise ControllerError("printer_list_unavailable", 503) from None
+                self.server.mobile_connections.observe(body["device_class"], body["session_id"])
                 self.respond(200, result)
             elif self.command == "PUT" and self.path == "/v1/remote/printers":
                 count = self.length(4096)

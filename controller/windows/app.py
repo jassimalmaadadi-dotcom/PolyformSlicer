@@ -36,6 +36,12 @@ FAILURES = {
     "host_start_failed": "Companion could not start. Check for another app using port 9443 and try again.",
     "host_stopping": "Companion is still stopping. Wait for it to finish before restarting.",
 }
+PRINTER_STATES = {
+    "idle": "Idle", "preparing": "Preparing", "printing": "Printing", "paused": "Paused",
+    "finished": "Finished", "failed": "Failed", "connected": "Connected",
+    "offline": "Offline", "unknown": "No recent update",
+}
+MOBILE_NAMES = {"ipad": "iPad", "iphone": "iPhone"}
 STAGES = {"saving": "Saving your printer", "preparing": "Preparing access", "starting": "Starting Companion",
           "checking": "Checking the printer"}
 
@@ -74,6 +80,9 @@ class CompanionWindow:
         self.release = identity()["version"]
         self.settings = vault.read("preferences") or {}
         self.running = self.relay = self.printer = False
+        self.mobile_connections = {}
+        self.printer_fleet = {}
+        self.details_expanded = tk.BooleanVar(root, value=False)
         self.invitation = None
         self.cooldown_until = 0.0
         self.failed_codes = 0
@@ -135,6 +144,9 @@ class CompanionWindow:
         return widget
 
     def layout(self, page, index, heading, details):
+        if getattr(self, "_details_minimum", None):
+            self.root.minsize(*self._details_minimum)
+            self._details_minimum = None
         self.page = page
         self.status.set("")
         for item in self.main.winfo_children():
@@ -157,22 +169,20 @@ class CompanionWindow:
     def show_welcome(self):
         self.layout("welcome", 0, "Connect your printer", "Pair through PolyformSlicer on an iPhone or iPad, "
                     "or find a printer on this PC.")
-        self.label(self.card, "Set up with one code", background=PANEL, weight="bold").pack(anchor="w")
-        self.label(self.card, "Keep your PC and mobile device on the same network.",
-                   background=PANEL, color=MUTED).pack(anchor="w", pady=(5, 0))
-        self.button(self.actions, "Pair a device", self.start_pairing, primary=True)
+        self.show_device_rows()
         self.button(self.actions, "Find a printer", self.show_discovery)
 
-    def show_pairing(self):
-        self.layout("pair", 0, "Pair with this PC", "On your iPhone or iPad, open PolyformSlicer and choose "
-                    "Pair a computer. Enter the six-digit code below.")
+    def show_pairing(self, device):
+        path = "Settings → Connection" if device == "iPad" else "Printer → Set up or Connection"
+        self.layout("pair", 0, f"Pair {device}", f"On your {device}, open {path} in PolyformSlicer, "
+                    "choose Pair a computer, and enter the six-digit code below.")
         self.label(self.card, "Pairing code", background=PANEL, weight="bold").pack(anchor="w")
         self.code.set("··· ···")
         self.expiry.set("Preparing a secure connection…")
         tk.Label(self.card, textvariable=self.code, background=PANEL, foreground=ORANGE,
                  font=("Consolas", 35, "bold")).pack(anchor="w")
         self.label(self.card, background=PANEL, color=MUTED, size=9, textvariable=self.expiry).pack(anchor="w")
-        self.new_code = self.button(self.actions, "New code", self.start_pairing, primary=True)
+        self.new_code = self.button(self.actions, "New code", lambda: self.start_pairing(device), primary=True)
         self.new_code.configure(state="disabled")
         self.button(self.actions, "Cancel", self.cancel_pairing)
         self.label(self.actions, "Use the same network.", color=MUTED, size=9).pack(side="right")
@@ -181,14 +191,14 @@ class CompanionWindow:
             secondary.pack(fill="x", pady=(3, 0))
             self.button(secondary, "Find a printer", self.show_discovery)
 
-    def start_pairing(self):
+    def start_pairing(self, device):
         if self.busy:
             return
         if time.monotonic() < self.cooldown_until:
             self.status.set("Wait a moment before creating another code.")
             return
         self.stop_invitation()
-        self.show_pairing()
+        self.show_pairing(device)
         self.busy = True
 
         def work():
@@ -302,13 +312,26 @@ class CompanionWindow:
         threading.Thread(target=work, name="companion-connect-printer", daemon=True).start()
 
     def show_ready(self):
+        configured = (self.host.identity or {}).get("printer") or {}
+        primary = next((p for p in self.printer_fleet.get("printers", []) if p.get("primary")), None)
+        if primary and configured.get("serial") and primary["id"] != hashlib.sha256(configured["serial"].encode()).hexdigest():
+            self.printer_fleet = {}
         heading = "Companion is running" if self.running else "Your Companion"
-        self.layout("ready", 2, heading, "This PC connects your printer to PolyformSlicer.")
-        self.printer_status = tk.StringVar()
+        self.layout("ready", 2, heading, "iPad and iPhone connections to this PC")
+        self.show_device_rows()
+        ttk.Separator(self.card).pack(fill="x", pady=6)
+        self.details_button = tk.Checkbutton(self.card, text="Connection details", variable=self.details_expanded,
+                                            command=self.show_connection_details, takefocus=True,
+                                            background=PANEL, foreground=TEXT, activebackground=PANEL,
+                                            activeforeground=TEXT, selectcolor=PANEL, highlightcolor=ORANGE,
+                                            font=("Segoe UI", 10))
+        self.details_button.pack(anchor="w")
+        self.details = tk.Frame(self.card, background=PANEL)
+        self.make_printer_table()
         self.relay_status = tk.StringVar()
-        self.status_value(self.host.identity["printer"]["name"], self.printer_status)
-        self.status_value("Access away from home", self.relay_status)
+        self.status_value("Non-local access", self.relay_status)
         self.update_status()
+        self.show_connection_details()
         checks = tk.Frame(self.main, background=BG)
         checks.pack(fill="x", before=self.actions, pady=(0, 12))
         for title, value, callback in (("Start when I sign in", self.autostart, self.set_startup),
@@ -316,7 +339,6 @@ class CompanionWindow:
             tk.Checkbutton(checks, text=title, variable=value, command=callback, background=BG, foreground=TEXT,
                            activebackground=BG, activeforeground=TEXT, selectcolor=PANEL,
                            font=("Segoe UI", 10), highlightcolor=ORANGE).pack(side="left", padx=(0, 16))
-        self.button(self.actions, "Pair a device", self.start_pairing, primary=True)
         self.button(self.actions, "Stop Companion" if self.running else "Start Companion", self.toggle_running)
         self.button(self.actions, "Change printer", self.show_discovery)
         self.button(self.actions, "Sign out devices", self.revoke_devices)
@@ -339,16 +361,144 @@ class CompanionWindow:
 
         threading.Thread(target=work, name="companion-sign-out", daemon=True).start()
 
+    def show_device_rows(self):
+        devices = tk.Frame(self.card, background=PANEL)
+        devices.pack(fill="x")
+        devices.columnconfigure(0, weight=1)
+        self.device_rows = {}
+        for row, (kind, name) in enumerate((("ipad", "iPad"), ("iphone", "iPhone"))):
+            self.label(devices, name, background=PANEL, weight="bold").grid(row=row, column=0, sticky="w")
+            status = self.label(devices, background=PANEL)
+            status.grid(row=row, column=1, sticky="w", padx=(8, 16))
+            actions = tk.Frame(devices, background=PANEL)
+            actions.grid(row=row, column=2, sticky="e")
+            self.button(actions, f"Pair {name}", lambda name=name: self.start_pairing(name))
+            devices.rowconfigure(row, minsize=actions.winfo_reqheight() + 4)
+            self.device_rows[kind] = (status, actions)
+        self.refresh_device_rows()
+
+    def refresh_device_rows(self):
+        reporting = {device["device_class"] for device in self.printer_fleet.get("devices", [])}
+        for kind, (status, actions) in self.device_rows.items():
+            connected = self.running and (kind in reporting or
+                                          self.mobile_connections.get(kind, {}).get("state") == "connected")
+            status.configure(text="Connected" if connected else "Not connected", foreground=GREEN if connected else MUTED)
+            if connected:
+                actions.grid_remove()
+            else:
+                actions.grid()
+
+    def show_connection_details(self):
+        if self.details_expanded.get():
+            self.details.pack(fill="x")
+            self.root.after_idle(self.fit_connection_details)
+        else:
+            self.details.pack_forget()
+            if getattr(self, "_details_minimum", None):
+                self.root.minsize(*self._details_minimum)
+                self._details_minimum = None
+
+    def fit_connection_details(self):
+        if self.page != "ready" or not self.details_expanded.get():
+            return
+        if getattr(self, "_details_minimum", None) is None:
+            self._details_minimum = self.root.minsize()
+        width, height = self._details_minimum
+        self.root.minsize(width, max(height, self.root.winfo_reqheight()))
+
+    def make_printer_table(self):
+        frame = tk.Frame(self.details, background=PANEL)
+        frame.pack(fill="x", pady=(6, 1))
+        frame.columnconfigure(0, weight=1)
+        style = ttk.Style(frame)
+        style.configure("Fleet.Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT,
+                        borderwidth=0, rowheight=round(self.root.winfo_fpixels("17p")))
+        style.map("Fleet.Treeview", background=[("selected", EDGE)], foreground=[("selected", TEXT)])
+        style.configure("Fleet.Treeview.Heading", background=BG, foreground=TEXT, relief="flat")
+        self.printer_rows = ttk.Treeview(frame, columns=("name", "state", "devices"), show="headings",
+                                         style="Fleet.Treeview", height=1, selectmode="browse")
+        for key, title, width in (("name", "Printer", 180), ("state", "Status", 110), ("devices", "Selected on", 104)):
+            self.printer_rows.heading(key, text=title, anchor="w")
+            self.printer_rows.column(key, width=round(self.root.winfo_fpixels(f"{width}p")),
+                                     minwidth=48, anchor="w", stretch=key == "name")
+        self.printer_rows.grid(row=0, column=0, sticky="ew")
+        self.fleet_scroll = ttk.Scrollbar(frame, orient="vertical", command=self.printer_rows.yview)
+        self.printer_rows.configure(yscrollcommand=self.fleet_scroll.set)
+        self.selection_note = self.label(frame, background=PANEL, color=MUTED, size=9, wraplength=530)
+        self.selection_note.grid(row=1, column=0, columnspan=2, sticky="w")
+
+    def expire_printer_reports(self):
+        printers = self.printer_fleet.get("printers", [])
+        self.printer_fleet = {"printers": [dict(p, state="unknown") for p in printers], "devices": []}
+
+    def refresh_printer_table(self):
+        fleet = self.printer_fleet
+        printers = fleet.get("printers", [])
+        if not printers:
+            configured = (self.host.identity or {}).get("printer")
+            if configured:
+                printers = [{"id": "primary", "name": configured.get("name"),
+                             "state": "connected" if self.printer else "unknown"}]
+
+        selections = {}
+        notes = []
+        devices = fleet.get("devices", []) if self.running else []
+        for kind, name in MOBILE_NAMES.items():
+            reports = [device for device in devices if device["device_class"] == kind]
+            for device in reports:
+                selected = device.get("selected_printer_id")
+                if selected:
+                    selections.setdefault(selected, []).append(name)
+            if any(device.get("selected_printer_id") is None for device in reports):
+                notes.append(f"{name} has no printer selected.")
+            elif not reports and self.running and self.mobile_connections.get(kind, {}).get("state") == "connected":
+                notes.append(f"{name} hasn’t reported a selection.")
+        if notes:
+            self.selection_note.configure(text="  ".join(notes))
+            self.selection_note.grid()
+        else:
+            self.selection_note.grid_remove()
+
+        names = [p.get("name") or "Printer" for p in printers]
+        current_ids = {p["id"] for p in printers}
+        for row in self.printer_rows.get_children():
+            if row not in current_ids:
+                self.printer_rows.delete(row)
+        for index, (printer, name) in enumerate(zip(printers, names)):
+            key = printer["id"]
+            if names.count(name) > 1 and printer.get("host"):
+                name = f"{printer['host']} · {name}"
+            state = PRINTER_STATES.get(printer.get("state"), "No recent update") if self.running else "No recent update"
+            using = selections.get(key, [])
+            selected_on = [f"{using.count(label)} {label}s" if using.count(label) > 1 else label
+                           for label in MOBILE_NAMES.values() if label in using]
+            values = (name, state, ", ".join(selected_on) or "—")
+            if self.printer_rows.exists(key):
+                if self.printer_rows.item(key, "values") != values:
+                    self.printer_rows.item(key, values=values)
+                if self.printer_rows.index(key) != index:
+                    self.printer_rows.move(key, "", index)
+            else:
+                self.printer_rows.insert("", index, iid=key, values=values)
+        height = min(4, max(1, len(printers)))
+        self.printer_rows.configure(height=height)
+        if len(printers) > height:
+            self.fleet_scroll.grid(row=0, column=1, sticky="ns")
+        else:
+            self.fleet_scroll.grid_remove()
+        if self.details_expanded.get():
+            self.root.after_idle(self.fit_connection_details)
+
     def status_value(self, label, value):
-        row = tk.Frame(self.card, background=PANEL)
+        row = tk.Frame(self.details, background=PANEL)
         row.pack(fill="x", pady=5)
         self.label(row, label, background=PANEL, weight="bold", wraplength=320).pack(side="left")
-        self.label(row, background=PANEL, color=GREEN, textvariable=value).pack(side="right")
+        self.label(row, background=PANEL, color=MUTED, textvariable=value).pack(side="right")
 
     def update_status(self):
         if self.page == "ready":
-            self.printer_status.set("Connected" if self.printer else "Connecting…" if self.running else "Stopped")
-            self.relay_status.set("Available" if self.relay else "Unavailable")
+            self.refresh_printer_table()
+            self.relay_status.set("Ready" if self.relay else "Unavailable")
 
     def set_startup(self):
         try:
@@ -438,6 +588,11 @@ class CompanionWindow:
             elif name == "paired":
                 self.status.set("Your device confirmed the connection.")
         elif name == "revoked":
+            self.printer_fleet = {}
+            self.mobile_connections = {}
+            if self.page == "ready":
+                self.refresh_device_rows()
+                self.update_status()
             self.status.set("Devices signed out. Pair each device again to use this PC.")
         elif name == "discovered":
             self.scanning = False
@@ -448,14 +603,33 @@ class CompanionWindow:
                                            "No printers found. Enter the details below or scan again.")
         elif name == "running" and self.running != value:
             self.running = value
+            if not value:
+                self.mobile_connections = {}
+                self.printer = self.relay = False
+                self.expire_printer_reports()
             self.apply_awake()
             if self.page == "ready":
                 self.show_ready()
+        elif name == "printer_fleet":
+            if value is None:
+                self.expire_printer_reports()
+            else:
+                self.printer_fleet = value
+            if self.page in ("ready", "welcome"):
+                self.refresh_device_rows()
+            if self.page == "ready":
+                self.refresh_printer_table()
+        elif name == "mobile_connections":
+            self.mobile_connections = value
+            if self.page in ("ready", "welcome"):
+                self.refresh_device_rows()
+            if self.page == "ready":
+                self.refresh_printer_table()
         elif name in ("printer", "relay"):
             setattr(self, name, value)
             self.update_status()
         elif name == "stale_route" and self.page == "ready":
-            self.status.set("Pair a device again to renew access away from home.")
+            self.status.set("Pair your iPad or iPhone again to restore non-local access.")
         elif name == "lan" and not value and self.page == "ready":
             self.status.set("Windows could not advertise Companion on this network.")
 

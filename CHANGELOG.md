@@ -1,5 +1,11 @@
 # Changelog
 
+## Companion multi-printer beta for mobile build 124.68
+
+- Connection details shows the saved printers, fresh printer status, and each paired device’s selection.
+- iPad and iPhone keep their own saved printers. Shared entries stay listed until the last device removes them.
+- Mac build 24 and the Windows x64 installer and portable ZIP are available with matching source archives.
+
 ## Apple 1.1.0 build 124.65 · Mac Companion build 20
 
 - Updated local printer setup and non-local Companion pairing on iPad and iPhone.

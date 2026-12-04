@@ -54,8 +54,8 @@ def main():
     original.rename(app)
     notices = app / "Contents/Resources/Distribution"
     notices.mkdir()
-    shutil.copyfile(ROOT / "LICENSE", notices / "LICENSE")
-    shutil.copyfile(ROOT / "licenses/distributions/mac-companion-build20/THIRD_PARTY_NOTICES.md", notices / "THIRD_PARTY_NOTICES.md")
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        shutil.copyfile(ROOT / name, notices / name)
     shutil.copyfile(Path(__file__).with_name("CORRESPONDING-SOURCE.md"), notices / "CORRESPONDING-SOURCE.md")
     shutil.copytree(ROOT / "licenses/packages", notices / "licenses/packages")
     for path in sorted((app / "Contents/Resources/FreshRuntime/python").rglob("*")):
