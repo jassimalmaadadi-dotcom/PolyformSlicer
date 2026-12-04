@@ -30,7 +30,7 @@ python3 scripts/release/check_binary_privacy.py "$CANDIDATE_ZIP" --forbidden-pre
 2. In a separate copy of the verified snapshot, initialize a new Git repository with `git init -b main`. Inspect `git status --short --untracked-files=all`, add the reviewed files and commit. Use the intended public author identity. Compare the new commit’s tracked contents with the source receipt. Confirm that it has no parents and contains no private history.
 3. Add the owner-approved remote URL to this new repository. Inspect it and push only `main`. Never use a mirror push or push all refs from the development repository.
 4. Wait for CI on the exact public commit. If any required job fails, fix it and repeat review on the changed commit.
-5. Create the annotated tag with `git tag -a v0.1.0-beta -m "PolyformSlicer v0.1 Beta"` at that verified commit. Push that tag by name. Use a signed tag when the release operator has its authorized signing key.
+5. Create the annotated tag with `git tag -a v0.1.0-beta -m "Polyform Slicer v0.1 Beta"` at that verified commit. Push that tag by name. Use a signed tag when the release operator has its authorized signing key.
 6. Create a **draft prerelease** named **v0.1 Beta** using the release notes. Attach only the qualified artifacts and a SHA-256 checksum list. Inspect the GitHub-generated source archive and the download checksums before making the prerelease public.
 
 The release operator can use these commands after the checks and approval above. Set `APPROVED_GIT_URL` to the repository URL reviewed with the owner.
@@ -39,7 +39,7 @@ The release operator can use these commands after the checks and approval above.
 git remote add origin "$APPROVED_GIT_URL"
 git push -u origin main
 # Wait for CI on main and check the release commit before tagging.
-git tag -a v0.1.0-beta -m "PolyformSlicer v0.1 Beta"
+git tag -a v0.1.0-beta -m "Polyform Slicer v0.1 Beta"
 git push origin v0.1.0-beta
 gh release create v0.1.0-beta --draft --prerelease --verify-tag \
   --title "v0.1 Beta" --notes-file docs/release/RELEASE_NOTES.md

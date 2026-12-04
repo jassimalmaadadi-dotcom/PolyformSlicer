@@ -1,8 +1,8 @@
-# PolyformSlicer Companion v0.1 Beta for Windows
+# Polyform Slicer Companion v0.1 Beta for Windows
 
 This is an unsigned Windows x64 preview for Windows 11. Extract the whole ZIP to a folder owned by your Windows account, then open `PolyformSlicer Companion.exe`. The ZIP includes Python and all dependencies. Keep the executable beside the extracted folders. Windows may show an unsigned-app notice for this preview.
 
-Choose **Pair a device** and enter the six digits in PolyformSlicer’s **Pair a computer** flow. Keep both devices on the same private network. The app can accept an existing printer from the mobile device or find one on the local network. For manual setup, the printer screen provides its IP address, serial number and access code. Windows Firewall must allow Companion’s bundled interpreter on your private network for local pairing.
+Choose **Pair a device** and enter the six digits in Polyform Slicer’s **Pair a computer** flow. Keep both devices on the same private network. The app can accept an existing printer from the mobile device or find one on the local network. For manual setup, the printer screen provides its IP address, serial number and access code. Windows Firewall must allow Companion’s bundled interpreter on your private network for local pairing.
 
 Once set up, **Start when I sign in** is optional. Closing the window minimizes a running Companion. Use **Stop Companion** to stop serving the phone or tablet, then close the window to exit. The status window reports printer telemetry and relay availability independently. Keep-awake is active only while the app is serving. **Sign out devices** rotates the two Companion credentials so paired devices need a new code to use this PC.
 

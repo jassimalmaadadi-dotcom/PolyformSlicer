@@ -1,6 +1,6 @@
-# PolyformSlicer Companion v0.1 Beta installer
+# Polyform Slicer Companion v0.1 Beta installer
 
-Open `PolyformSlicer-Companion-Windows-x64-Setup.exe` on a Windows 11 x64 PC. Choose **PolyformSlicer Companion** from the Start menu after setup. The installer uses your Windows account and includes the same application and runtime as the portable ZIP.
+Open `PolyformSlicer-Companion-Windows-x64-Setup.exe` on a Windows 11 x64 PC. Open the Companion app from the Start menu after setup. The installer uses your Windows account and includes the same application and runtime as the portable ZIP.
 
 Setup uses `%LOCALAPPDATA%\Programs\PolyformSlicer Companion`. It pauses if Companion is already running or if that installation folder is occupied. To replace an installation, stop Companion in its window, close it, and use **Installed apps** in Windows Settings to uninstall it. Setup leaves app launch and sign-in preferences to you.
 
