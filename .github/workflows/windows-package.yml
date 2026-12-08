@@ -14,7 +14,11 @@ concurrency:
 
 jobs:
   native:
-    if: github.repository == 'jassimalmaadadi-dotcom/PolyformSlicer' && github.ref == 'refs/heads/qa/windows-12471-0e79655a'
+    # GitHub requires push access to read an unpublished release. The job revokes its own
+    # single-job installation token before invoking any downloaded program or test script.
+    permissions:
+      contents: write
+    if: github.repository == 'jassimalmaadadi-dotcom/PolyformSlicer' && github.ref == 'refs/heads/qa/windows-12471-0e79655a' && github.actor == 'jassimalmaadadi-dotcom'
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +49,18 @@ jobs:
             if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $item.SHA) { throw "Restricted input digest mismatch: $($item.Name)" }
             Write-Host "Verified $($item.Name) SHA-256 $($item.SHA)"
           }
+      - name: Revoke this job's draft-reading token before executing any candidate code
+        shell: pwsh
+        env:
+          QA_DRAFT_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:QA_DRAFT_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $r = Invoke-WebRequest -Method Delete -Uri 'https://api.github.com/installation/token' -Headers $headers -SkipHttpErrorCheck
+          if ($r.StatusCode -ne 204) { throw "Job token revocation failed (HTTP $($r.StatusCode)); candidate execution is blocked." }
+          $check = Invoke-WebRequest -Uri 'https://api.github.com/installation/repositories' -Headers $headers -SkipHttpErrorCheck
+          if ($check.StatusCode -ne 401) { throw "Credential still usable (HTTP $($check.StatusCode)); candidate execution is blocked." }
+          Write-Host 'GitHub revoked this job token; a second API request returned 401. Candidate code can now run without repository write access.'
       - name: Download and authenticate the published 124.70 installer
         shell: pwsh
         run: |
@@ -55,6 +71,7 @@ jobs:
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'polyform-exact-12471'
+          if ($env:QA_READ_TOKEN -or $env:QA_DRAFT_TOKEN -or $env:GITHUB_TOKEN -or $env:GH_TOKEN) { throw 'Unexpected repository credential in native test environment' }
           & (Join-Path $dir 'verify-native.ps1') -Setup (Join-Path $dir 'candidate.exe') -Zip (Join-Path $dir 'candidate.zip') -PreviousSetup (Join-Path $dir 'previous.exe') -Evidence (Join-Path $env:RUNNER_TEMP 'polyform-native-receipt.json')
       - name: Retain only the sanitized test result
         if: always()
