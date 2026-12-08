@@ -110,6 +110,8 @@ import PrinterFileTransfer
         if printerIdentity != identity { printerIdentity = identity }
     }
 
+    private var phoneAlert: StudioPhoneAlertEvidence?
+    @Published private(set) var lastPhoneAlertAttempt: UUID?
     private var newestReduced: StudioPrinterSnapshot?
     /// Nonzero while a batch of transport events is being applied.
     private var reportBatchDepth = 0
@@ -874,7 +876,8 @@ import PrinterFileTransfer
     /// printer's reply with the same sequence ID. Never retried.
     func sendPrinterCommand(_ fields: [String: Any], envelope: String = "print", timeout: TimeInterval,
                             allowRemote: Bool = false, expectedSession: UUID? = nil,
-                            expectedStop: String? = nil, authorizedBackgroundPrint: UUID? = nil) async throws -> [String: Any] {
+                            expectedStop: String? = nil, authorizedBackgroundPrint: UUID? = nil,
+                            expectedAlert: StudioPhoneAlertAuthorization? = nil) async throws -> [String: Any] {
         if let expectedStop, currentTaskIdentity?.fingerprint != expectedStop { throw StudioProblem.message("The print changed. Nothing was sent.") }
         guard expectedSession == nil || expectedSession == generation else { throw StudioLANCommandError.notConnected }
         let backgroundPrint = authorizedBackgroundPrint.map { id in
@@ -896,6 +899,10 @@ import PrinterFileTransfer
         if Self.startsOrMoves(envelope: envelope, fields), let upgrade = newestReduced?.firmwareUpgradeState,
            upgrade.isUpdating || upgrade.forceUpgrade || upgrade.consistencyRequest {
             throw StudioLANCommandError.printerUpdating
+        }
+        if let expectedAlert {
+            try verifyPhoneAlert(expectedAlert)
+            lastPhoneAlertAttempt = expectedAlert.binding.occurrence
         }
         commandSequence = commandSequence < 99_999_999 ? commandSequence + 1 : 30_000
         let sequence = String(commandSequence)
@@ -1049,7 +1056,8 @@ import PrinterFileTransfer
     /// error-dialog close notice): it returns once the command is handed to
     /// the connection.
     func sendControlCommand(_ fields: [String: Any], envelope: String = "print", timeout: TimeInterval = 10,
-                            awaitReply: Bool = true, expectedSession: UUID? = nil, expectedStop: String? = nil) async throws -> [String: Any] {
+                            awaitReply: Bool = true, expectedSession: UUID? = nil, expectedStop: String? = nil,
+                            expectedAlert: StudioPhoneAlertAuthorization? = nil) async throws -> [String: Any] {
         guard expectedSession == nil || expectedSession == generation else { throw StudioLANCommandError.notConnected }
         guard let command = fields["command"] as? String,
               StudioMQTTCodec.appCommandRoutes.contains(envelope + "." + command) else { throw StudioLANCommandError.sendFailed }
@@ -1068,7 +1076,7 @@ import PrinterFileTransfer
         defer { controlCommandInFlight = nil; transport?.requestFullStatus() }
         if !awaitReply { try await sendWithoutReply(fields, envelope: envelope); return [:] }
         let reply: [String: Any]
-        do { reply = try await sendPrinterCommand(fields, envelope: envelope, timeout: timeout, allowRemote: true, expectedSession: expectedSession, expectedStop: expectedStop) }
+        do { reply = try await sendPrinterCommand(fields, envelope: envelope, timeout: timeout, allowRemote: true, expectedSession: expectedSession, expectedStop: expectedStop, expectedAlert: expectedAlert) }
         catch StudioLANCommandError.timeout {
             // With QoS 1 on: the broker's PUBACK says the printer got it.
             throw lastCommandDelivery == true ? StudioFilamentCommandError.receivedUnconfirmed : StudioFilamentCommandError.unconfirmed
@@ -1107,6 +1115,80 @@ import PrinterFileTransfer
             throw StudioProblem.message("The print changed. Nothing was sent.")
         }
         return try await sendControlCommand(fields, expectedSession: current.transportSessionID, expectedStop: expected)
+    }
+
+    /// Neither retained UI values nor a delta with just a repeated error can
+    /// authorize a response. Require the full, same-message error and task.
+    private func observePhoneAlert(report: StudioPrinterJobReport?, raw: [String: PrinterJSON],
+                                   snapshot: StudioPrinterSnapshot, received: TransportReceipt) {
+        guard let task = taskTracker.task, let jobID = task.jobID,
+              ["RUNNING", "PAUSE", "PREPARE"].contains(task.state), snapshot.state == task.state,
+              let error = snapshot.printError, StudioPrinterErrorCode.isActive(error),
+              ["O1C", "O1C2", "O1C2-V2"].contains(snapshot.printerModel ?? ""),
+              endpoint?.serial.uppercased().hasPrefix(StudioHMSDictionary.deviceType) == true else {
+            phoneAlert = nil; return
+        }
+        let same = phoneAlert.map { $0.binding.task == task.fingerprint && $0.binding.error == error
+            && $0.state == task.state && $0.jobAttribute == snapshot.jobAttribute && $0.hms == snapshot.hms } == true
+        if !same { phoneAlert = nil }
+        guard report?.messageKind == .full else { return }
+        guard raw["print_error"]?.integer == error, report?[.jobID] == jobID,
+              report?[.gcodeFile] == task.filename, report?[.state] == task.state else {
+            phoneAlert = nil; return
+        }
+        let binding = StudioPhoneAlertBinding(session: generation, task: task.fingerprint, jobID: jobID,
+                                              error: error, occurrence: phoneAlert?.binding.occurrence ?? UUID())
+        phoneAlert = .init(binding: binding, receivedUptime: received.receivedUptime,
+                           state: task.state, jobAttribute: snapshot.jobAttribute, hms: snapshot.hms)
+    }
+
+    var currentPhoneAlert: StudioPhoneAlertEvidence? {
+        guard canSendControlCommands, identityChangeBlock == nil, let phoneAlert,
+              let task = currentTaskIdentity, phoneAlert.binding.session == generation,
+              phoneAlert.binding.task == task.fingerprint, phoneAlert.state == task.state,
+              newestReduced?.printError == phoneAlert.binding.error,
+              (0..<15).contains(uptime() - phoneAlert.receivedUptime) else { return nil }
+        return phoneAlert
+    }
+
+    var phoneAlertResponses: [StudioPhoneAlertResponse] {
+        guard let evidence = currentPhoneAlert, let snapshot = newestReduced,
+              let model = StudioPrinterErrorPresentation(printError: evidence.binding.error,
+                                                         dictionary: .bundled) else { return [] }
+        return StudioPhoneAlertResponse.supported(by: model, snapshot: snapshot)
+    }
+
+    private func verifyPhoneAlert(_ authorization: StudioPhoneAlertAuthorization) throws {
+        guard !Task.isCancelled, authorization.isSelected(), let current = currentPhoneAlert,
+              current.binding == authorization.binding, current.receivedUptime > authorization.after,
+              phoneAlertResponses.contains(authorization.response),
+              lastPhoneAlertAttempt != current.binding.occurrence else {
+            throw StudioProblem.message("The printer, print, or warning changed. No response was sent.")
+        }
+    }
+
+    func respondToPhoneAlert(_ response: StudioPhoneAlertResponse, for binding: StudioPhoneAlertBinding,
+                             isSelected: @escaping @MainActor () -> Bool) async throws {
+        let boundary = uptime()
+        let approval = StudioPhoneAlertAuthorization(binding: binding, response: response,
+                                                      after: boundary, isSelected: isSelected)
+        guard isSelected(), currentPhoneAlert?.binding == binding,
+              phoneAlertResponses.contains(response), lastPhoneAlertAttempt != binding.occurrence else {
+            throw StudioProblem.message("This warning can no longer be answered here.")
+        }
+        refreshInventoryForSync()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while let current = currentPhoneAlert, current.binding == binding, isSelected(),
+              current.receivedUptime <= boundary, !Task.isCancelled, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try verifyPhoneAlert(approval)
+        let fields = response == .resume ? StudioPrinterErrorCommand.hmsResume(printError: binding.error, jobID: binding.jobID)
+            : StudioPrinterErrorCommand.hmsStop(printError: binding.error, jobID: binding.jobID)
+        let reply = try await sendControlCommand(fields, expectedSession: binding.session, expectedAlert: approval)
+        guard generation == binding.session, isSelected(), response.acknowledges(reply, binding: binding) else {
+            throw StudioProblem.message("The response was not confirmed. Check the printer’s screen.")
+        }
     }
 
     /// Reads the printer's flow-dynamics table (read-only query).
@@ -1243,7 +1325,7 @@ import PrinterFileTransfer
 
     func connect(name: String, host: String, serial: String, accessCode: String, remember: Bool) -> Bool {
         guard !setupRecoveryRequired else { message = setupRecoveryError.localizedDescription; return false }
-        let serial = serial.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let serial = serial.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let code: String
@@ -1607,7 +1689,7 @@ import PrinterFileTransfer
             backgroundFullReceipt = nil
             invalidateObservedH2CEvidence()
             clearLoadedFilamentEvidence()
-            taskTracker.reset()
+            taskTracker.reset(); phoneAlert = nil
             if skipObjectsObservation != nil { skipObjectsObservation = nil }
             jobTrace?.record(report: nil, marker: traceRejection(error),
                 receivedAt: receipt.receivedAt, receivedUptime: receipt.receivedUptime)
@@ -1674,6 +1756,11 @@ import PrinterFileTransfer
                 serialSHA256: serialSHA256(endpoint.serial), receivedAt: receipt.receivedAt,
                 receivedUptime: receipt.receivedUptime)
         } else { taskTracker.reset() }
+        if !h2cReceiptAccepted || taskTracker.task == nil { phoneAlert = nil }
+        else if report.tree?["print"]?.object?["command"]?.text == "push_status", let update = result.update {
+            observePhoneAlert(report: result.jobReport, raw: report.tree?["print"]?.object ?? [:],
+                              snapshot: update.snapshot, received: receipt)
+        }
         let skip = h2cReceiptAccepted
             ? StudioSkipObjectsContext.updated(skipObjectsObservation, root: report.tree ?? [:],
                                                task: taskTracker.task, receipt: receipt) : nil
@@ -2356,7 +2443,8 @@ extension StudioDeviceStore {
     /// This iPad has proved its printer's access code on its own connection: connected now, with
     /// the code it saved. Only then may a v3 pairing hand the printer to the Mac. No Keychain read.
     var canHandOffPrinter: Bool {
-        phase == .connected && !setupRecoveryRequired && savedAccessCodeAvailable && endpoint != nil && activeAccessCode != nil
+        phase == .connected && !setupRecoveryRequired && savedAccessCodeAvailable && activeAccessCode != nil &&
+            endpoint.map { StudioPairingV3.validSerial($0.serial) } == true
     }
 
     /// The printer and its proved code for the Mac, or nil when the code is not proved. The code

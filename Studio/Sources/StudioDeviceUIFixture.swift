@@ -15,10 +15,11 @@ import Combine
 /// an exact built-in fixture name are both required. No file paths, credentials,
 /// network connection, or user documents can supply a fixture.
 enum StudioDeviceUIFixture {
+    static let phoneAlertAck = "phase3-alert-ack"
     static let names = ["monitoring", "monitoring-expiring", "unknown", "sync", "task-controls"] + delayedSyncNames + motionFixtureNames + dropdownFixtureNames + phase3Names
     private static var phase3Names: [String] {
         #if targetEnvironment(simulator)
-        return ["phase3-printing", "phase3-overnight-printing", "phase3-paused", "phase3-idle", "phase3-finished", "phase3-remote-printing", "phase3-storage-endpoint", "saved-no-report", "phone-awaiting-report", "phone-printer-rejected", "first-local-setup"]
+        return ["phase3-alert", phoneAlertAck, "phase3-printing", "phase3-overnight-printing", "phase3-paused", "phase3-idle", "phase3-finished", "phase3-remote-printing", "phase3-storage-endpoint", "saved-no-report", "phone-awaiting-report", "phone-printer-rejected", "first-local-setup"]
         #else
         return []
         #endif
@@ -80,7 +81,8 @@ enum StudioDeviceUIFixture {
         let checksDryingReplies = name == "filament" &&
             (environment["STUDIO_UI_TEST_AMS_HT_DRYING_BLOCK"] == "1" ||
              environment["STUDIO_UI_TEST_AMS_HT_DRYING_CHECKING"] == "1")
-        let expires = name == "monitoring-expiring" || name == "task-controls" || name == "dropdown-stream" || checksDryingReplies
+        let expires = name == "monitoring-expiring" || name == "task-controls" || name == "dropdown-stream"
+            || name == phoneAlertAck || checksDryingReplies
         let clock: @Sendable () -> StudioDeviceStore.TransportReceipt = {
             expires ? .init(receivedAt: Date(), receivedUptime: ProcessInfo.processInfo.systemUptime)
                 : .init(receivedAt: fixtureDate, receivedUptime: 0)
@@ -89,14 +91,14 @@ enum StudioDeviceUIFixture {
             makeTransport: { StudioDeviceFixtureTransport(name: name == "monitoring-expiring" ? "monitoring" : name) },
             uptime: { clock().receivedUptime }, date: { clock().receivedAt }, receiptClock: clock,
             modelHistory: modelHistory)
-        _ = store.connect(name: "Studio test printer", host: "192.168.1.20", serial: "STUDIOTEST0001",
+        _ = store.connect(name: "Studio test printer", host: "192.168.1.20", serial: ["phase3-alert", phoneAlertAck].contains(name) ? "31BTEST000001" : "STUDIOTEST0001",
                       accessCode: "synthetic-ui-fixture", remember: true)
         return store
     }
 
     #if targetEnvironment(simulator)
     @MainActor static let savedNoReportEvidence = StudioSavedNoReportFixtureEvidence()
-    @MainActor static let phoneAwaitingReportEvidence = StudioSavedNoReportFixtureEvidence()
+    @MainActor static let phoneTransportEvidence = StudioSavedNoReportFixtureEvidence()
 
     /// STUDIO_UI_TEST_SECOND_PRINTER=1: a second synthetic printer, for the printer menu.
     static let additionalID = UUID(uuidString: "00000000-0000-0000-0000-0000000000B2")!
@@ -422,8 +424,8 @@ enum StudioDeviceUIFixture {
     #endif
 
     #if targetEnvironment(simulator)
-    /// Phase 3 layout reports keep their clock frozen. Every value is synthetic;
-    /// missing speed remains missing and no real endpoint supplies any fields.
+    /// Every field is synthetic. The acknowledgment scenario republishes this
+    /// same paused job when the app requests fresh status.
     static func phase3Report(_ name: String) -> Data {
         let idle = name == "phase3-idle" || name == "phase3-finished"
         var body = try! JSONSerialization.jsonObject(with: idle ? motionIdle : Data(monitoring.utf8)) as! [String: Any]
@@ -441,6 +443,13 @@ enum StudioDeviceUIFixture {
             report["mc_remaining_time"] = Int(ceil(finish.timeIntervalSince(now) / 60))
             report["layer_num"] = 9864
             report["total_layer_num"] = 12000
+        }
+        if name == "phase3-alert" || name == phoneAlertAck {
+            report["gcode_state"] = "PAUSE"
+            report["printer_type"] = "O1C2"
+            report["print_error"] = 0x0300_8016
+            report["job_attr"] = 0
+            report["hms"] = []
         }
         if name == "phase3-paused" { report["gcode_state"] = "PAUSE" }
         if name == "phase3-finished" {
@@ -500,6 +509,13 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
     private var fixtureGeneration = UUID()
     private var useFixtureLimiter: Bool { ProcessInfo.processInfo.environment["STUDIO_UI_TEST_STATUS_LIMITER"] == "p1" }
     init(name: String) { self.name = name }
+    #if targetEnvironment(simulator)
+    private var pairingSetup: StudioSetupBundle?
+    convenience init(pairingSetup: StudioSetupBundle) {
+        self.init(name: "phase3-idle")
+        self.pairingSetup = pairingSetup
+    }
+    #endif
     var usesRemoteAccess: Bool {
         #if targetEnvironment(simulator)
         return name == "phase3-remote-printing"
@@ -521,6 +537,11 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
 
     func connect(host: String, serial: String, accessCode: String, event: @escaping @Sendable (StudioLANEvent) -> Void) {
         #if targetEnvironment(simulator)
+        if let expected = pairingSetup,
+           host != expected.printer.host || serial != expected.printer.serial || accessCode != expected.accessCode {
+            event(.failed("The simulated printer rejected the connection."))
+            return
+        }
         // Even an accidental reconnect cannot turn this identity-only fixture
         // into a telemetry connection or construct a real network transport.
         if name == "phase3-storage-endpoint" || name == "saved-no-report" { return }
@@ -536,7 +557,7 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
         if name == "phone-awaiting-report" {
             // Frozen clock, fake transport, and deliberately no full report.
             // Opening Connection must not restart this session or send a command.
-            Task { @MainActor in StudioDeviceUIFixture.phoneAwaitingReportEvidence.recordConnection() }
+            Task { @MainActor in StudioDeviceUIFixture.phoneTransportEvidence.recordConnection() }
             return
         }
         #endif
@@ -544,6 +565,10 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
         if name != "unknown" { event(.message(Data(StudioDeviceUIFixture.version.utf8))) }
         #if targetEnvironment(simulator)
         if name.hasPrefix("phase3-") {
+            if name == StudioDeviceUIFixture.phoneAlertAck {
+                printEvent = event
+                Task { @MainActor in StudioDeviceUIFixture.phoneTransportEvidence.recordConnection() }
+            }
             event(.message(StudioDeviceUIFixture.phase3Report(name)))
             return
         }
@@ -613,7 +638,21 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
     #if targetEnvironment(simulator)
     func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) {
         if name == "phone-awaiting-report" {
-            Task { @MainActor in StudioDeviceUIFixture.phoneAwaitingReportEvidence.recordAttempt(); completion(false) }
+            Task { @MainActor in StudioDeviceUIFixture.phoneTransportEvidence.recordAttempt(); completion(false) }
+            return
+        }
+        if name == StudioDeviceUIFixture.phoneAlertAck {
+            Task { @MainActor in StudioDeviceUIFixture.phoneTransportEvidence.recordAttempt() }
+            guard let printEvent, let envelope = try? JSONDecoder().decode([String: [String: String]].self, from: json),
+                  envelope.count == 1, let body = envelope["print"], let sequence = body["sequence_id"],
+                  UInt32(sequence) != nil, let command = body["command"], command == "resume",
+                  let job = body["job_id"], job == "37", let error = body["err"], error == String(0x0300_8016),
+                  body["param"] == "reserve", body.count == 5 else { completion(false); return }
+            let reply = ["print": ["command": command, "sequence_id": sequence, "result": "success",
+                                   "job_id": job, "err": error]]
+            guard let data = try? JSONEncoder().encode(reply) else { completion(false); return }
+            completion(true)
+            printEvent(.message(data))
             return
         }
         if name == "saved-no-report" {
@@ -666,6 +705,10 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
     }
     private func publishFullStatus(interactive: Bool) {
         #if targetEnvironment(simulator)
+        if name == StudioDeviceUIFixture.phoneAlertAck {
+            printEvent?(.message(StudioDeviceUIFixture.phase3Report(name)))
+            return
+        }
         if name == "dropdown-stream" {
             let id = taskFixtureID
             Task { @MainActor in StudioDeviceUIFixture.publishDropdownReport(id: id) }

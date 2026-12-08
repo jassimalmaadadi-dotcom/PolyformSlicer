@@ -49,6 +49,10 @@ final class StudioComputerDiscoveryTests: XCTestCase {
         XCTAssertNil(decode(valid, service: String(repeating: "b", count: 32)))
     }
     func testCodeInputRetainsLeadingZerosAndNormalizesDecimalKeyboardDigits() {
+        XCTAssertEqual(StudioPairingCodeEntry.keyboardDigits("００１ ２３４"), "001234")
+        XCTAssertEqual(StudioPairingCodeEntry.keyboardDigits("0000"), "0000")
+        XCTAssertNil(StudioPairingCodeEntry.keyboardDigits("12345678"))
+        XCTAssertNil(StudioPairingCodeEntry.keyboardDigits("123abc"))
         XCTAssertEqual(StudioPairingCodeEntry.normalized("00 0012"), "000012")
         XCTAssertEqual(StudioPairingCodeEntry.normalized("٠٠١٢٣٤"), "001234")
         XCTAssertEqual(StudioPairingCodeEntry.normalized("1234567"), "123456")

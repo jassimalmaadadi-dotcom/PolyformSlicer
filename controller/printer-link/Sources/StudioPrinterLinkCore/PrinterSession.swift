@@ -30,12 +30,13 @@ final class TLSPrinterChannel: PrinterChannel {
     private let connection: NWConnection
     private let queue: DispatchQueue
     private let chain = ChainBox()
+    private let trustVerdict = StudioTrustVerdict()
     var verifiedChain: [Data]? { chain.value }
 
     init(host: String, serial: String, queue: DispatchQueue) throws {
         self.queue = queue
         let box = chain
-        let tls = try StudioPrinterTrust.makeTLSOptions(serial: serial) { verified in box.set(verified) }
+        let tls = try StudioPrinterTrust.makeTLSOptions(serial: serial, verdict: trustVerdict) { verified in box.set(verified) }
         let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
         parameters.preferNoProxies = true
         connection = NWConnection(host: NWEndpoint.Host(host), port: 8883, using: parameters)
@@ -48,7 +49,8 @@ final class TLSPrinterChannel: PrinterChannel {
             case .ready: self.onState?(.ready)
             case .failed(let error): self.onState?(.failed(self.classify(error)))
             case .waiting(let error):
-                if case .tls = error { self.onState?(.failed("tls_rejected")) }
+                if self.trustVerdict.rejected { self.onState?(.failed("printer_identity_rejected")) }
+                else if case .tls = error { self.onState?(.failed("tls_rejected")) }
                 else if self.connection.currentPath?.unsatisfiedReason == .localNetworkDenied {
                     self.onState?(.failed("local_network_denied"))
                 }
@@ -72,6 +74,7 @@ final class TLSPrinterChannel: PrinterChannel {
     func cancel() { connection.stateUpdateHandler = nil; connection.cancel() }
 
     private func classify(_ error: NWError) -> String {
+        if trustVerdict.rejected { return "printer_identity_rejected" }
         if case .tls = error { return "tls_rejected" }
         if connection.currentPath?.unsatisfiedReason == .localNetworkDenied { return "local_network_denied" }
         return "printer_unreachable"

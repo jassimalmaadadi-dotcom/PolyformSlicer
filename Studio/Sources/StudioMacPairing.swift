@@ -11,13 +11,13 @@ enum StudioMacPairingWords {
     static let scanWrong = "That didn’t work. Scan the code again."
     static let wrongCode = "That code didn’t work. Check the code on your computer and try again."
     static let newCode = "Your computer has a new code. Type the code it shows now."
-    static let paused = "Your computer paused pairing. Click Show a code on your computer, then type the new code."
-    static let gone = "Your computer is no longer visible. Keep it on and on the same network."
+    static let paused = "Pairing paused. Request a new code in Companion, then enter it on this device."
+    static let gone = "Your computer is no longer visible. Open Companion on the same network and show a new code."
     static let noAnswer = "Your computer stopped answering. Check that it’s on, then try again."
-    static let dialogClosed = "Pairing stopped. Type the new code on your computer to try again."
+    static let dialogClosed = "Pairing stopped. Enter the new code from Companion on this device."
     static let notFinished = "Your computer couldn’t finish setting up. Try again."
     static let printerRefused = "Your printer didn’t accept that code. Check the code on the printer, then try again."
-    static let printerUnreachable = "Your computer can’t reach your printer. Keep both on the same network, then try again."
+    static let printerUnreachable = "Your computer couldn’t verify printer access. Check the message in Companion and make sure the computer and printer are on the same network."
     static let codeNotSaved = "Your computer couldn’t save the printer’s code. Unlock your computer, then try again."
     static var busy: String {
         "Your computer is busy with another " + (StudioDeviceWord.name == "iPhone" ? "device" : "iPad") + ". Try again in a minute."
@@ -275,16 +275,6 @@ enum StudioMacPairingRules {
         Task { @MainActor in
             if generation == currentGeneration { shared.report(reason) }
         }
-    }
-}
-
-/// Where Studio Companion is downloaded from: one value, set at build time (Info.plist
-/// `StudioCompanionDownloadAddress`). Empty until the download page exists; the line is hidden then.
-enum StudioCompanionDownload {
-    static var address: String? {
-        guard let value = Bundle.main.object(forInfoDictionaryKey: "StudioCompanionDownloadAddress") as? String,
-              !value.isEmpty, value.utf8.count <= 80 else { return nil }
-        return value
     }
 }
 

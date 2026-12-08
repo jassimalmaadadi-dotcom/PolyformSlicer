@@ -20,7 +20,7 @@
     {
       "source": "Studio/Sources/StudioPrinterCertificatePolicy.swift",
       "copy": "Sources/StudioPrinterLinkCore/Generated/StudioPrinterCertificatePolicy.swift",
-      "sha256": "86021956d22219b7ecd6e929ea24e5fc8f0f32669527b387300cbbaf8c60e1ae"
+      "sha256": "6224dee597f885f0083a51a26fc4c36db31b60e897037ac98916a7dff864dbb6"
     },
     {
       "source": "Studio/Sources/StudioPairingTransport.swift",

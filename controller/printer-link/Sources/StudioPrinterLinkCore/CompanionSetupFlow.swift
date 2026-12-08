@@ -19,8 +19,8 @@ enum CompanionMobileDevice: String, CaseIterable, Sendable {
     var pairTitle: String { "Pair " + rawValue }
 
     var pairingInstructions: String {
-        let path = self == .ipad ? "Settings → Connection" : "Printer → Set up or Connection"
-        return "On your " + rawValue + ", open " + path + ". Choose Non-local connection or Pair a computer, select this Mac, then enter these six digits."
+        let path = self == .ipad ? "Settings → Printers" : "Tools → Printers"
+        return "On your " + rawValue + ", open " + path + " and tap Connection or your printer."
     }
 }
 
@@ -47,6 +47,14 @@ struct CompanionCodeScreen: Equatable {
     var digits: String?
     var firstSetup: Bool
     var device: CompanionMobileDevice? = nil
+    var printerRecovery: String? = nil
+
+    var instructions: String {
+        if let printerRecovery { return printerRecovery + " Then enter the new six-digit Companion code on your mobile device." }
+        let entry = device?.pairingInstructions ?? "Open Connection in Polyform Slicer on your iPhone or iPad."
+        let proof = firstSetup ? " Connect your printer there with its eight-character LAN access code." : ""
+        return entry + " Choose Non-local connection or Set up non-local access." + proof + " " + CompanionWords.typeCode
+    }
 }
 
 struct CompanionReadyScreen: Equatable {
@@ -420,8 +428,9 @@ extension StudioPairingServerV3: CompanionPairingServing {}
 
     private var codeLine: CompanionCodeScreen.Line { asksToPair ? .pairAgain : .pair }
 
-    private func showCode(line: CompanionCodeScreen.Line? = nil) async {
+    private func showCode(line: CompanionCodeScreen.Line? = nil, printerRecovery: String? = nil) async {
         guard !closed else { return }
+        lastPrinterRecovery = nil
         generation += 1
         let mine = generation
         stopServer()
@@ -450,7 +459,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
             // A fast client can claim the offer as soon as Bonjour advertises it.
             if case let .code(model) = screen, model.line == .claimed { return }
             if screen == .settingUp { return }
-            screen = .code(.init(line: shownLine, digits: digits, firstSetup: firstSetup, device: pairingDevice))
+            screen = .code(.init(line: shownLine, digits: digits, firstSetup: firstSetup, device: pairingDevice, printerRecovery: printerRecovery))
         } catch {
             guard mine == generation else { return }
             showNetworkFailure()
@@ -549,7 +558,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
         let mine = generation
         if let running { screen = .settingUp; _ = await running.value }
         guard mine == generation, await reloadInstalled(), mine == generation else { return }
-        await showCode(line: .tryAgain)
+        await showCode(line: .tryAgain, printerRecovery: lastPrinterRecovery)
     }
 
     /// Reads back what the Mac is set up for. False while an update journal stays open (M7).
@@ -574,6 +583,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
     // MARK: The handoff (§3.4)
 
     private var lastReplySucceeded = false
+    private var lastPrinterRecovery: String?
     private var lastAwayReady = false
     /// The handler that is setting the Mac up now; it can outlive its session (setup cap).
     private var running: Task<StudioPairingServerV3.Reply, Never>?
@@ -582,7 +592,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
                         generation mine: Int) async -> StudioPairingServerV3.Reply {
         guard !closed, mine == generation else { return .failed(.setupFailed) }
         guard !busy else { return .failed(.busy) }
-        busy = true; lastReplySucceeded = false
+        busy = true; lastReplySucceeded = false; lastPrinterRecovery = nil
         let work = Task { await self.setUp(message, progress: progress) }
         running = work
         let reply = await work.value
@@ -677,9 +687,14 @@ extension StudioPairingServerV3: CompanionPairingServing {}
     }
 
     private func check(_ target: CompanionPrinter, _ code: Data) async -> StudioPairingServerV3.Reply? {
-        switch await env.checkPrinter(host: target.host, serial: target.serial, code: code) {
+        let result = await env.checkPrinter(host: target.host, serial: target.serial, code: code)
+        lastPrinterRecovery = result.recovery
+        // Existing v3 mobile clients know the published wire reasons. The Mac shows the exact failure.
+        switch result {
         case .accepted: note("printer_accepted"); return nil
         case .refused: note("printer_refused"); return .failed(.printerRefused)
+        case .reportAccessDenied: note("report_access_denied"); return .failed(.printerUnreachable)
+        case .identityRejected: note("printer_identity_rejected"); return .failed(.printerUnreachable)
         case .unreachable: note("printer_unreachable"); return .failed(.printerUnreachable)
         }
     }
@@ -773,7 +788,7 @@ enum CompanionWords {
     static let pairHeading = "Pair your iPhone or iPad"
     static let pairAgain = "Pair your device again"
     static let tryAgain = "Try pairing again"
-    static let typeCode = "Select this Mac in Polyform Slicer, then enter the six digits."
+    static let typeCode = "Select this Mac and tap these six digits on the mobile keypad."
     static let startingCode = "Getting a pairing code…"
     static let pairing = "Pairing with your device…"
     static let sameWiFi = "Keep your Mac and mobile device on the same local network."

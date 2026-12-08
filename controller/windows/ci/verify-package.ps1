@@ -48,7 +48,7 @@ if ((Get-FileHash (Join-Path $app 'LICENSE')).Hash -ne (Get-FileHash 'LICENSE').
         if ($source -cne $packed) { throw "Project notice does not match the checkout: $($pair[0])" }
     }
 }
-$expectedSource = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-Windows-124.70-source.tar.gz'
+$expectedSource = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-Windows-124.71-source.tar.gz'
 if (!(Get-Content -Raw -LiteralPath (Join-Path $app 'CORRESPONDING-SOURCE.md')).Contains($expectedSource)) {
     throw 'Missing corresponding project source URL'
 }
@@ -63,7 +63,7 @@ foreach ($binary in @($setup, $launcher)) {
     $info = (Get-Item -LiteralPath $binary).VersionInfo
     $version = @($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart) -join '.'
     if ($info.ProductName -cne 'Polyform Slicer Companion') { throw "Incorrect product branding on $binary" }
-    if ($version -ne '0.1.0.12470') { throw "Unexpected Windows file version $version for $binary" }
+    if ($version -ne '0.1.0.12471') { throw "Unexpected Windows file version $version for $binary" }
 }
 $dashboardTest = Join-Path $PSScriptRoot '../tests/test_device_rows.py'
 @'
@@ -106,34 +106,51 @@ if ($nativeX64) {
 
     # Exercise the exact previously published installer and the current staged
     # installer with this runner's original DPAPI identity and synthetic data.
-    $previousSetup = Join-Path $package 'previous-12469-Setup.exe'
-    $previousUrl = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12469/PolyformSlicer-Companion-Windows-x64-Setup.exe'
-    Invoke-WebRequest -Uri $previousUrl -OutFile $previousSetup
-    if ((Get-FileHash $previousSetup).Hash -ne '1891b4577fc2083444ccb8ce3f9c861a0f4fef81a55f144953327091827a8892') {
-        throw 'Unexpected previous Windows release hash'
+    $versions = @(
+        @{ Build = '124.69'; Tag = '12469'; Name = 'PolyformSlicer Companion'; Asset = 'PolyformSlicer-Companion-Windows-x64-Setup.exe'; Hash = '1891b4577fc2083444ccb8ce3f9c861a0f4fef81a55f144953327091827a8892' }
+        @{ Build = '124.70'; Tag = '12470'; Name = 'Polyform Slicer Companion'; Asset = 'Polyform-Slicer-Companion-Windows-x64-Setup.exe'; Hash = 'e93c26ef841682488c8a40fec14372d40b69510f4f5d9a260fe75518862a654d' }
+    )
+    foreach ($prior in $versions) {
+        $previousSetup = Join-Path $package ("previous-" + $prior.Build + "-Setup.exe")
+        $previousUrl = "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.$($prior.Tag)/$($prior.Asset)"
+        Invoke-WebRequest -Uri $previousUrl -OutFile $previousSetup
+        if ((Get-FileHash $previousSetup).Hash -ne $prior.Hash) {
+            throw 'Unexpected previous Windows release hash'
+        }
+        Run-Checked $previousSetup @('/S')
+        $old = Join-Path (Join-Path $env:LOCALAPPDATA Programs) $prior.Name
+        $oldShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) ($prior.Name + '.lnk')
+        $profileReceipt = Join-Path $package 'encrypted-record-hashes.json'
+        & (Join-Path $old 'runtime\python.exe') -I -B "$PSScriptRoot\upgrade_profile.py" $old seed $profileReceipt
+        if ($LASTEXITCODE -ne 0) { throw 'Previous release could not seed its synthetic DPAPI profile' }
+        Write-Host "Installed prior uninstaller digest: $((Get-FileHash (Join-Path $old 'Uninstall.exe')).Hash)"
+        if ($prior.Build -eq '124.70') {
+            $unknown = Join-Path $old 'preserve-this-file.txt'
+            Set-Content -LiteralPath $unknown 'synthetic user file'
+            Run-Checked $setup @('/S') 2
+            if ((Get-ItemPropertyValue $key 'DisplayVersion') -cne 'v0.1 Beta (124.70)' -or !(Test-Path $unknown)) {
+                throw 'Setup modified an unrecognized installation'
+            }
+            Remove-Item -LiteralPath $unknown
+        }
+        Run-Checked $setup @('/S')
+        if ($old -ine $app -and ((Test-Path $oldShortcut) -or (Test-Path (Join-Path $old 'PolyformSlicer Companion.exe')))) {
+            throw 'Upgrade left a legacy shortcut or launcher'
+        }
+        $brandRegistration = Get-ItemProperty $key
+        if ($brandRegistration.DisplayName -cne 'Polyform Slicer Companion' -or $brandRegistration.InstallLocation -cne $app -or $brandRegistration.DisplayVersion -cne 'v0.1 Beta (124.71)') {
+            throw 'The branded installation did not retain the existing registration identity'
+        }
+        $newShortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+        if ($newShortcut.TargetPath -ine $launcher -or (Get-Item $runKey).GetValue('PolyformSlicerCompanion') -cne ('"' + $launcher + '" --startup')) {
+            throw 'The previous login preference or Start shortcut does not launch the new executable'
+        }
+        & $bundled -I -B "$PSScriptRoot\upgrade_profile.py" $app verify $profileReceipt
+        if ($LASTEXITCODE -ne 0) { throw 'Encrypted profile migration check failed' }
+        Run-Checked (Join-Path $app 'Uninstall.exe') @('/S')
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Test-Path $app) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        Write-Host "$($prior.Build) to 124.71 installation, shortcut, login and DPAPI continuity passed"
     }
-    Run-Checked $previousSetup @('/S')
-    $old = Join-Path $env:LOCALAPPDATA 'Programs\PolyformSlicer Companion'
-    $oldShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'PolyformSlicer Companion.lnk'
-    $profileReceipt = Join-Path $package 'encrypted-record-hashes.json'
-    & (Join-Path $old 'runtime\python.exe') -I -B "$PSScriptRoot\upgrade_profile.py" $old seed $profileReceipt
-    if ($LASTEXITCODE -ne 0) { throw 'Previous release could not seed its synthetic DPAPI profile' }
-    Write-Host "Installed prior uninstaller digest: $((Get-FileHash (Join-Path $old 'Uninstall.exe')).Hash)"
-    Run-Checked $setup @('/S')
-    if ((Test-Path $oldShortcut) -or (Test-Path (Join-Path $old 'PolyformSlicer Companion.exe'))) {
-        throw 'Upgrade left a legacy shortcut or launcher'
-    }
-    $brandRegistration = Get-ItemProperty $key
-    if ($brandRegistration.DisplayName -cne 'Polyform Slicer Companion' -or $brandRegistration.InstallLocation -cne $app) {
-        throw 'The branded installation did not retain the existing registration identity'
-    }
-    $newShortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-    if ($newShortcut.TargetPath -ine $launcher -or (Get-Item $runKey).GetValue('PolyformSlicerCompanion') -cne ('"' + $launcher + '" --startup')) {
-        throw 'The previous login preference or Start shortcut does not launch the new executable'
-    }
-    & $bundled -I -B "$PSScriptRoot\upgrade_profile.py" $app verify $profileReceipt
-    if ($LASTEXITCODE -ne 0) { throw 'Encrypted profile migration check failed' }
-    Run-Checked (Join-Path $app 'Uninstall.exe') @('/S')
-    Write-Host '124.69 to 124.70 upgrade, branding, registry, login, and DPAPI continuity passed'
 
 }

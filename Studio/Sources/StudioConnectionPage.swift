@@ -671,6 +671,12 @@ enum StudioPairingCodeEntry {
         }.joined().prefix(6))
     }
     static func isComplete(_ code: String) -> Bool { code.count == 6 && code.utf8.allSatisfy { (48...57).contains($0) } }
+
+    static func keyboardDigits(_ text: String) -> String? {
+        let digits = text.filter { !$0.isWhitespace }
+        guard digits.count <= 6, digits.allSatisfy({ $0.isNumber && (0...9).contains($0.wholeNumberValue ?? -1) }) else { return nil }
+        return normalized(digits)
+    }
 }
 
 enum StudioConnectionPresentation {
@@ -768,6 +774,8 @@ struct StudioConnectionAutomatic: View {
     @State private var code = ""
     @State private var pairing = false
     @State private var manualCodeEntry = true
+    @State private var showsCodeField = false
+    @FocusState private var codeFieldFocused: Bool
     @State private var enteredByScan = false
     @State private var scanToken = UUID()
     @State private var scanRequest: StudioPairingScanRequest?
@@ -837,8 +845,8 @@ struct StudioConnectionAutomatic: View {
     /// This iPad pairs a Mac again (or a Mac that is set up): the Mac shows a code after one click.
     private var pairsAgain: Bool { macShortcut || controller.configuration != nil || route != nil || pairAgain.reason != nil }
     private var usesComputerPrinter: Bool {
-        macShortcut || (pairsMac && device.endpoint != nil && !device.canHandOffPrinter && !fixturePrinterProven &&
-                         selected?.version == 3 && selected?.isReady == true)
+        selected?.version == 3 && selected?.isReady == true &&
+            (macShortcut || (pairsMac && device.endpoint != nil && !device.canHandOffPrinter && !fixturePrinterProven))
     }
     private var codeEnabled: Bool {
         StudioMacPairingRules.codeEnabled(selected: selected, printerProven: device.canHandOffPrinter || fixturePrinterProven,
@@ -865,7 +873,7 @@ struct StudioConnectionAutomatic: View {
             if showsStatus || showsDirectStatus { status } else if findsFirst { find } else { setup }
             #if targetEnvironment(simulator)
             if let fixture = StudioPhoneReceivedSetupFixture.current, fixture.owns(device: device, controller: controller) {
-                Text(fixture.saved ? "Setup saved in memory; no transport started." : "Received setup has not been saved.")
+                Text(fixture.saved ? fixture.savedDescription : "Received setup has not been saved.")
                     .studioFont(.footnote)
                     .accessibilityIdentifier(fixture.saved ? "phone.received.setup.saved" : "phone.received.setup.unsaved")
             }
@@ -896,6 +904,9 @@ struct StudioConnectionAutomatic: View {
             searchWatch?.cancel(); vanishWatch?.cancel()
         }
         .onChange(of: discovery.computers) { _, computers in computersChanged(computers) }
+        #if targetEnvironment(simulator)
+        .onChange(of: code.count) { _, count in discovery.loseFixtureSession(after: count) }
+        #endif
         // One printer found: it is the one.
         .onChange(of: finder.searching) { _, searching in
             if !searching, findsFirst, way != nil, !choseDifferentPrinter, chosenPrinter == nil, finder.found.count == 1 { pick(finder.found[0]) }
@@ -932,12 +943,16 @@ struct StudioConnectionAutomatic: View {
                 StudioConnectionWayCard(way: option) { choose(way: option) }
             }
         }
+        StudioCompanionDownloadLink()
     }
 
     @ViewBuilder private var homeFind: some View {
+        if way == .homeAndAway { StudioCompanionDownloadLink() }
         if !StudioPhoneLaunch.isPhone, let way { StudioConnectionWayDiagram(way: way) }
         StudioConnectionHeading(title: "Set up your printer",
-            detail: "Select your printer and enter the 8-character access code from its screen.")
+            detail: way == .homeAndAway
+                ? "Enter the printer’s eight-character LAN access code first. Once it connects, enter the six-digit code from Companion on the next screen."
+                : "Select your printer and enter the 8-character access code from its screen.")
         StudioConnectionCard {
             ForEach(Array(finder.found.enumerated()), id: \.element.id) { index, printer in
                 if index > 0 { StudioConnectionDivider() }
@@ -957,7 +972,7 @@ struct StudioConnectionAutomatic: View {
         }
         if chosenPrinter != nil { printerCode }
         HStack(spacing: StudioSpace.x24) {
-            Button("Back") { way = nil; chosenPrinter = nil; accessCode = "" }
+            Button("Back") { way = nil; chosenPrinter = nil; accessCode = ""; message = nil }
                 .foregroundStyle(StudioColor.textSecondary)
                 .frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
                 .accessibilityIdentifier("setup.way.back")
@@ -1070,6 +1085,7 @@ struct StudioConnectionAutomatic: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
                     .font(.system(.body, design: .monospaced))
                     .focused($codeFocused).submitLabel(.go).onSubmit { connectPrinter() }
+                    .onChange(of: accessCode) { _, _ in if !connectingPrinter { message = nil } }
                     .accessibilityLabel("8-character printer access code").accessibilityIdentifier("setup.find.code")
             }
             .padding(.horizontal, 18).frame(minHeight: 62)
@@ -1096,7 +1112,11 @@ struct StudioConnectionAutomatic: View {
         guard !device.isBusy, let chosenPrinter, accessCode.trimmingCharacters(in: .whitespaces).count == 8 else { return }
         message = nil
         #if targetEnvironment(simulator)
-        if way == .homeAndAway, ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:)) != nil {
+        let fixture = StudioPhoneReceivedSetupFixture.current
+        let verifiesDiscoveredPrinter = fixture?.owns(device: device, controller: controller) == true
+            && StudioPhoneReceivedSetupFixture.verifiesDiscoveredPrinter
+        if way == .homeAndAway, !verifiesDiscoveredPrinter,
+           ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:)) != nil {
             // Screen tests never connect: the printer counts as proved and the Mac's steps follow.
             fixturePrinterProven = true; Self.fixtureProven = true
             codeFocused = false; accessCode = ""; finder.stop(); openMacSteps(); return
@@ -1107,6 +1127,8 @@ struct StudioConnectionAutomatic: View {
             accessCode: accessCode.trimmingCharacters(in: .whitespaces), remember: true) {
             connectingPrinter = true; codeFocused = false; accessCode = ""; finder.stop()
             if way == .homeAndAway { awayAfterPrinter = true } else { discovery.stop() }
+        } else {
+            message = device.message
         }
     }
 
@@ -1130,10 +1152,7 @@ struct StudioConnectionAutomatic: View {
         }
         StudioConnectionHeading(title: StudioMacPairingWords.title,
             detail: pairsMac || pairsAgain ? StudioMacPairingWords.againDetail : StudioMacPairingWords.firstDetail)
-        if !pairsAgain, let address = StudioCompanionDownload.address {
-            Text(address).studioFont(.body, weight: .medium).foregroundStyle(StudioColor.accentText)
-                .textSelection(.enabled).accessibilityIdentifier("pairing.download")
-        }
+        StudioCompanionDownloadLink()
         if blocked {
             Text(recoveryError.localizedDescription).studioFont(.body).foregroundStyle(StudioColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("setup.recovery")
@@ -1269,7 +1288,20 @@ struct StudioConnectionAutomatic: View {
             stepTitle(scan ? "Scan the code" : StudioPhoneLaunch.isPhone ? StudioMacPairingWords.codeTitle : "Enter the 6-digit Companion code")
             if selected != nil && !enabled {
                 stepDetail(StudioMacPairingWords.printerFirst).accessibilityIdentifier("pairing.printerFirst")
-                if device.endpoint != nil && device.savedAccessCodeAvailable && !blocked {
+                if let endpoint = device.endpoint, !StudioPairingV3.validSerial(endpoint.serial) {
+                    stepDetail("This printer’s serial format supports a local connection only.")
+                } else if !blocked {
+                    stepDetail("The six-digit keypad opens after this device verifies the printer’s eight-character LAN access code. On Windows, you can also use Find a printer in Companion, then show a new pairing code.")
+                    Button("Set up printer on this device") {
+                        way = .homeAndAway
+                        openManual()
+                    }
+                    .foregroundStyle(StudioColor.accentText)
+                    .frame(minHeight: StudioSize.minimumTarget)
+                    .disabled(applying || device.isBusy)
+                    .accessibilityIdentifier("pairing.setupPrinter")
+                }
+                if let endpoint = device.endpoint, StudioPairingV3.validSerial(endpoint.serial), device.savedAccessCodeAvailable && !blocked {
                     Button("Reconnect to saved printer", action: checkConnection)
                         .frame(minHeight: StudioSize.minimumTarget)
                         .disabled(applying || device.isBusy)
@@ -1284,8 +1316,22 @@ struct StudioConnectionAutomatic: View {
                 } else if scan {
                     StudioPairingScanActions(scan: openScanner, manual: showManualCode).padding(.top, 10).studioErased()
                 } else {
-                    codeBoxes.padding(.top, 10)
-                    keypad.padding(.top, 12)
+                    if showsCodeField {
+                        TextField("Six-digit Companion code", text: Binding(get: { code }, set: editPairingCode))
+                            .keyboardType(.numberPad).textFieldStyle(.roundedBorder)
+                            .focused($codeFieldFocused).onAppear { codeFieldFocused = true }
+                            .accessibilityLabel("Six-digit Companion code")
+                            .accessibilityHint("The sixth digit submits the code to the selected computer.")
+                            .accessibilityIdentifier("pairing.codeField")
+                        Button("Use the number buttons") { showsCodeField = false; keypadFocused = true }
+                            .frame(minHeight: StudioSize.minimumTarget)
+                    } else {
+                        codeBoxes.padding(.top, 10).onTapGesture { showsCodeField = true }
+                        Button("Type the six-digit code") { showsCodeField = true }
+                            .frame(minHeight: StudioSize.minimumTarget)
+                            .accessibilityIdentifier("pairing.typeCode")
+                        keypad.padding(.top, 12)
+                    }
                     if selected?.version == 3 {
                         Button("Scan a QR code instead", action: openScanner)
                             .foregroundStyle(StudioColor.accentText)
@@ -1296,10 +1342,10 @@ struct StudioConnectionAutomatic: View {
                 }
             }
         }
-        .opacity(enabled || dialogs.stage == .settingUp || device.savedAccessCodeAvailable ? 1 : 0.5)
-        .focusable(enabled && !pairing && !scan).focused($keypadFocused).focusEffectDisabled()
+        .opacity(selected != nil || dialogs.stage == .settingUp ? 1 : 0.5)
+        .focusable(enabled && !pairing && !scan && !showsCodeField).focused($keypadFocused).focusEffectDisabled()
         .onKeyPress { press in
-            guard !usesScanEntry else { return .ignored }
+            guard !usesScanEntry && !showsCodeField else { return .ignored }
             if press.key == .delete { removeDigit(); return .handled }
             guard let digit = press.characters.first?.wholeNumberValue, press.characters.count == 1 else { return .ignored }
             enter(digit); return .handled
@@ -1535,6 +1581,12 @@ struct StudioConnectionAutomatic: View {
             if failedHint == hint { message = StudioMacPairingWords.newCode }
             return
         }
+        // A computer can finish its own printer setup while this screen is open.
+        // Refresh the selected record and invalidate digits/scans from its previous state.
+        if let selected, !pairing, let current = computers.first(where: { $0.id == selected.id }), current != selected {
+            choose(computers.filter { $0.id == selected.id }.count == 1 ? current : nil)
+            return
+        }
         if let selected, !pairing, !computers.contains(where: { $0.id == selected.id }) {
             let failed = failedHint != nil && failedHint == selected.macHint
             if let next = StudioMacPairingRules.successor(of: selected, in: computers) {
@@ -1567,8 +1619,18 @@ struct StudioConnectionAutomatic: View {
     private func choose(_ computer: StudioDiscoveredComputer?) {
         let scanning = scanRequest != nil || acceptedScan != nil
         invalidateScan(); manualCodeEntry = true; enteredByScan = false
-        selected = computer; code = ""; message = scanning ? StudioMacPairingWords.scanExpired : nil
+        selected = computer; code = ""; showsCodeField = false; message = scanning ? StudioMacPairingWords.scanExpired : nil
         keypadFocused = computer != nil
+    }
+
+    private func editPairingCode(_ text: String) {
+        guard selected != nil, codeEnabled, !pairing, dialogs.stage == .idle,
+              let digits = StudioPairingCodeEntry.keyboardDigits(text) else { return }
+        enteredByScan = false; code = digits; message = nil
+        if StudioPairingCodeEntry.isComplete(code) {
+            codeFieldFocused = false; showsCodeField = false
+            pair()
+        }
     }
 
     private func enter(_ digit: Int) {
@@ -1720,6 +1782,9 @@ struct StudioConnectionAutomatic: View {
             } else if outcome == "saved", let fixture = StudioPhoneReceivedSetupFixture.current,
                       fixture.owns(device: device, controller: controller) {
                 dialogs.stage = .idle
+                if code != "381042" {
+                    failedHint = computer.macHint; message = StudioMacPairingWords.wrongCode; return
+                }
                 let handoff = device.handoffPrinter()
                 guard usesComputerPrinter || handoff != nil else { message = StudioMacPairingWords.printerFirst; return }
                 do { try acceptV3(fixture.setup, printer: usesComputerPrinter ? nil : handoff, allowNewMac: false, token: token) }
@@ -1836,7 +1901,7 @@ struct StudioConnectionManual: View {
 
     private func foundRow(_ printer: StudioPrinterFinder.Found) -> some View {
         let ending = String(printer.serial.suffix(4))
-        let picked = serial.trimmingCharacters(in: .whitespaces).uppercased() == printer.serial && host == printer.host
+        let picked = serial.trimmingCharacters(in: .whitespaces) == printer.serial && host == printer.host
         return Button { use(printer) } label: {
             HStack(spacing: 14) {
                 Image(systemName: "printer").font(.system(size: 20)).foregroundStyle(StudioColor.textSecondary)
@@ -1899,7 +1964,7 @@ struct StudioConnectionManual: View {
                 }
                 StudioConnectionDivider()
                 field("Serial number", hint: serial.isEmpty || serialLooksValid ? nil : "Letters and numbers only", hintID: "device.hint.number") {
-                    TextField("On the printer’s screen or its label", text: $serial).textInputAutocapitalization(.characters)
+                    TextField("Enter exactly as shown on the printer", text: $serial).textInputAutocapitalization(.never)
                         .autocorrectionDisabled().accessibilityLabel("Serial number").accessibilityIdentifier("device.serial")
                         .focused($focused, equals: .serial).submitLabel(.go).onSubmit { connect() }
                 }
@@ -1993,7 +2058,7 @@ struct StudioConnectionManual: View {
     @State private var replacesSavedCode = false
 
     private var hasSavedCode: Bool {
-        device.savedAccessCodeAvailable && serial.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == device.endpoint?.serial
+        device.savedAccessCodeAvailable && serial.trimmingCharacters(in: .whitespacesAndNewlines) == device.endpoint?.serial
     }
 
     private func field<Content: View>(_ title: String, hint: String?, hintID: String, @ViewBuilder content: () -> Content) -> some View {
@@ -2195,6 +2260,7 @@ private struct StudioPhonePairingKeypad: View {
 
     lazy var device = StudioDeviceStore(credentials: printerCredentials, endpoints: endpoints, makeTransport: { [weak self] in
         self?.transportRequests += 1
+        if Self.verifiesDiscoveredPrinter, let setup = self?.setup { return StudioDeviceFixtureTransport(pairingSetup: setup) }
         if Self.beginsWithLocalPrinter { return StudioDeviceFixtureTransport(name: "phase3-idle") }
         return StudioUnavailableAutomaticTransport()
     }, setupRecovery: marker, modelHistory: modelHistory)
@@ -2208,14 +2274,22 @@ private struct StudioPhonePairingKeypad: View {
         ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SAVED_LOCAL_UPGRADE"] == "1"
     }
 
+    static var verifiesDiscoveredPrinter: Bool {
+        StudioDeviceUIFixture.activeName == "first-local-setup"
+    }
+
     static var startsWithReceivedSetup: Bool {
         StudioPhoneLaunch.isPhone && ProcessInfo.processInfo.environment["STUDIO_UI_TEST_PHONE_RECEIVED_SETUP"] == "1"
+    }
+
+    private static var guidedCompanion: Bool {
+        ProcessInfo.processInfo.environment["STUDIO_UI_TEST_GUIDED_COMPANION"] == "1"
     }
 
     static func makeIfRequested(session: UUID?, modelHistory: StudioModelRestrictionHistory) -> StudioPhoneReceivedSetupFixture? {
         let environment = ProcessInfo.processInfo.environment
         guard let session, environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:)) == session,
-              startsWithReceivedSetup || beginsWithLocalPrinter || environment["STUDIO_UI_TEST_GUIDED_COMPANION"] == "1" else { return nil }
+              startsWithReceivedSetup || beginsWithLocalPrinter || guidedCompanion else { return nil }
         if let current, current.session == session { return current }
         do {
             let fixture = try StudioPhoneReceivedSetupFixture(session: session, modelHistory: modelHistory)
@@ -2240,6 +2314,10 @@ private struct StudioPhonePairingKeypad: View {
         self.device === device && self.controller === controller
     }
 
+    var savedDescription: String {
+        transportRequests == 0 ? "Setup saved in memory; no transport started." : "Setup saved in memory after a simulated printer connection."
+    }
+
     var saved: Bool {
         do {
             let storedPrinter = try endpoints.read(), storedController = try ledger.read()
@@ -2249,7 +2327,8 @@ private struct StudioPhonePairingKeypad: View {
             return device.endpoint == setup.printer && controller.configuration == setup.controller.configuration &&
                 storedPrinter == setup.printer && storedController.configuration == setup.controller.configuration &&
                 storedCode == setup.accessCode && storedToken == setup.controller.token && routes.value == setup.remote &&
-                storedRecord == expectedRecord && marker.marker == nil && transportRequests == (Self.beginsWithLocalPrinter ? 1 : 0) && controllerRequests == 0
+                storedRecord == expectedRecord && marker.marker == nil &&
+                transportRequests == (Self.beginsWithLocalPrinter || Self.verifiesDiscoveredPrinter ? 1 : 0) && controllerRequests == 0
         } catch { return false }
     }
 
@@ -2263,20 +2342,29 @@ private struct StudioPhonePairingKeypad: View {
     private static func payload() throws -> [String: Any] {
         let cert = Data(base64Encoded: "MIIDBTCCAe2gAwIBAgIJAPYeWqrx3ZNVMA0GCSqGSIb3DQEBCwUAMBoxGDAWBgNVBAMMD2NvbnRyb2xsZXIudGVzdDAeFw0yNjEwMTMwODE5NDBaFw0yNjEwMjAwODE5NDBaMBoxGDAWBgNVBAMMD2NvbnRyb2xsZXIudGVzdDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAK8f44XgAqSm0cxNBBd4eSwh2mUY1w2xT34zYVLnuf4yk7gbpoHKHa4O8LcTtuUag9Nc7AKVEeIbea753SOss6dku/pEGSvKdc7rhBedRYtbz13a9EcI3GtZcB4Rg1h/0w4/+gT4c0bHxlOVNmsvxeG5O1G3tBiyUlHI1TqV87SMHDWkTekhJJ3YlZa7N+ynVp3wouzdAZWxY6+iFTREyj9RCbez9evYcE5qaY6MEwbG/uKh3BR2U1wmACQyQf1H9aAmiowEGvzAwxGf/+aziOrxZ0Uiv+QczrfN0fG/W+KFWhBJmabUcczt+GNqmaqUM4K6fko6uOFjgWEtPWuJax0CAwEAAaNOMEwwGgYDVR0RBBMwEYIPY29udHJvbGxlci50ZXN0MBMGA1UdJQQMMAoGCCsGAQUFBwMBMAsGA1UdDwQEAwIFoDAMBgNVHRMBAf8EAjAAMA0GCSqGSIb3DQEBCwUAA4IBAQB0QtSsAXX2qLGHair7NIBLkqKvU6/GZZmcs4y1nnlfIdc71blpZaoDGqVKjCXGJszU+oBnRSmX+LT9tNuw3VAKv7rlnaKkH7b9EWTit4gxeTS0S+UOCpWt8rUjjajUFMHNBTXJLBQjKt34YNrwhpjEQet54ibs48FzqWZmMNqpVz2ufEEHj/KIaPKcqyU814g0u7PSCo434R0Vdb1YnF3kXFeNVuSYIbXDoityqTfIrixfOFcNBv6ubMlKZD2JyPUskgL/TN2sOkcE6rccqDPNyawbdGmHwFw7spe/1cGn9tqaJgQxrx6Cl6YJaVnAPlLRvuEINQ0EGLrXQiUpc709")!
         let pin = StudioControllerConfiguration.sha256(cert)
+        let host: String, serial: String
+        if verifiesDiscoveredPrinter {
+            guard let printer = StudioPrinterFinder.testFixture?.first else { throw StudioSetupError.invalidFile }
+            host = printer.host; serial = printer.serial
+        } else {
+            host = "192.168.1.11"; serial = "31BTEST000001"
+        }
         let certificate = "-----BEGIN CERTIFICATE-----\n" + cert.base64EncodedString() + "\n-----END CERTIFICATE-----"
         var remote: [String: Any] = ["schema_version": 2, "proxy_host": "studio.example.com", "proxy_port": 443,
                                      "username": "synthetic-client-0001", "secret": String(repeating: "a", count: 64),
                                      "controller_address": "https://192.168.1.10:9443", "controller_certificate_sha256": pin,
-                                     "printer_host": "192.168.1.11",
-                                     "printer_serial_sha256": StudioControllerConfiguration.sha256(Data("31BTEST000001".utf8))]
-        if beginsWithLocalPrinter {
+                                     "printer_host": host,
+                                     "printer_serial_sha256": StudioControllerConfiguration.sha256(Data(serial.utf8))]
+        // Current Mac and Windows Companions issue v3 routes even when they supply
+        // the printer themselves. The standalone received-file fixture exercises v2.
+        if guidedCompanion || beginsWithLocalPrinter || verifiesDiscoveredPrinter {
             remote["schema_version"] = 3
             remote["relay_username"] = "synthetic-relay-0001"
             remote["relay_secret"] = String(repeating: "b", count: 64)
             remote["gateway_certificate_pem"] = certificate
         }
         return ["schema_version": 1, "kind": "studio_setup",
-                "printer": ["name": "Workshop H2C", "host": "192.168.1.11", "serial": "31BTEST000001", "access_code": "12345678"],
+                "printer": ["name": "Workshop H2C", "host": host, "serial": serial, "access_code": "12345678"],
                 "controller": ["schema_version": 1, "address": "https://192.168.1.10:9443",
                                "certificate_pem": certificate,
                                "certificate_sha256": pin, "token": "synthetic-controller-token"],

@@ -9,7 +9,7 @@ Prepare, slice, and preview 3D prints on **iPad**. Use **iPhone** to follow a pr
 
 ## Download Polyform Slicer Companion
 
-Use the Companion beta with Polyform Slicer 1.1.0 (124.70) on iPad or iPhone.
+Polyform Slicer 1.1.1 (124.71) uses the existing Mac build 26 and Windows build 124.70 Companion downloads.
 
 | Computer | Download and install |
 | --- | --- |
@@ -43,7 +43,7 @@ Use this to reach the printer when the phone or tablet moves to another network.
 
 1. Open **Polyform Slicer Companion** on the Mac or Windows PC that will stay with the printer. Choose **Pair iPad**, **Pair iPhone**, or **Pair another device**. Companion displays a six-digit code.
 2. Return to **Settings** on iPad or **Tools** on iPhone. Under **Printers**, open **Connection** or tap your saved printer’s name. Choose **Set up non-local access** for a printer that already works locally. For first setup, choose **Non-local connection** and follow the printer setup prompts.
-3. In **Pair a computer**, choose your Mac or PC and enter the six-digit Companion code. Wait for **Computer paired**. You can add non-local access to an existing local connection without resetting the printer setup.
+3. In **Pair a computer**, choose your Mac or PC. Tap the on-screen numbers or **Type the six-digit code** to enter the code from the computer. If both devices are new, complete the printer verification step first. Wait for **Computer paired**. You can add non-local access to an existing local connection without resetting the printer setup.
 4. Leave the computer awake, online and running Companion. On Mac, **Finish setup** closes the setup window and keeps the connection running. Reopen Companion and expand **Connection details** to see the saved printers, their status and which printer each device selected. Each device keeps its own printer list. Removing a shared printer from one device preserves it for the other.
 
 | Prompt | Where to look | What it connects |
@@ -69,6 +69,6 @@ Printer commands can move or heat hardware. The app checks model, connection, an
 
 ## Install and contribute
 
-The release includes the source archive, Mac download, Windows installer and SHA-256 checksums. To build from source, follow the pinned dependency and native-engine instructions. [Build instructions](docs/release/BUILD.md) · [Windows setup](controller/windows/README.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md)
+[Download the matching Apple 1.1.1 (124.71) source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-iOS-1.1.1-124.71-source.tar.gz). The archive includes the source receipt, native dependency recipes, patches, and licenses. [Build instructions](docs/release/BUILD.md) · [Windows setup](controller/windows/README.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md)
 
 Polyform-authored source is licensed under GNU AGPL version 3 only. Retained third-party materials have their own terms. Project and vendor marks remain reserved. The native slicer incorporates Bambu Studio, which descends from PrusaSlicer and Slic3r. [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Release notes](docs/release/RELEASE_NOTES.md)

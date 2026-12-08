@@ -1,5 +1,11 @@
 # Changelog
 
+## Apple 1.1.1 build 124.71
+
+- Guide first-time Companion pairing when a printer still needs verification. Add desktop downloads and support email drafts to both mobile interfaces.
+- Show reported printer status beside iPhone progress. Offer actions for supported warnings after rechecking the printer, job and warning.
+- Pinch to zoom, drag to pan and reset to fit in the full-screen iPhone camera in portrait.
+
 ## Apple 1.1.0 build 124.70 · Mac Companion build 26
 
 - Standardize the app names as Polyform Slicer and Polyform Slicer Companion.

@@ -66,9 +66,9 @@ struct StudioPhoneRoot: View {
         .overlay(alignment: .bottomLeading) { StudioSavedConnectionUITestFixture.phase3Diagnostics }
         .overlay(alignment: .topLeading) {
             StudioPhoneEngineEvidence()
-            if StudioDeviceUIFixture.activeName == "phone-awaiting-report" {
+            if let name = StudioDeviceUIFixture.activeName, ["phone-awaiting-report", StudioDeviceUIFixture.phoneAlertAck].contains(name) {
                 StudioPhoneConnectionEvidence(device: fleet.picked,
-                    evidence: StudioDeviceUIFixture.phoneAwaitingReportEvidence)
+                    evidence: StudioDeviceUIFixture.phoneTransportEvidence)
             }
         }
         #endif
@@ -310,12 +310,10 @@ private struct StudioPhoneSettingsPage: View {
             Section {
                 appearancePicker
             } header: { StudioFormHeader("Appearance") }
-            if fleet.firstController != nil, fleet.homeController != nil, device.endpoint != nil || fleet.printers.count > 0 {
-                Section {
+            Section {
+                if fleet.firstController != nil, fleet.homeController != nil, device.endpoint != nil || fleet.printers.count > 0 {
                     StudioPrinterSettingsRows(fleet: fleet)
-                } header: { StudioFormHeader("Printers") }
-            } else {
-                Section {
+                } else {
                     NavigationLink {
                         StudioConnectionPage(device: device, controller: controller)
                     } label: {
@@ -328,8 +326,9 @@ private struct StudioPhoneSettingsPage: View {
                         } icon: { Image(systemName: "printer") }
                     }
                     .accessibilityIdentifier("app.settings.connection")
-                } header: { StudioFormHeader("Printers") }
-            }
+                }
+                StudioCompanionDownloadLink()
+            } header: { StudioFormHeader("Printers") }
             Section {
                 NavigationLink {
                     StudioPhoneNotificationSettings(alerts: alerts, controller: controller) {
@@ -351,6 +350,7 @@ private struct StudioPhoneSettingsPage: View {
                 } label: { StudioSpoolsSettingsLabel(inventory: spools) }
                     .accessibilityIdentifier("app.settings.spools")
             } header: { StudioFormHeader("Filament") }
+            StudioFeedbackSection()
             Section {
                 LabeledContent("Version", value: StudioBuildInfo.label)
                     .accessibilityIdentifier("app.settings.version")
@@ -367,6 +367,7 @@ private struct StudioPhoneSettingsPage: View {
         .accessibilityIdentifier("phone.settings")
         .toolbarTitleDisplayMode(.large)
         .studioNoticeBar()
+        .studioSupportURLFixture("support.testURL")
     }
 
     private var appearancePicker: some View {
@@ -635,7 +636,7 @@ private struct StudioPhoneNotificationSettings: View {
 }
 
 #if targetEnvironment(simulator)
-/// Offline fixture evidence: the yellow chip opens settings without reconnecting or sending.
+/// Offline UI tests observe connection and command attempts at the synthetic transport.
 private struct StudioPhoneConnectionEvidence: View {
     @ObservedObject var device: StudioDeviceStore
     @ObservedObject var evidence: StudioSavedNoReportFixtureEvidence

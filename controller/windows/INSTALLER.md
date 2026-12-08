@@ -1,10 +1,10 @@
 # Polyform Slicer Companion v0.1 Beta installer
 
-Download the unsigned Windows x64 Setup asset and its checksum from the customer beta release. The installed executable displays Companion v0.1 Beta (124.70). The project source and checksums are available with the installer. [Release downloads](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12470)
+Download the unsigned Windows x64 Setup asset and its checksum from the customer beta release. The installed executable displays Companion v0.1 Beta (124.71). The project source and checksums are available with the installer. [Release downloads](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.1-beta.12471)
 
 Open the downloaded Setup executable on a Windows 11 x64 PC. Choose **Polyform Slicer Companion** from the Start menu after setup. The installer uses your Windows account and includes the same application and runtime as the portable ZIP.
 
-Setup uses `%LOCALAPPDATA%\Programs\Polyform Slicer Companion`. To update the installed 124.69 release, stop Companion, close it, then run Setup. Setup keeps your saved printers, paired devices and existing sign-in preference. If Setup finds an unknown installation or occupied destination it stops and explains how to continue.
+Setup uses `%LOCALAPPDATA%\Programs\Polyform Slicer Companion`. To update the installed 124.69 and 124.70 releases, stop Companion, close it, then run Setup. Setup keeps your saved printers, paired devices and existing sign-in preference. If Setup finds an unknown installation or occupied destination it stops and explains how to continue.
 
 Uninstall removes the installed application, its shortcut, and its registration. Companion’s setup and printer credentials remain under your account in `%LOCALAPPDATA%\PolyformSlicer Companion`. Uninstall clears a sign-in entry when it points to the copy being removed.
 

@@ -45,6 +45,28 @@ final class StudioDevicePhase3PresentationTests: XCTestCase {
             controllerIsFresh: macFresh, monitoringSerialSHA256: savedPrinter ? matchingSerial : nil, now: statusDate)
     }
 
+    func testPhoneStatusUsesReportedStageAndStateAcrossBothRoutes() throws {
+        for (raw, stage, expected) in [("PREPARE", 7, "Heating nozzle"), ("RUNNING", 8, "Calibrating dynamic flow"),
+                                      ("RUNNING", 0, "Printing"), ("PAUSE", 7, "Paused"),
+                                      ("FINISH", 7, "Finished"), ("IDLE", 7, "Idle"), ("UNKNOWN", 7, "Unknown")] {
+            var sample = try report(raw)
+            sample.stage = stage
+            XCTAssertEqual(StudioPhoneJobStatus.make(current: sample, companion: nil, directPhase: .connected,
+                companionPhase: .disconnected, hasRetainedReport: false).title, expected)
+        }
+        for (state, expected) in [("heating", "Heating"), ("calibrating", "Calibrating"), ("finished", "Finished")] {
+            let remote = presented(macStatus(state: state))
+            XCTAssertEqual(StudioPhoneJobStatus.make(current: nil, companion: remote, directPhase: .disconnected,
+                companionPhase: .connected, hasRetainedReport: true), .init(title: expected, source: .companion))
+        }
+        XCTAssertEqual(StudioPhoneJobStatus.make(current: nil, companion: nil, directPhase: .stale,
+            companionPhase: .disconnected, hasRetainedReport: true).title, "Status out of date")
+        XCTAssertEqual(StudioPhoneJobStatus.make(current: nil, companion: nil, directPhase: .disconnected,
+            companionPhase: .unavailable, hasRetainedReport: true).title, "Offline")
+        XCTAssertEqual(StudioPhoneJobStatus.make(current: nil, companion: nil, directPhase: .disconnected,
+            companionPhase: .connected, hasRetainedReport: false).title, "Unknown")
+    }
+
     func testCurrentLocalStatusWinsOverMatchingMacIdle() throws {
         let current = try report("RUNNING")
         let selected = try XCTUnwrap(presented(macStatus(), local: current, localFresh: true))

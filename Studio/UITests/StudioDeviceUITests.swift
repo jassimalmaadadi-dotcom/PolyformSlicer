@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 @MainActor final class StudioDeviceUITests: XCTestCase {
@@ -1175,6 +1176,27 @@ import XCTest
         if result != .completed { capture("wait-enabled-failed", in: XCUIApplication()) }
         XCTAssertEqual(result, .completed, "Waiting for " + element.description)
     }
+    func testIPadWorkspaceNavigatesInBothLandscapeOrientations() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_CONTROLLER_TEST_CONFIGURATION"] = "0"
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .landscapeLeft }
+        app.launch()
+        addTeardownBlock { @MainActor in app.terminate() }
+        waitEnabled(app.buttons["Import model"].firstMatch, timeout: 120)
+        for (orientation, workspace) in [(UIDeviceOrientation.landscapeLeft, "device"), (.landscapeRight, "prepare")] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
+            app.buttons["workspace." + workspace].tap()
+            waitSelected(workspace, in: app)
+            let window = app.windows.firstMatch.frame
+            XCTAssertGreaterThan(window.width, window.height)
+        }
+    }
+
     func testSyntheticMonitoringInventoryInBothLandscapeDirections() {
         let app = launch(deviceFixture: "monitoring")
         app.buttons["workspace.device"].tap()

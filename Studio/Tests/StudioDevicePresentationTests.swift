@@ -356,7 +356,8 @@ final class StudioDevicePresentationTests: XCTestCase {
         }
         XCTAssertEqual(action(nil), "Connect")
         XCTAssertEqual(action(endpoint), "Reconnect", "Retained target intent is the same whether connected or disconnected.")
-        XCTAssertEqual(action(endpoint, name: " Studio printer ", host: " 192.168.1.12\n", serial: "testprinter01 "), "Reconnect")
+        XCTAssertEqual(action(endpoint, name: " Studio printer ", host: " 192.168.1.12\n", serial: "TESTPRINTER01 "), "Reconnect")
+        XCTAssertEqual(action(endpoint, serial: "testprinter01"), "Update connection")
         XCTAssertEqual(action(endpoint, host: "192.168.1.13"), "Update connection")
         XCTAssertEqual(action(endpoint, serial: "TESTPRINTER02"), "Update connection")
         XCTAssertEqual(action(endpoint, name: "Other name"), "Update connection")

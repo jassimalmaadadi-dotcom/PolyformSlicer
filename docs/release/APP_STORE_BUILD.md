@@ -1,7 +1,9 @@
 # Polyform Slicer for the App Store
 
-This release contains the iPad and iPhone application source for version 1.1.0, build 124.70. Mac Companion uses its own version, v0.1 Beta build 26. [Release notes](RELEASE_NOTES.md)
+The iPhone and iPad share the Studio target. Its Apple marketing and display version is 1.1.1 and its build number is 124.71. XcodeGen reads these settings from `Studio/project.yml`. The signed archive must report `1.1.1` for both `CFBundleShortVersionString` and `StudioReleaseVersion`, and `124.71` for `CFBundleVersion`. The iPad supports both landscape orientations. All iPhone screens, including the full-screen camera, are portrait-only.
 
-Follow the [build instructions](BUILD.md) for the pinned native dependencies and Apple release configuration. For the standard App Store archive set the marketing version to 1.1.0, the build number to 124.70, and the StudioReleaseVersion entry of the archive Info.plist to 1.1.0. The archive uses the full-screen landscape iPad configuration and the portrait iPhone configuration. The app uses the same target and bundle identifier as TestFlight.
+The [Apple source archive](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-iOS-1.1.1-124.71-source.tar.gz) contains the native adapters, pinned source coordinates, patches, build recipes, notices, and an integrity receipt. From its extracted root, verify the receipt with `python3 scripts/release/public_source.py verify .` before building. Follow the [native build instructions](NATIVE_BUILD.md) for the device or simulator. Xcode, pinned third-party downloads, and the signing credentials for your own signed builds are supplied separately.
 
-See the [license](../../LICENSE), [third-party notices](../../THIRD_PARTY_NOTICES.md), [support](../../SUPPORT.md), and [privacy policy](../../PRIVACY.md).
+Desktop Companion has its own release numbers. The distributed Mac build 26 and Windows build 124.70 are linked with their respective source in the [release notes](RELEASE_NOTES.md).
+
+[Project license](../../LICENSE) · [Third-party notices](../../THIRD_PARTY_NOTICES.md) · [Support](../../SUPPORT.md) · [Privacy policy](../../PRIVACY.md)

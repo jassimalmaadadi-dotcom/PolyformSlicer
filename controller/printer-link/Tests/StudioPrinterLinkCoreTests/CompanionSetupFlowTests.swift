@@ -200,6 +200,8 @@ final class FlowGate: @unchecked Sendable {
         let code = try XCTUnwrap(views.compactMap { $0 as? NSTextField }
             .first { $0.accessibilityIdentifier() == "companion.pairingCode" })
         XCTAssertEqual(code.stringValue, "381 042")
+        XCTAssertEqual(code.accessibilityValue() as? String, "381 042")
+        XCTAssertTrue((view.descendant("companion.detail") as? NSTextField)?.stringValue.contains("eight-character LAN access code") == true)
         XCTAssertFalse(views.contains { $0.accessibilityIdentifier() == "companion.scanCode" })
     }
 
@@ -784,7 +786,10 @@ final class FlowGate: @unchecked Sendable {
             await settle(flow) { digits(flow) != nil }
             let code = try XCTUnwrap(window.contentView)
             XCTAssertEqual((code.descendant("companion.message") as? NSTextField)?.stringValue, device.pairTitle)
-            XCTAssertEqual((code.descendant("companion.detail") as? NSTextField)?.stringValue, device.pairingInstructions)
+            let instructions = try XCTUnwrap((code.descendant("companion.detail") as? NSTextField)?.stringValue)
+            XCTAssertTrue(instructions.hasPrefix(device.pairingInstructions))
+            XCTAssertTrue(instructions.contains("mobile keypad"))
+            XCTAssertFalse(instructions.contains("eight-character LAN access code"))
             XCTAssertEqual(env.servers.count, 1)
             try XCTUnwrap(code.descendant("companion.cancelPairing") as? NSButton).performClick(nil)
             await settle(flow) { if case .ready = flow.screen { return true }; return false }
@@ -946,7 +951,9 @@ final class FlowGate: @unchecked Sendable {
     }
 
     func testRefusedOrUnreachablePrinterWritesNothing() async throws {
-        for (result, reason) in [(CompanionPrinterCheck.Result.refused, StudioPairingRecord.Reason.printerRefused), (.unreachable, .printerUnreachable)] {
+        for (result, reason) in [(CompanionPrinterCheck.Result.refused, StudioPairingRecord.Reason.printerRefused),
+                                 (.reportAccessDenied, .printerUnreachable), (.identityRejected, .printerUnreachable),
+                                 (.unreachable, .printerUnreachable)] {
             for state in [CompanionInstallState.fresh, installed] {
                 let env = FakeFlowEnvironment(); env.state = state; env.check = result
                 let flow = await make(env)
@@ -959,6 +966,9 @@ final class FlowGate: @unchecked Sendable {
                 XCTAssertEqual(env.fakeInstaller.calls, calls, "No installer call after a failed check")
                 env.servers.last!.send(.finished(.sentFailure(reason)))
                 await settle(flow) { if case let .code(model) = flow.screen { return model.line == .tryAgain }; return false }
+                guard case let .code(model) = flow.screen else { return XCTFail("Missing retry screen") }
+                XCTAssertTrue(model.instructions.contains(try XCTUnwrap(result.recovery)))
+                XCTAssertNotNil(model.digits)
             }
         }
     }

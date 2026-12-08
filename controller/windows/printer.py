@@ -1,5 +1,6 @@
 """Read-only Bambu LAN discovery and exact-serial, vendor-anchored MQTT reports."""
 from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
 import hashlib
 import select
 import socket
@@ -18,6 +19,7 @@ from controller.server.task_observation import TaskStreamReceipt
 from .pairing import canonical, exact, private_ip, valid_printer
 
 VENDOR_SHA256 = "36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0"
+LEGACY_ISSUER_SHA256 = "030bca81cece18b7eff3cfd2b75d09d3efca893bc069609e37fa04257fe4d840"
 MAX_REPORT = 256 * 1024
 SSDP = ("239.255.255.250", 1990)
 MAX_DISCOVERY = 64
@@ -29,6 +31,14 @@ SIGNATURES = {
 
 
 class PrinterUnavailable(OSError):
+    pass
+
+
+class PrinterIdentityRejected(PrinterUnavailable):
+    pass
+
+
+class ReportAccessDenied(PrinterUnavailable):
     pass
 
 
@@ -108,25 +118,39 @@ def discover(cancelled):
 
 def verify_chain(chain, serial, anchors):
     if not 2 <= len(chain) <= 16 or chain[-1] not in anchors:
-        raise PrinterUnavailable()
+        raise PrinterIdentityRejected()
+    now = datetime.now(timezone.utc)
     try:
         for index, raw in enumerate(chain):
             cert = x509.load_der_x509_certificate(raw)
+            if not cert.not_valid_before_utc <= now <= cert.not_valid_after_utc:
+                raise PrinterIdentityRejected()
             key = cert.public_key()
             if not (isinstance(key, rsa.RSAPublicKey) and key.key_size >= 2048
                     or isinstance(key, ec.EllipticCurvePublicKey) and key.key_size >= 256):
-                raise PrinterUnavailable()
+                raise PrinterIdentityRejected()
             if cert.signature_algorithm_oid not in SIGNATURES:
-                raise PrinterUnavailable()
-            constraints = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
-            if constraints.ca != bool(index):
-                raise PrinterUnavailable()
+                raise PrinterIdentityRejected()
+            try:
+                constraints = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+            except x509.ExtensionNotFound:
+                # OpenSSL has already verified the chain, including the leaf signature.
+                # Only the original BBL CA directly issues this extensionless v1 profile.
+                legacy = (index == 0 and len(chain) == 2 and cert.version == x509.Version.v1
+                          and len(cert.extensions) == 0 and isinstance(key, rsa.RSAPublicKey) and key.key_size == 2048
+                          and cert.signature_algorithm_oid == SignatureAlgorithmOID.RSA_WITH_SHA256
+                          and hashlib.sha256(chain[1]).hexdigest() == LEGACY_ISSUER_SHA256)
+                if not legacy:
+                    raise PrinterIdentityRejected() from None
+            else:
+                if constraints.ca != bool(index):
+                    raise PrinterIdentityRejected()
             try:
                 eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
             except x509.ExtensionNotFound:
                 eku = None
             if eku is not None and ExtendedKeyUsageOID.SERVER_AUTH not in eku:
-                raise PrinterUnavailable()
+                raise PrinterIdentityRejected()
             try:
                 usage = cert.extensions.get_extension_for_class(x509.KeyUsage).value
             except x509.ExtensionNotFound:
@@ -135,7 +159,7 @@ def verify_chain(chain, serial, anchors):
                 (index == 0 and (not usage.digital_signature or usage.key_cert_sign or usage.crl_sign))
                 or (index > 0 and not usage.key_cert_sign)
             ):
-                raise PrinterUnavailable()
+                raise PrinterIdentityRejected()
             if index > 0:
                 continue
             names = [field.value for field in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
@@ -145,11 +169,11 @@ def verify_chain(chain, serial, anchors):
                 san = None
             if san is None:
                 if names != [serial]:
-                    raise PrinterUnavailable()
+                    raise PrinterIdentityRejected()
             elif len(san) != 1 or list(san) != [x509.DNSName(serial)] or names not in ([], [serial]):
-                raise PrinterUnavailable()
+                raise PrinterIdentityRejected()
     except (ValueError, x509.ExtensionNotFound) as error:
-        raise PrinterUnavailable() from error
+        raise PrinterIdentityRejected() from error
 
 
 def trust_context(anchor_path):
@@ -217,7 +241,7 @@ def mqtt_session(printer, anchors_path, *, dial=socket.create_connection, tls=tr
             client.sendall(packet(0x82, b"\0\x01" + wire_string(topic) + b"\x01"))
             header, response = read_packet(client, 5)
             if header == 0x90 and response == b"\0\x01\x80":
-                raise PrinterRefused()
+                raise ReportAccessDenied()
             if header != 0x90 or response not in (b"\0\x01\0", b"\0\x01\x01"):
                 raise PrinterUnavailable()
             try:
@@ -310,7 +334,7 @@ def reports(service, printer, anchors_path, cancelled, update, *, session=mqtt_s
                 finally:
                     session_done.set()
                     closer.join(1)
-        except PrinterRefused:
+        except (PrinterRefused, ReportAccessDenied):
             return
         except (ValueError, OSError, EOFError):
             pass

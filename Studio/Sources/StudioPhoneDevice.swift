@@ -20,7 +20,7 @@ extension StudioDeviceView {
         }
         .background(StudioPhonePaper.background)
         .sheet(item: $phoneIssuePage) { page in
-            StudioPhonePrinterIssueSheet(device: device, page: page, open: openFromBanner)
+            StudioPhonePrinterIssueSheet(device: device, page: page, isSelected: isWorkspaceActive, open: openFromBanner)
         }
         // Back on the Printer tab: the camera the owner left on plays again (leaving stopped it).
         .onAppear { cameraAutoPlayedSource = nil; autoPlayCameraIfWanted() }
@@ -173,14 +173,22 @@ extension StudioDeviceView {
     private func phonePrintCard(_ snapshot: StudioPrinterSnapshot) -> AnyView {
         let active = StudioDevicePresentation.isActiveJob(snapshot) && !confirmedStoppedTask
         return StudioPhoneCard(section: .print, title: StudioPhoneSection.print.title(printing: active)) {
-            if active { phoneJob(snapshot) }
-            else { phoneIdle(snapshot) }
+            TimelineView(.periodic(from: .now, by: 5)) { _ in
+                let status = StudioPhoneJobStatus.read(device, controller)
+                if status.source == .companion {
+                    phoneReportedStatus(status)
+                } else if active {
+                    phoneJob(snapshot, status: status)
+                } else {
+                    phoneIdle(snapshot, status: status)
+                }
+            }
         }
         .studioErased()
     }
 
-    private func phoneJob(_ snapshot: StudioPrinterSnapshot) -> some View {
-        let current = reportContext.isCurrent
+    private func phoneJob(_ snapshot: StudioPrinterSnapshot, status: StudioPhoneJobStatus) -> some View {
+        let current = status.source == .telemetry
         let pictureJob = printPictureJob(snapshot)
         let paused = snapshot.state == "PAUSE"
         var details: [String] = []
@@ -190,16 +198,16 @@ extension StudioDeviceView {
             details.append(StudioDeviceFilamentPresentation.slotBrandedName(tray, names: filamentNames)
                            ?? StudioDevicePresentation.materialName(tray))
         }
-        let time: String? = paused ? "Paused" : StudioPhoneJobFacts.timeLeft(snapshot.remainingMinutes)
-        let finish = paused ? nil : StudioDevicePresentation.finishTime(snapshot, reportedAt: device.lastStatusDate, isCurrent: current)
+        let time = current && !paused ? StudioPhoneJobFacts.timeLeft(snapshot.remainingMinutes) : nil
+        let finish = paused || !current ? nil : StudioDevicePresentation.finishTime(snapshot, reportedAt: device.lastStatusDate, isCurrent: current)
         let speed = StudioPrintControlPanel(device: device, snapshot: snapshot,
                                             readOnly: !device.canSendControlCommands || !device.statusIsFresh,
                                             phone: true, speedMenuOnly: true).studioErased()
         let reportedTitle = StudioDevicePresentation.jobDisplayTitle(snapshot, isCurrent: current)
         let hasReportTitle = reportedTitle != "Print name not reported"
-        return StudioPhoneJob(title: hasReportTitle ? reportedTitle : paused ? "Paused" : "Printing",
-                              detail: details.isEmpty ? (hasReportTitle ? reportContext.jobState(snapshot) : "Print name not reported")
-                                : details.joined(separator: " · "),
+        return StudioPhoneJob(title: hasReportTitle ? reportedTitle : "Current print",
+                              state: status.title,
+                              detail: details.joined(separator: " · "),
                               progress: snapshot.progress, isCurrent: current, paused: paused,
                               time: time, finish: finish, layer: StudioPhoneJobFacts.layer(snapshot),
                               image: printPictures.image(for: pictureJob),
@@ -209,15 +217,26 @@ extension StudioDeviceView {
             .task(id: printPictureTaskID(pictureJob)) { await loadPrintPicture(pictureJob) }
     }
 
-    private func phoneIdle(_ snapshot: StudioPrinterSnapshot) -> some View {
+    private func phoneReportedStatus(_ status: StudioPhoneJobStatus) -> some View {
+        VStack(alignment: .leading, spacing: StudioSpace.x4) {
+            Text(status.title).studioFont(.sectionTitle)
+                .accessibilityIdentifier("phone.job.status")
+            if status.source == .companion {
+                Text("Reported by Companion").studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func phoneIdle(_ snapshot: StudioPrinterSnapshot, status: StudioPhoneJobStatus) -> some View {
         let idle = StudioDevicePresentation.idle(snapshot, isCurrent: reportContext.isCurrent, stopped: confirmedStoppedTask)
-        let title = idle?.title ?? StudioDevicePresentation.idleHeading(snapshot, isCurrent: reportContext.isCurrent, stopped: confirmedStoppedTask)
+        let title = confirmedStoppedTask && status.source == .telemetry ? "Stopped" : status.title
         let line: String = {
             if let last = idle?.lastPrint { return "Last print: " + last.name + " · " + last.result.lowercased() }
-            return idle?.subtitle ?? "Nothing is printing"
+            return status.source == .telemetry ? idle?.subtitle ?? "" : ""
         }()
-        let lineIsHidden = !reportContext.isCurrent && idle?.lastPrint == nil
-        let ready = title == "Ready"
+        let lineIsHidden = line.isEmpty
+        let ready = title == "Idle"
         return StudioPhoneIdle(title: title, line: line, lineIsHidden: lineIsHidden,
                                ready: ready, attention: snapshot.state == "FAILED" || confirmedStoppedTask,
                                openFiles: openFiles)
@@ -226,7 +245,9 @@ extension StudioDeviceView {
     /// Before the first report: neutral placeholders retain the ordinary Status card's space.
     private var phoneWaitingCard: AnyView {
         StudioPhoneCard(section: .print, title: "Status") {
-            StudioPhoneStatusPlaceholder().studioErased()
+            TimelineView(.periodic(from: .now, by: 5)) { _ in
+                phoneReportedStatus(.read(device, controller))
+            }.accessibilityIdentifier("device.firstReport.waiting").studioErased()
         }
         .studioErased()
     }
@@ -606,6 +627,7 @@ private struct StudioPhoneJob: View {
     @ScaledMetric(relativeTo: .largeTitle) private var progressSize: CGFloat = 30
     @ScaledMetric(relativeTo: .body) private var percentSize: CGFloat = 15
     let title: String
+    let state: String
     let detail: String
     let progress: Double?
     let isCurrent: Bool
@@ -630,10 +652,13 @@ private struct StudioPhoneJob: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("device.job.title")
-                    Text(detail).studioPhoneFont(13.5, relativeTo: .footnote)
+                    Text(state).studioPhoneFont(14, relativeTo: .footnote, weight: .semibold)
+                        .foregroundStyle(isCurrent ? StudioColor.textPrimary : StudioColor.textSecondary)
+                        .accessibilityIdentifier("phone.job.status")
+                    if !detail.isEmpty { Text(detail).studioPhoneFont(13.5, relativeTo: .footnote)
                         .foregroundStyle(StudioColor.textSecondary).lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("device.job.detail")
+                        .accessibilityIdentifier("device.job.detail") }
                 }
                 if !dynamicTypeSize.isAccessibilitySize {
                     Spacer(minLength: StudioSpace.x8)
@@ -690,33 +715,9 @@ private struct StudioPhoneJob: View {
         .fixedSize()
         .contentTransition(.numericText())
         .animation(.easeOut(duration: 0.3), value: progress)
-        .accessibilityLabel("Progress")
+        .accessibilityLabel(isCurrent ? "Progress" : "Last reported progress")
         .accessibilityValue(progress.map { StudioDevicePresentation.number($0) + " percent" } ?? "Not reported")
         .accessibilityIdentifier("device.job.progress")
-        .studioErased()
-    }
-}
-
-/// Static missing values, with no connection commentary or duplicate connection action.
-private struct StudioPhoneStatusPlaceholder: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: StudioSpace.x12) {
-                StudioPrinterGlyph(size: 24, color: StudioColor.textMuted)
-                    .frame(width: 44, height: 44)
-                    .background(StudioColor.control.opacity(0.45), in: Circle())
-                VStack(alignment: .leading, spacing: 9) {
-                    Capsule().fill(StudioColor.textMuted.opacity(0.3)).frame(width: 86, height: 12)
-                    Capsule().fill(StudioColor.textMuted.opacity(0.16)).frame(width: 158, height: 9)
-                }
-            }
-            // The normal idle card's action space, without presenting a fake button.
-            Color.clear.frame(height: 46)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("No print information")
-        .accessibilityIdentifier("device.firstReport.waiting")
         .studioErased()
     }
 }

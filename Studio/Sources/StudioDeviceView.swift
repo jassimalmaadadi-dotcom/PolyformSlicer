@@ -142,6 +142,7 @@ struct StudioDeviceView: View {
     @State private var modeDropped = false
     /// HMS long codes the owner has seen on the Assistant page.
     @State private var seenNoticeCodes: Set<String> = []
+    @State private var cameraInspection = StudioCameraInspection()
     @State private var showsCameraFullScreen = false
     @State private var showsDirectCameraFullScreen = false
 
@@ -314,7 +315,14 @@ struct StudioDeviceView: View {
         .onChange(of: device.phase) { old, new in connectionChanged(from: old, to: new) }
         // A source change stops the old stream. Only after its cleanup may the
         // new source play: by Play, or by the owner's saved choice (once per source).
-        .onChange(of: cameraSource) { _, _ in stopCamerasForSourceChange() }
+        .onChange(of: cameraSource) { _, _ in
+            // The viewer can stay up across session loss. Existing playback rules
+            // still retire the old lease and govern any subsequent connection.
+            let next = framedCamera
+            let sameCamera = next == nil || cameraInspection.camera == next
+            stopCamerasForSourceChange(closeViewer: !phone || !sameCamera)
+            cameraInspection.select(next)
+        }
         .onChange(of: cameraCheckRequested) { _, requested in
             if requested { stopCamerasForSourceChange() }
         }
@@ -344,7 +352,8 @@ struct StudioDeviceView: View {
         }
         .fullScreenCover(isPresented: $showsCameraFullScreen) {
             StudioCameraFullScreen(camera: controller.camera, available: controller.cameraAvailable,
-                                   play: { playMacCamera() }, close: { showsCameraFullScreen = false }, light: cameraLight)
+                                   play: { playMacCamera() }, close: { showsCameraFullScreen = false }, light: cameraLight,
+                                   framing: $cameraInspection.framing)
                 #if targetEnvironment(simulator)
                 // Keep the same synthetic receipt observable while the cover
                 // hides Device, so QA can verify a real fixture status refresh.
@@ -353,7 +362,8 @@ struct StudioDeviceView: View {
                 .onDisappear { if !isWorkspaceActive() { controller.camera.stop() } }
         }
         .fullScreenCover(isPresented: $showsDirectCameraFullScreen) {
-            StudioLANCameraFullScreen(player: lanCamera, close: { showsDirectCameraFullScreen = false }, light: cameraLight)
+            StudioLANCameraFullScreen(player: lanCamera, close: { showsDirectCameraFullScreen = false }, light: cameraLight,
+                                      framing: $cameraInspection.framing)
                 .onDisappear { if !isWorkspaceActive() { lanCamera.stop() } }
         }
         // Every way into connection setup opens the one Connection page.
@@ -1191,7 +1201,7 @@ struct StudioDeviceView: View {
                 playDirectCamera(expectedSession: access.session, expectedURL: reportedURL)
             }, stopsOnDisappear: false, divider: divider, hero: true,
                onOwnerStop: { cameraWantsLive = false },
-               onFullScreen: { showsDirectCameraFullScreen = true }, light: cameraLight,
+               onFullScreen: { presentCameraViewer(direct: true) }, light: cameraLight,
                preservesAwayPreview: access.remote)
         } else if cameraReadiness == .waitingForPrinter {
             // The printer connection is still coming up and will carry the
@@ -1346,12 +1356,30 @@ struct StudioDeviceView: View {
         controller.playCamera(still: still, measurePhone: phone, retryFirstPictureWhile: retryFirstPictureWhile)
     }
 
-    private func stopCamerasForSourceChange() {
+    private var framedCamera: StudioFramedCamera? {
+        switch cameraRoute {
+        case .direct: return device.endpoint.map { .direct(serial: $0.serial) }
+        case .companion:
+            guard let report = controller.status, let printer = report.printer else { return nil }
+            return .companion(controller: report.controller_id, printer: printer.id)
+        case .unavailable: return nil
+        }
+    }
+
+    private func presentCameraViewer(direct: Bool) {
+        cameraInspection.select(framedCamera)
+        if direct { showsDirectCameraFullScreen = true }
+        else { showsCameraFullScreen = true }
+    }
+
+    private func stopCamerasForSourceChange(closeViewer: Bool = true) {
         awayLiveRequest = nil
         controller.camera.stop()
         lanCamera.stop()
-        showsCameraFullScreen = false
-        showsDirectCameraFullScreen = false
+        if closeViewer {
+            showsCameraFullScreen = false
+            showsDirectCameraFullScreen = false
+        }
         // The next source (a reconnect) gets its own try at the owner's choice.
         cameraAutoPlayedSource = nil
     }
@@ -1361,7 +1389,7 @@ struct StudioDeviceView: View {
                          play: { cameraWantsLive = true; playMacCamera() },
                          openTimelapse: phone ? openPhoneTimelapse : (!hasPageTabs ? nil : { deviceTab = "Storage" }),
                          openRecording: phone || !hasPageTabs ? nil : { deviceTab = "Storage" }, light: cameraLight,
-                         onFullScreen: openCameraFullScreen ?? (controller.cameraAvailable ? { showsCameraFullScreen = true } : nil),
+                         onFullScreen: openCameraFullScreen ?? (controller.cameraAvailable ? { presentCameraViewer(direct: false) } : nil),
                          onSetup: { showsCameraSetup = true }, onOwnerStop: { cameraWantsLive = false },
                          stopsOnDisappear: false, preservesAwayPreview: controller.connectionUsesRemoteAccess,
                          divider: divider, onSurface: true, hero: true)

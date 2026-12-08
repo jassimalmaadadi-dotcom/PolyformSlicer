@@ -1036,7 +1036,7 @@ private struct NativeInlineCameraProofSurface: View {
         .environment(\.dynamicTypeSize, .large)
         .fullScreenCover(isPresented: $presentation.fullScreen) {
             StudioCameraFullScreen(camera: camera, available: true, play: {},
-                                   close: { presentation.fullScreen = false })
+                                   close: { presentation.fullScreen = false }, framing: .constant(StudioCameraFraming()))
         }
     }
 }

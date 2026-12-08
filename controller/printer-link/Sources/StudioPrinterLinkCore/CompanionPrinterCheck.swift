@@ -6,7 +6,19 @@ import Foundation
 /// printer accepted; a refused login means `refused`; anything else
 /// `unreachable`. The session then closes. It publishes nothing.
 enum CompanionPrinterCheck {
-    enum Result: Equatable, Sendable { case accepted, refused, unreachable }
+    enum Result: Equatable, Sendable {
+        case accepted, refused, reportAccessDenied, identityRejected, unreachable
+
+        var recovery: String? {
+            switch self {
+            case .accepted: return nil
+            case .refused: return "The printer refused its LAN access code. Check the code on the printer and reconnect it in Polyform Slicer."
+            case .reportAccessDenied: return "The printer accepted its LAN code but denied status access. Check the printer’s LAN permissions."
+            case .identityRejected: return "The printer’s certificate or serial number could not be verified. Check the serial on the printer, its firmware and this Mac’s date."
+            case .unreachable: return "This Mac could not connect to the printer. Check its address, Wi-Fi and Local Network permission."
+            }
+        }
+    }
     typealias ChannelFactory = (_ host: String, _ serial: String, _ queue: DispatchQueue) throws -> PrinterChannel
 
     static let seconds: TimeInterval = 15
@@ -58,7 +70,12 @@ enum CompanionPrinterCheck {
         func sessionReported(_ session: PrinterSession) {}
         func session(_ session: PrinterSession, replied print: [String: Any], sequence: String, command: String) {}
         func sessionClosed(_ session: PrinterSession, code: String) {
-            finish(["authentication_rejected", "subscription_rejected"].contains(code) ? .refused : .unreachable)
+            switch code {
+            case "authentication_rejected": finish(.refused)
+            case "subscription_rejected": finish(.reportAccessDenied)
+            case "printer_identity_rejected": finish(.identityRejected)
+            default: finish(.unreachable)
+            }
         }
     }
 }

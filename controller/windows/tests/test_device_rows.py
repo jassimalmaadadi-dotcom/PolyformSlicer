@@ -84,6 +84,12 @@ class CompanionDeviceRowsTests(unittest.TestCase):
             self.assertIn(f"Pair {device}", labels)
             path = "Settings → Printers" if device == "iPad" else "Tools → Printers"
             self.assertTrue(any(f"On your {device}, open {path}" in text for text in labels))
+            self.assertTrue(any("mobile keypad" in text for text in labels))
+            self.assertFalse(any("eight-character LAN access code" in text for text in labels))
+            self.assertEqual(str(window.code_field.cget("state")), "readonly")
+            self.assertTrue(window.root.tk.getboolean(window.code_field.cget("takefocus")))
+            window.event("code", ("000012", time.monotonic() + 60))
+            self.assertEqual(window.code_field.get(), "000 012")
             window.cancel_pairing()
             self.assertEqual(window.page, "ready")
             self.assert_row(online, True)

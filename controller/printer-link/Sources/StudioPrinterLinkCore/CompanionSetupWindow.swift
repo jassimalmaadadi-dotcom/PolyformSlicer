@@ -128,6 +128,8 @@ import Foundation
             field.alignment = .center
             field.attributedStringValue = NSAttributedString(string: text, attributes: [.kern: 2, .font: font])
             field.setAccessibilityLabel("Pairing code"); field.setAccessibilityIdentifier("companion.pairingCode")
+            field.setAccessibilityValue(text)
+            field.setAccessibilityHelp("Enter these six digits in Polyform Slicer on your mobile device.")
             return field
         }
 
@@ -293,8 +295,7 @@ import Foundation
             default: title = CompanionWords.pairHeading
             }
             let heading = label(model.device?.pairTitle ?? title, 22, .semibold, .labelColor, "companion.message")
-            let message = model.device?.pairingInstructions ?? CompanionWords.typeCode
-            let instructions = label(message, 14, .regular, .secondaryLabelColor, "companion.detail")
+            let instructions = label(model.instructions, 14, .regular, .secondaryLabelColor, "companion.detail")
             var views: [NSView] = [heading, digits(model.digits ?? "––– –––"), instructions]
             views.append(label(CompanionWords.sameWiFi, 12, .regular, .secondaryLabelColor, nil))
             if model.firstSetup { views.append(label(CompanionWords.allowPrompt, 12, .regular, .secondaryLabelColor, nil)) }

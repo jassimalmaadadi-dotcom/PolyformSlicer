@@ -134,6 +134,7 @@ enum StudioAwayCameraPolicy {
     private let nativePlayer: StudioH264CameraPlayer
     @Published private(set) var usesNativeVideo = false
     var videoLayer: AVSampleBufferDisplayLayer? { usesNativeVideo ? nativePlayer.layer : nil }
+    var pictureSize: CGSize? { usesNativeVideo ? nativePlayer.pictureSize : image?.size }
     /// Playback begins only from an explicit Play action.
     var stoppedByOwner = true
 
@@ -1009,30 +1010,21 @@ struct StudioCameraFullScreen: View {
     let play: () -> Void
     let close: () -> Void
     var light: StudioCameraLightControl? = nil
-    @State private var zoom: CGFloat = 1
-    @GestureState private var pinch: CGFloat = 1
+    @Binding var framing: StudioCameraFraming
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
-            if let layer = camera.videoLayer {
-                StudioSampleLayerView(layer: layer, fullScreen: true)
-                    .scaleEffect(min(4, max(1, zoom * pinch)))
-                    .gesture(MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }
-                        .onEnded { value in zoom = min(4, max(1, zoom * value.magnification)) })
-                    .onTapGesture(count: 2) { withAnimation(.snappy) { zoom = zoom > 1 ? 1 : 2 } }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("device.camera.fullScreen.image")
-            } else if let image = camera.image {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .scaleEffect(min(4, max(1, zoom * pinch)))
-                    .gesture(MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }
-                        .onEnded { value in zoom = min(4, max(1, zoom * value.magnification)) })
-                    .onTapGesture(count: 2) { withAnimation(.snappy) { zoom = zoom > 1 ? 1 : 2 } }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel("Printer camera image")
-                    .accessibilityIdentifier("device.camera.fullScreen.image")
+            if camera.videoLayer != nil || camera.image != nil {
+                StudioCameraViewport(framing: $framing, imageSize: camera.pictureSize,
+                                     identifier: "device.camera.fullScreen.image") {
+                    if let layer = camera.videoLayer {
+                        StudioSampleLayerView(layer: layer, fullScreen: true)
+                    } else if let image = camera.image {
+                        Image(uiImage: image).resizable().scaledToFit()
+                    }
+                }
             } else {
                 VStack(spacing: StudioSpace.x8) {
                     if camera.phase == .connecting { ProgressView().tint(.white) }
@@ -1041,20 +1033,7 @@ struct StudioCameraFullScreen: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            HStack(spacing: StudioSpace.x8) {
-                if let light { StudioCameraLightButton(light: light) }
-                Button(action: close) {
-                    Text("Done").studioFont(.bodyStrong).foregroundStyle(.white)
-                        .padding(.horizontal, StudioSpace.x16)
-                        .frame(minHeight: StudioSize.minimumTarget)
-                        .background(Color.black.opacity(0.55), in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-                .accessibilityIdentifier("device.camera.fullScreen.done")
-            }
-            .padding(StudioSpace.x20)
+            StudioCameraViewerControls(framing: $framing, close: close, light: light)
         }
         // Full screen presents the existing lease; it never opens or reopens one.
         .onChange(of: camera.awayLivePaused) { _, paused in

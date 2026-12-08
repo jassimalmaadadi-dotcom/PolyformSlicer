@@ -279,7 +279,7 @@ import UIKit
 
     func testDisconnectedIdleKeepsItsLayoutWithoutExtraConnectionText() throws {
         try launch(fixture: "sync")
-        wait(item("device.job.state"), "label == 'Ready'")
+        wait(item("device.job.state"), "label == 'Idle'")
         let printFrame = item("phone.card.print").frame
         openControl("temperatures")
         let bed = app.buttons["controls.temp.bed"]
@@ -384,6 +384,112 @@ import UIKit
         XCTAssertEqual(cameraLeases()["camera_starts"] as? Int, 1)
         XCTAssertEqual(cameraLeases()["camera_active_leases"] as? Int, 1)
         shot("phone-away-h264-returned-inline")
+    }
+
+    func testFullScreenCameraAndPrinterTabsStayPortraitWhenPhoneTurns() throws {
+        try launch(fixture: "phase3-idle",
+                   extra: ["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE": "phone-away-camera-h264"])
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let watch = item("device.camera.watchLive")
+        XCTAssertTrue(watch.waitForExistence(timeout: 15))
+        watch.tap()
+        XCTAssertTrue(item("device.camera.live").waitForExistence(timeout: 15))
+        item("device.camera.fullScreen").tap()
+        let picture = item("device.camera.fullScreen.image")
+        let fit = app.buttons["device.camera.fullScreen.fit"]
+        let done = app.buttons["device.camera.fullScreen.done"]
+        XCTAssertTrue(picture.waitForExistence(timeout: 10))
+        let window = app.windows.firstMatch
+        XCTAssertGreaterThan(window.frame.height, window.frame.width)
+        XCTAssertFalse(fit.isEnabled)
+        assertDecodedPixels(on: picture)
+        picture.pinch(withScale: 2.5, velocity: 2)
+        wait(fit, "enabled == true")
+        let zoom = try XCTUnwrap(picture.value as? String)
+        let before = try cameraColorBoundary(picture)
+        let start = picture.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.5))
+        let end = picture.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        let panned = try cameraColorBoundary(picture)
+        XCTAssertGreaterThan(panned - before, 0.04, "Panning moves the decoded image under the finger")
+
+        for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
+            turnPhoneKeepingPortrait(orientation, window: window)
+            XCTAssertEqual(picture.value as? String, zoom)
+            XCTAssertEqual(try cameraColorBoundary(picture), panned, accuracy: 0.04,
+                           "New frames and device rotation preserve the chosen framing")
+            XCTAssertTrue(done.isHittable && fit.isHittable)
+        }
+        shot("camera-inspection-portrait")
+        fit.tap()
+        wait(fit, "enabled == false")
+        XCTAssertEqual(try cameraColorBoundary(picture), 0.5, accuracy: 0.04)
+        XCTAssertEqual(cameraLeases()["camera_starts"] as? Int, 1)
+        done.tap()
+        XCTAssertTrue(item("device.camera.image").waitForExistence(timeout: 10))
+        turnPhoneKeepingPortrait(.landscapeLeft, window: window)
+        app.tabBars.buttons["Tools"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Tools"].isSelected)
+        turnPhoneKeepingPortrait(.landscapeRight, window: window)
+        app.tabBars.buttons["Printer"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Printer"].isSelected)
+        XCTAssertGreaterThan(window.frame.height, window.frame.width)
+        shot("camera-returned-printer-portrait")
+    }
+
+    private func turnPhoneKeepingPortrait(_ orientation: UIDeviceOrientation, window: XCUIElement,
+                                          file: StaticString = #filePath, line: UInt = #line) {
+        XCUIDevice.shared.orientation = orientation
+        XCTAssertEqual(XCUIDevice.shared.orientation, orientation, file: file, line: line)
+        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let frame = window.frame
+            return !frame.isEmpty && frame.width > frame.height
+        }, object: nil)
+        landscape.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 2), .completed,
+                       "Turning the phone keeps the app in portrait", file: file, line: line)
+        XCTAssertGreaterThan(window.frame.height, window.frame.width, file: file, line: line)
+    }
+
+    /// Measure the light blue / yellow split in the middle of the decoded test frame.
+    /// Cropping before downsampling keeps the letterbox bars out of the measurement.
+    private func cameraColorBoundary(_ picture: XCUIElement) throws -> CGFloat {
+        let screenshot = picture.screenshot().image
+        let upright: UIImage
+        if screenshot.imageOrientation == .up {
+            upright = screenshot
+        } else {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            upright = UIGraphicsImageRenderer(size: screenshot.size, format: format).image { _ in
+                screenshot.draw(at: .zero)
+            }
+        }
+        let image = try XCTUnwrap(upright.cgImage)
+        let band = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: image.height / 2 - 2,
+                                                           width: image.width, height: 5)))
+        let width = 192
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: 1, bitsPerComponent: 8,
+                                               bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(band, in: CGRect(x: 0, y: 0, width: width, height: 1))
+        let rgba = try XCTUnwrap(context.data?.assumingMemoryBound(to: UInt8.self))
+        var coolRun = 0, warmRun = 0
+        var sawCool = false
+        for x in 0..<width {
+            let i = x * 4
+            let r = Int(rgba[i]), g = Int(rgba[i + 1]), b = Int(rgba[i + 2])
+            coolRun = b > 170 && b > r + 10 ? coolRun + 1 : 0
+            if coolRun >= 4 { sawCool = true }
+            warmRun = r > 120 && g > 100 && r > b + 60 ? warmRun + 1 : 0
+            if sawCool && warmRun >= 4 { return CGFloat(x - 3) / CGFloat(width) }
+        }
+        let shot = XCTAttachment(image: screenshot)
+        shot.name = "unexpected-camera-test-frame"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTFail("The expected color boundary was missing from the decoded frame")
+        return -1
     }
 
     func testAwayWatchLiveReplacesAnInFlightStillBeforeDecodingVideo() throws {
@@ -809,6 +915,59 @@ import UIKit
         assertNoSlicer()
     }
 
+    func testReportedJobStateBesideProgress() throws {
+        try launch(fixture: "phase3-paused")
+        wait(item("phone.job.status"), "label == 'Paused'")
+        XCTAssertEqual(item("device.job.progress").value as? String, "42 percent")
+        shot("iphone-paused-print-status")
+    }
+
+    func testJobBoundAlertShowsActionsAndConfirmation() throws {
+        try launch(fixture: "phase3-alert")
+        let review = item("phone.printer.issue.review")
+        XCTAssertTrue(review.waitForExistence(timeout: 10))
+        review.tap()
+        XCTAssertTrue(item("phone.alert.job").label.contains("Synthetic bracket"))
+        let resume = item("phone.alert.resume")
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        XCTAssertTrue(item("phone.alert.stop").exists)
+        XCTAssertFalse(item("assistant.empty").exists, "An active print warning must not show an all-clear message")
+        shot("iphone-printer-warning-actions")
+        resume.tap()
+        XCTAssertTrue(app.alerts["Continue this print?"].waitForExistence(timeout: 5))
+        shot("iphone-printer-warning-confirmation")
+        app.alerts.buttons["Go back"].tap()
+        XCTAssertTrue(resume.isEnabled)
+    }
+
+    func testConfirmedWarningReceivesPrinterAcknowledgmentOnce() throws {
+        try launch(fixture: "phase3-alert-ack")
+        let evidence = item("phone.connection.evidence")
+        wait(evidence, "value ENDSWITH 'commands=0'")
+        let review = item("phone.printer.issue.review")
+        XCTAssertTrue(review.waitForExistence(timeout: 10))
+        review.tap()
+        let resume = item("phone.alert.resume")
+        wait(resume, "exists == true AND enabled == true")
+        resume.tap()
+        let confirmation = app.alerts["Continue this print?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Problem resolved. Continue"].tap()
+
+        wait(item("phone.alert.result"), "label == 'Printer acknowledged the response. Check the reported print status.'")
+        wait(resume, "exists == true AND enabled == false")
+        XCTAssertFalse(item("phone.alert.stop").isEnabled)
+        item("phone.printer.issue.close").tap()
+        wait(evidence, "value ENDSWITH 'commands=1'")
+
+        // The mock still reports the same paused job and warning after it replies.
+        review.tap()
+        wait(resume, "exists == true AND enabled == false")
+        XCTAssertTrue(app.staticTexts["A response was already submitted. Check the printer’s screen."].exists)
+        item("phone.printer.issue.close").tap()
+        wait(evidence, "value ENDSWITH 'commands=1'")
+    }
+
     func testFilamentRecoveryQuestionIsAvailableFromAnotherCard() throws {
         try launch(fixture: "filament")
         selectExternalFilamentSource()
@@ -825,8 +984,7 @@ import UIKit
         XCTAssertFalse(item("filament.change.card").exists)
         review.tap()
         XCTAssertTrue(item("errors.banner").waitForExistence(timeout: 10))
-        XCTAssertTrue(item("errors.action.filamentExtruded").exists || item("errors.action.confirmDone").exists,
-                      "The printer's existing guarded reply is reachable from the Print card")
+        XCTAssertTrue(item("phone.alert.readOnly").exists, "A filament prompt without a job-bound reply stays on the printer.")
         item("phone.printer.issue.close").tap()
         assertNoSlicer()
     }
@@ -1022,7 +1180,7 @@ import UIKit
     func testIdleSaysReadyAndPrintAFileOpensFiles() throws {
         try launch(fixture: "sync")
         XCTAssertEqual(section("print").label, "Status")
-        wait(item("device.job.state"), "exists == true AND label == 'Ready'", timeout: 20)
+        wait(item("device.job.state"), "exists == true AND label == 'Idle'", timeout: 20)
         XCTAssertFalse(app.buttons["device.job.pause"].exists)
         showPrinterPage("controls")
         XCTAssertTrue(section("move").waitForExistence(timeout: 5), "Nothing is printing: Move is there")
@@ -1040,7 +1198,7 @@ import UIKit
     func testIdleWithSpools() throws {
         for appearance in ["Dark", "Light"] {
             try launch(fixture: "filament", appearance: appearance)
-            wait(item("device.job.state"), "exists == true AND label == 'Ready'", timeout: 20)
+            wait(item("device.job.state"), "exists == true AND label == 'Idle'", timeout: 20)
             assertFixedSections()
             reveal(section("camera"))
             shot("phone-02-idle-" + appearance.lowercased())
@@ -1542,12 +1700,35 @@ import UIKit
         XCTAssertFalse(item("pairing.settingUp").exists)
     }
 
-    private func enterPhonePrinterProof() throws {
+    private enum PrinterCodeSubmission { case automatic, connectButton, keyboardGo }
+
+    private func enterPhonePrinterProof(using submission: PrinterCodeSubmission = .automatic) throws {
         let field = app.textFields["setup.find.code"]
         reveal(field)
         StudioMacPairingUITests.type("12345678", into: field)
-        StudioMacPairingUITests.connectPrinter(app)
-        XCTAssertTrue(app.staticTexts["Pair a computer"].waitForExistence(timeout: 10))
+        switch submission {
+        case .connectButton:
+            let connect = app.buttons["setup.find.connect"]
+            let keyboard = app.keyboards.firstMatch
+            let page = app.scrollViews["connection.scroll"]
+            for _ in 0..<3 where keyboard.exists && connect.frame.maxY > keyboard.frame.minY {
+                let start = page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+                let end = page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+                start.press(forDuration: 0.08, thenDragTo: end)
+            }
+            XCTAssertTrue(connect.isHittable && connect.isEnabled)
+            XCTAssertTrue(!keyboard.exists || connect.frame.midY < keyboard.frame.minY)
+            connect.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        case .keyboardGo:
+            let go = app.keyboards.firstMatch.buttons.matching(NSPredicate(format: "label ==[c] 'go'")).firstMatch
+            XCTAssertTrue(go.waitForExistence(timeout: 5) && go.isHittable)
+            go.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        case .automatic:
+            StudioMacPairingUITests.connectPrinter(app)
+        }
+        let notice = item("pairing.message")
+        XCTAssertTrue(app.staticTexts["Pair a computer"].waitForExistence(timeout: 10),
+                      notice.exists ? notice.label : "No pairing screen or refusal message appeared")
     }
 
     private func openPhonePairingScanner() {
@@ -1591,8 +1772,12 @@ import UIKit
     }
 
     func testPhoneV3MacStartsWithSixDigitEntry() throws {
-        try openPhonePrinterFirstPairing()
-        try enterPhonePrinterProof()
+        try launch(fixture: "first-local-setup", extra: ["STUDIO_UI_TEST_COMPUTER_DISCOVERY": "found-v3",
+                   "STUDIO_UI_TEST_FOUND_PRINTER": "1", "STUDIO_UI_TEST_GUIDED_COMPANION": "1",
+                   "STUDIO_UI_TEST_PAIRING_V3": "setting-up"])
+        choosePhoneSetupWay("homeAndAway")
+        XCTAssertFalse(app.buttons["pairing.key.1"].exists)
+        try enterPhonePrinterProof(using: .keyboardGo)
         XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
         XCTAssertFalse(item("pairing.scan.preview").exists)
         XCTAssertEqual(item("pairing.code").value as? String, "0 of 6 digits entered")
@@ -1801,6 +1986,33 @@ import UIKit
         wait(item("connection.route"), "label == 'Direct to printer'")
     }
 
+    func testFreshPhoneHandsItsDiscoveredPrinterToANewCompanionAndSaves() throws {
+        try launch(fixture: "first-local-setup", extra: ["STUDIO_UI_TEST_COMPUTER_DISCOVERY": "found-v3",
+                  "STUDIO_UI_TEST_FOUND_PRINTER": "1", "STUDIO_UI_TEST_GUIDED_COMPANION": "1",
+                  "STUDIO_UI_TEST_PAIRING_V3": "saved"])
+        choosePhoneSetupWay("homeAndAway")
+        XCTAssertTrue(app.textFields["setup.find.code"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["pairing.key.1"].exists)
+        XCTAssertFalse(app.buttons["setup.pairInstead"].exists)
+        try enterPhonePrinterProof(using: .connectButton)
+        let firstKey = app.buttons["pairing.key.1"]
+        XCTAssertTrue(firstKey.waitForExistence(timeout: 10))
+        let saved = item("phone.received.setup.saved")
+        for digit in ["3", "8", "1", "0", "4"] {
+            let key = app.buttons["pairing.key." + digit]
+            reveal(key); key.tap()
+        }
+        XCTAssertEqual(item("pairing.code").value as? String, "5 of 6 digits entered")
+        XCTAssertFalse(saved.exists)
+        let lastKey = app.buttons["pairing.key.2"]
+        reveal(lastKey); lastKey.tap()
+        XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        XCTAssertEqual(saved.label, "Setup saved in memory after a simulated printer connection.")
+        XCTAssertTrue(item("connection.computerPaired").exists)
+        XCTAssertFalse(firstKey.exists)
+        shot("phone-fresh-companion-saved")
+    }
+
     func testPhoneConfiguredCompanionSavesItsPrinterAfterSixDigits() throws {
         try launch(fixture: nil, extra: ["STUDIO_UI_TEST_COMPUTER_DISCOVERY": "found-v3-ready",
                                        "STUDIO_UI_TEST_GUIDED_COMPANION": "1", "STUDIO_UI_TEST_PAIRING_V3": "saved"])
@@ -1814,7 +2026,9 @@ import UIKit
             key.tap()
         }
         XCTAssertTrue(item("phone.received.setup.saved").waitForExistence(timeout: 15))
-        XCTAssertTrue(item("connection.headline").exists)
+        XCTAssertTrue(item("connection.computerPaired").exists)
+        XCTAssertEqual(item("connection.headline").label, "Not connected")
+        XCTAssertFalse(app.buttons["connection.pairMac"].exists)
         XCTAssertFalse(app.buttons["setup.connect"].exists)
         XCTAssertFalse(app.textFields["setup.find.code"].exists)
     }
@@ -1847,6 +2061,7 @@ import UIKit
         XCTAssertFalse(app.buttons["setup.connect"].exists)
         XCTAssertFalse(item("pairing.message").exists)
         XCTAssertTrue(item("connection.headline").exists)
+        XCTAssertTrue(app.buttons["connection.pairMac"].exists, "The imported legacy route requires an upgrade")
         shot("phone-received-setup-saved-dark")
         app.buttons["setup.close"].tap()
         assertNoSlicer()

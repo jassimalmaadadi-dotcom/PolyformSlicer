@@ -180,9 +180,10 @@ import XCTest
         XCTAssertEqual(W.line(for: StudioPairingV3Failure.macFailed(.setupFailed)), "Your computer couldn’t finish setting up. Try again.")
         XCTAssertEqual(W.line(for: StudioPairingV3Failure.macFailed(.needsSwitch)), "Your computer couldn’t finish setting up. Try again.")
         XCTAssertEqual(W.line(for: StudioPairingV3Failure.macFailed(.printerRefused)), "Your printer didn’t accept that code. Check the code on the printer, then try again.")
-        XCTAssertEqual(W.line(for: StudioPairingV3Failure.macFailed(.printerUnreachable)), "Your computer can’t reach your printer. Keep both on the same network, then try again.")
+        XCTAssertEqual(W.line(for: StudioPairingV3Failure.macFailed(.printerUnreachable)), "Your computer couldn’t verify printer access. Check the message in Companion and make sure the computer and printer are on the same network.")
         XCTAssertEqual(W.line(for: StudioPairingV3Failure.macFailed(.codeNotSaved)), "Your computer couldn’t save the printer’s code. Unlock your computer, then try again.")
-        XCTAssertEqual(W.line(for: StudioPairingV3Failure.macFailed(.busy)), "Your computer is busy with another iPad. Try again in a minute.")
+        let otherDevice = StudioPhoneLaunch.isPhone ? "device" : "iPad"
+        XCTAssertEqual(W.line(for: StudioPairingV3Failure.macFailed(.busy)), "Your computer is busy with another " + otherDevice + ". Try again in a minute.")
         XCTAssertEqual(W.line(for: StudioPairingV3Failure.macFailed(.needsPrinter)), "Set up your printer first, then pair your computer.")
         XCTAssertEqual(W.line(for: StudioPairingV3Failure.invalidResponse), W.notFinished)
         XCTAssertEqual(W.line(for: StudioPairingV3Failure.setupRefused), W.notFinished)
@@ -208,7 +209,7 @@ import XCTest
         let shown = A.presentation(state)
         XCTAssertEqual(shown.level, .attention, "Yellow, not red, and not a clean green")
         XCTAssertEqual(StudioConnectionPresentation.reason(blocked: false, connection: shown, printerMessage: "x", macMessage: "y", pairAgain: true),
-                       "Pair this iPad with your computer again.")
+                       StudioPhoneLaunch.isPhone ? "Pair with your computer again." : "Pair this iPad with your computer again.")
         XCTAssertNil(StudioConnectionPresentation.reason(blocked: true, connection: shown, printerMessage: nil, macMessage: nil, pairAgain: true))
         var other = A.State(devicePhase: .connected, monitoringFresh: true); other.mismatched = true
         XCTAssertEqual(StudioConnectionPresentation.reason(blocked: false, connection: A.presentation(other), printerMessage: nil, macMessage: nil),

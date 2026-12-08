@@ -50,6 +50,7 @@ import Foundation
     private var generation = UUID()
     private var clockBound: StudioH264ClockBound?
     private var configurationReceivedAt: Double?
+    var pictureSize: CGSize? { format.map { CGSize(width: $0.width, height: $0.height) } }
     private var format: StudioH264Configuration?
     private var description: CMVideoFormatDescription?
     private var lastRTP: UInt32?

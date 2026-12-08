@@ -38,6 +38,11 @@ private struct StudioAboutNotice: ViewModifier {
 
     func body(content: Content) -> some View {
         content.alert("About Polyform Slicer", isPresented: $isPresented) {
+            Button("Download source code") {
+                if let source = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-iOS-1.1.1-124.71-source.tar.gz") {
+                    openURL(source)
+                }
+            }
             Button("View license") {
                 if let license = URL(string: "https://www.gnu.org/licenses/agpl-3.0.html") {
                     openURL(license)
@@ -134,6 +139,7 @@ struct StudioAppSettings: View {
                     if let fleet, fleet.firstController != nil, fleet.homeController != nil {
                         StudioPrinterSettingsRows(fleet: fleet, close: close, excluding: device)
                     }
+                    StudioCompanionDownloadLink()
                 } header: { StudioFormHeader("Printers") }
                 Section {
                     Toggle("New Device screen", isOn: $newDeviceScreen)
@@ -156,13 +162,16 @@ struct StudioAppSettings: View {
                     } label: { Label("Projects & storage", systemImage: "externaldrive") }
                         .accessibilityIdentifier("backup.settings.link")
                 } header: { StudioFormHeader("Projects") }
+                StudioFeedbackSection()
                 Section {
                     LabeledContent("Version", value: StudioBuildInfo.label)
                     StudioAboutNoticeButton()
                     StudioPrivacyPolicyLink()
                 } header: { StudioFormHeader("About") }
             }
+            .accessibilityIdentifier("app.settings.form")
             .studioFormRow().studioFormSheet()
+            .studioSupportURLFixture("support.testURL")
             .navigationDestination(isPresented: $showsConnection) {
                 StudioConnectionPage(device: device, controller: controller, hasFirstSetupDismissal: firstSetupShortcut)
                     .toolbar {

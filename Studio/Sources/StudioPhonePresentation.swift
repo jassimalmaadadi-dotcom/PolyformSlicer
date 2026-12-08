@@ -236,3 +236,39 @@ enum StudioPhoneSummaries {
 private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
+
+/// Display-only. The telemetry monitor knows when its own state last changed or
+/// was repeated; a temperature delta cannot renew a previous job's state.
+struct StudioPhoneJobStatus: Equatable {
+    enum Source { case telemetry, companion, unavailable }
+    let title: String
+    let source: Source
+
+    @MainActor static func read(_ device: StudioDeviceStore, _ controller: StudioControllerStore) -> Self {
+        let remote = StudioDevicePresentation.currentPrinterStatus(local: nil, localIsFresh: false,
+            controller: controller.status, controllerIsFresh: controller.statusIsFresh,
+            monitoringSerialSHA256: device.endpoint.map { StudioControllerConfiguration.sha256(Data($0.serial.utf8)) })
+        return make(current: device.activitySnapshotForDisplay, companion: remote,
+                    directPhase: device.phase, companionPhase: controller.phase,
+                    hasRetainedReport: device.displaySnapshot?.state != nil ||
+                        (controller.status?.printer != nil && !controller.statusIsFresh))
+    }
+
+    static func make(current: StudioPrinterSnapshot?, companion: StudioDevicePresentation.CurrentPrinterStatus?,
+                     directPhase: StudioDeviceStore.Phase, companionPhase: StudioControllerStore.Phase,
+                     hasRetainedReport: Bool) -> Self {
+        if let current {
+            let heading = StudioDevicePresentation.jobState(current.state)
+            return Self(title: StudioPrinterActivity.reportedActivity(current)
+                        ?? (heading == "Completed" ? "Finished" : heading == "Status not reported" ? "Unknown" : heading),
+                        source: .telemetry)
+        }
+        if let companion {
+            return Self(title: companion.heading == "Completed" ? "Finished" : companion.heading, source: .companion)
+        }
+        if [.disconnected, .failed, .suspended].contains(directPhase),
+           [.disconnected, .unavailable].contains(companionPhase) { return Self(title: "Offline", source: .unavailable) }
+        if hasRetainedReport { return Self(title: "Status out of date", source: .unavailable) }
+        return Self(title: "Unknown", source: .unavailable)
+    }
+}

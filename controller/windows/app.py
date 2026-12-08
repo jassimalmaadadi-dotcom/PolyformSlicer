@@ -31,7 +31,9 @@ FAILURES = {
     "needs_printer": "Select a printer in Polyform Slicer or connect one on this PC.",
     "needs_switch": "Confirm the change of printer on your device and try again.",
     "printer_refused": "The printer refused the access code. Check the code shown on the printer.",
-    "printer_unreachable": "The printer could not be verified. Check its address and network connection.",
+    "printer_unreachable": "Companion could not reach the printer. Check its address, Wi-Fi and LAN access.",
+    "printer_identity_rejected": "The printer’s certificate or serial number could not be verified. Check the serial shown on the printer, its firmware and this PC’s date.",
+    "report_access_denied": "The printer accepted the access code but denied status access. Check LAN permissions on the printer.",
     "setup_failed": "Setup could not finish. Check the PC’s internet connection and try again.",
     "code_not_saved": "Windows could not save the printer credentials for this account.",
     "host_start_failed": "Companion could not start. Check for another app using port 9443 and try again.",
@@ -181,20 +183,24 @@ class CompanionWindow:
             instructions = f"On your {device}, open {path} in Polyform Slicer"
         else:
             instructions = "On iPad, open Settings → Printers. On iPhone, open Tools → Printers"
+        needs_printer = not self.host.identity or self.host.identity["printer"] is None
+        proof = " Connect your printer first using its eight-character LAN access code." if needs_printer else ""
         self.layout("pair", 0, f"Pair {device}" if device else "Pair another device",
-                    instructions + ". Tap Connection or your saved printer. Choose Set up non-local access for an existing "
-                    "printer or Non-local connection for a new setup, then enter the six-digit code below.")
+                    instructions + ". Tap Connection or your printer. Choose Non-local connection or Set up non-local access."
+                    + proof + " Select this PC and tap these six digits on the mobile keypad.")
         self.label(self.card, "Pairing code", background=PANEL, weight="bold").pack(anchor="w")
         self.code.set("··· ···")
         self.expiry.set("Preparing a secure connection…")
-        tk.Label(self.card, textvariable=self.code, background=PANEL, foreground=ORANGE,
-                 font=("Consolas", 35, "bold")).pack(anchor="w")
+        self.code_field = tk.Entry(self.card, name="pairing_code", textvariable=self.code, state="readonly",
+                                   takefocus=True, exportselection=False, readonlybackground=PANEL,
+                                   foreground=ORANGE, relief="flat", width=8, font=("Consolas", 35, "bold"))
+        self.code_field.pack(anchor="w")
         self.label(self.card, background=PANEL, color=MUTED, size=9, textvariable=self.expiry).pack(anchor="w")
         self.new_code = self.button(self.actions, "New code", lambda: self.start_pairing(device), primary=True)
         self.new_code.configure(state="disabled")
         self.button(self.actions, "Cancel", self.cancel_pairing)
         self.label(self.actions, "Use the same network.", color=MUTED, size=9).pack(side="right")
-        if not self.host.identity or self.host.identity["printer"] is None:
+        if needs_printer:
             secondary = tk.Frame(self.main, background=BG)
             secondary.pack(fill="x", pady=(3, 0))
             self.button(secondary, "Find a printer", self.show_discovery)

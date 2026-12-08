@@ -142,6 +142,10 @@ class Host:
                         printer.probe(selected, self.anchors)
                     except printer.PrinterRefused:
                         raise PairingError("printer_refused") from None
+                    except (printer.PrinterIdentityRejected, ssl.SSLCertVerificationError):
+                        raise PairingError("printer_identity_rejected") from None
+                    except printer.ReportAccessDenied:
+                        raise PairingError("report_access_denied") from None
                     except (OSError, ValueError, EOFError):
                         raise PairingError("printer_unreachable") from None
                 if cancelled.is_set():

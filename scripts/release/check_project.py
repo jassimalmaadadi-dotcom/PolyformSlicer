@@ -33,17 +33,14 @@ def locked_versions(path):
 def validate(root):
     errors = []
     version = (root / "VERSION").read_text(encoding="ascii").strip()
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-beta", version)
-    if match is None:
+    if not re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-beta", version):
         return ["VERSION is not a beta semantic version"]
-    major, minor, patch = match.groups()
-    display = f"v{major}.{minor}" + (f".{patch}" if patch != "0" else "") + " Beta"
     info = plistlib.loads((root / "Studio/Info.plist").read_bytes())
-    if info.get("StudioReleaseVersion") != display:
-        errors.append("Apple display version and VERSION disagree")
     spec = (root / "Studio/project.yml").read_text()
-    if not re.search(r"^\s*StudioReleaseVersion:\s*" + re.escape(display) + r"\s*$", spec, re.M):
-        errors.append("XcodeGen would change the displayed beta version")
+    for key in ("CFBundleShortVersionString", "StudioReleaseVersion"):
+        if (info.get(key) != "$(MARKETING_VERSION)"
+                or not re.search(r"^\s*" + key + r":\s*\$\(MARKETING_VERSION\)\s*$", spec, re.M)):
+            errors.append(f"{key} must use the Apple target marketing version")
     if info.get("CFBundleDisplayName") != "Polyform Slicer":
         errors.append("The Apple app display name must be Polyform Slicer")
     if not re.search(r"^\s*CFBundleDisplayName:\s*Polyform Slicer\s*$", spec, re.M):
@@ -93,6 +90,11 @@ def validate(root):
         tag = f"v{marketing[1]}-beta.{build[2].replace('.', '')}"
         if f"Release tag `{tag}`" not in notes:
             errors.append("Release notes do not name the current Apple build tag")
+        source_url = (f"https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/{tag}/"
+                      f"Polyform-Slicer-iOS-{marketing[1]}-{build[2]}-source.tar.gz")
+        about = (root / "Studio/Sources/StudioAppSettings.swift").read_text()
+        if source_url not in notes or f'URL(string: "{source_url}")' not in about:
+            errors.append("The Apple license screen and release notes must link to the matching source archive")
     entries = parse_manifest((root / "scripts/release/public-source-manifest.tsv").read_bytes())
     selected = {root / entry.path for entry in entries}
     public_paths = selected | {parent for path in selected for parent in path.parents if parent.is_relative_to(root)}

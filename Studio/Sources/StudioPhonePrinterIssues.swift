@@ -1,3 +1,4 @@
+import CoreFoundation
 import SwiftUI
 
 enum StudioPhoneIssuePage: String, Identifiable {
@@ -26,6 +27,73 @@ enum StudioPhoneIssuePage: String, Identifiable {
         guard noticeCount > 0 else { return nil }
         return noticeCount == 1 ? "1 printer alert" : "\(noticeCount) printer alerts"
     }
+}
+
+/// Only the upstream job-and-error bound replies are eligible. IDs for
+/// ignore, accept defects, dismiss, retry, silence and generic task controls
+/// have different protocol meanings.
+enum StudioPhoneAlertResponse: String, Identifiable {
+    case resume, stop
+    var id: Self { self }
+    var title: String { self == .resume ? "Continue" : "Cancel print" }
+
+    static func supported(by warning: StudioPrinterErrorPresentation, snapshot: StudioPrinterSnapshot) -> [Self] {
+        guard case .text = warning.lookup, warning.level == .warning else { return [] }
+        let actions = warning.actions
+        let resolution: [StudioPrinterErrorAction] = [.resumeProblemSolved, .problemSolvedResume, .filamentLoadedResume]
+        var result: [Self] = []
+        if snapshot.state == "PAUSE", snapshot.jobAttribute.map({ $0 >= 0 }) == true,
+           !snapshot.resumeBlockedOnPrinter, let notices = snapshot.reportTree["hms"]?.array,
+           notices.count == snapshot.hms.count,
+           snapshot.hms.allSatisfy({ [.common, .info].contains($0.severity) }),
+           !snapshot.firmwareUpgradeState.isUpdating, !snapshot.firmwareUpgradeState.forceUpgrade,
+           !snapshot.firmwareUpgradeState.consistencyRequest,
+           resolution.contains(where: actions.contains) { result.append(.resume) }
+        if actions.contains(.stopPrinting) { result.append(.stop) }
+        return result
+    }
+
+    func acknowledges(_ reply: [String: Any], binding: StudioPhoneAlertBinding) -> Bool {
+        guard reply["command"] as? String == rawValue,
+              (reply["result"] as? String)?.lowercased() == "success" else { return false }
+        // These optional echo fields can be JSON strings or integer numbers.
+        // A boolean or floating-point value cannot identify a job or an error.
+        func wireInteger(_ raw: Any) -> String? {
+            if let text = raw as? String { return text }
+            guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  !["f", "d"].contains(String(cString: number.objCType)) else { return nil }
+            return number.stringValue
+        }
+        for key in ["err_code", "errno"] {
+            if let raw = reply[key], wireInteger(raw) != "0" { return false }
+        }
+        if let raw = reply["job_id"], wireInteger(raw) != binding.jobID { return false }
+        if let raw = reply["err"], wireInteger(raw) != String(binding.error) { return false }
+        return true
+    }
+}
+
+struct StudioPhoneAlertBinding: Equatable {
+    let session: UUID
+    let task: String
+    let jobID: String
+    let error: Int
+    let occurrence: UUID
+}
+
+struct StudioPhoneAlertEvidence {
+    let binding: StudioPhoneAlertBinding
+    let receivedUptime: TimeInterval
+    let state: String
+    let jobAttribute: Int?
+    let hms: [StudioPrinterHMS]
+}
+
+struct StudioPhoneAlertAuthorization {
+    let binding: StudioPhoneAlertBinding
+    let response: StudioPhoneAlertResponse
+    let after: TimeInterval
+    let isSelected: @MainActor () -> Bool
 }
 
 /// Reserve the same header space at zero and across counts. Opening or closing details
@@ -85,6 +153,7 @@ struct StudioPhonePrinterAlertButton: View {
 struct StudioPhonePrinterIssueSheet: View {
     @ObservedObject var device: StudioDeviceStore
     let page: StudioPhoneIssuePage
+    let isSelected: @MainActor () -> Bool
     let open: (StudioPrinterErrorAction.Effect) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -113,9 +182,18 @@ struct StudioPhonePrinterIssueSheet: View {
             StudioHotendsPage(device: device, snapshot: snapshot).studioErased()
         } else {
             VStack(alignment: .leading, spacing: StudioSpace.x16) {
+                Text(device.endpoint?.displayName ?? "Selected printer").studioFont(.sectionTitle)
+                    .accessibilityAddTraits(.isHeader)
+                if let report = device.displaySnapshot, StudioDevicePresentation.isActiveJob(report) {
+                    let reportedName = StudioDevicePresentation.jobDisplayTitle(report, isCurrent: device.statusIsFresh)
+                    let filename = report.gcodeFile.map { URL(fileURLWithPath: $0).lastPathComponent }
+                    Text((device.statusIsFresh ? "Print · " : "Last reported print · ") +
+                         (reportedName == "Print name not reported" ? filename ?? reportedName : reportedName))
+                        .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                        .accessibilityIdentifier("phone.alert.job")
+                }
                 if device.statusIsFresh {
-                    StudioPrinterErrorBanner(device: device, filamentCardShown: false,
-                                             assistantShown: true, open: open).studioErased()
+                    StudioPhoneWarningCard(device: device, isSelected: isSelected, open: open).studioErased()
                 } else if device.displaySnapshot != nil {
                     VStack(alignment: .leading, spacing: StudioSpace.x4) {
                         Text("Last reported").studioFont(.sectionTitle)
@@ -134,6 +212,98 @@ struct StudioPhonePrinterIssueSheet: View {
                                     compact: true).studioErased()
             }
             .studioErased()
+        }
+    }
+}
+
+/// Separate from the desktop-style error dialog: dismissing the phone sheet
+/// is local UI only. HMS-only notices have no response correlation.
+private struct StudioPhoneWarningCard: View {
+    @ObservedObject var device: StudioDeviceStore
+    let isSelected: @MainActor () -> Bool
+    let open: (StudioPrinterErrorAction.Effect) -> Void
+    struct Choice: Identifiable {
+        let binding: StudioPhoneAlertBinding
+        let response: StudioPhoneAlertResponse
+        let message: String
+        var id: UUID { binding.occurrence }
+    }
+    @State private var choice: Choice?
+    @State private var operation: Task<Void, Never>?
+    @State private var feedback: String?
+    @State private var feedbackBinding: StudioPhoneAlertBinding?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            if let snapshot = device.snapshot,
+               let model = StudioPrinterErrorPresentation(printError: snapshot.printError,
+                    dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel)) {
+                VStack(alignment: .leading, spacing: StudioSpace.x8) {
+                    Label(model.level.title + " · " + model.display, systemImage: "exclamationmark.triangle")
+                        .studioFont(.sectionTitle).accessibilityIdentifier("errors.code")
+                    Text(model.message).studioFont(.body)
+                    if model.actions.contains(.viewLiveview) {
+                        Button("Show camera") { open(.liveView) }.buttonStyle(.bordered)
+                            .accessibilityIdentifier("errors.showCamera")
+                    }
+                    if model.actions.contains(.okRack), snapshot.nozzlesReported {
+                        Button("Show hotends") { open(.hotendRack) }.buttonStyle(.bordered)
+                    }
+                    if let evidence = device.currentPhoneAlert, evidence.binding.error == model.code,
+                       !device.phoneAlertResponses.isEmpty {
+                        ForEach(device.phoneAlertResponses) { response in
+                            Button(response.title, role: response == .stop ? .destructive : nil) {
+                                choice = Choice(binding: evidence.binding, response: response, message: model.message)
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
+                            .disabled(operation != nil || device.lastPhoneAlertAttempt == evidence.binding.occurrence)
+                            .accessibilityIdentifier("phone.alert." + response.rawValue)
+                        }
+                        if operation == nil, feedback == nil, device.lastPhoneAlertAttempt == evidence.binding.occurrence {
+                            Text("A response was already submitted. Check the printer’s screen.").studioFont(.footnote)
+                        }
+                    } else {
+                        Text("Check the printer’s screen to respond.").studioFont(.footnote)
+                            .foregroundStyle(StudioColor.textSecondary)
+                            .accessibilityIdentifier("phone.alert.readOnly")
+                    }
+                }
+                .accessibilityElement(children: .contain).accessibilityIdentifier("errors.banner")
+            }
+            if let feedback, let binding = feedbackBinding, device.activitySessionID == binding.session,
+               device.currentPhoneAlert.map({ $0.binding == binding }) ?? true,
+               device.currentTaskIdentity.map({ $0.fingerprint == binding.task }) ?? true {
+                Text(feedback).studioFont(.footnote).accessibilityIdentifier("phone.alert.result")
+            }
+        }
+        .onAppear { device.refreshInventoryForSync() }
+        .onDisappear { choice = nil; operation?.cancel() }
+        .alert(item: $choice) { selected in
+            Alert(title: Text(selected.response == .resume ? "Continue this print?" : "Cancel this print?"),
+                  message: Text(selected.message + "\n\n" + (selected.response == .resume ?
+                    "Confirm you checked the printer and resolved this warning." : "The printer will stop this job.")),
+                  primaryButton: selected.response == .stop ?
+                    .destructive(Text("Cancel print")) { respond(selected) } :
+                    .default(Text("Problem resolved. Continue")) { respond(selected) },
+                  secondaryButton: .cancel(Text("Go back")))
+        }
+    }
+
+    private func respond(_ choice: Choice) {
+        guard operation == nil else { return }
+        feedbackBinding = choice.binding
+        feedback = "Checking the current print and waiting for the printer’s reply…"
+        operation = Task {
+            defer { operation = nil }
+            do {
+                try await device.respondToPhoneAlert(choice.response, for: choice.binding, isSelected: isSelected)
+                guard !Task.isCancelled, isSelected() else { return }
+                feedback = "Printer acknowledged the response. Check the reported print status."
+            } catch {
+                guard !Task.isCancelled, isSelected() else { return }
+                feedback = error.localizedDescription
+            }
         }
     }
 }

@@ -807,6 +807,21 @@ import XCTest
         XCTAssertEqual(restored.phase, .disconnected); XCTAssertTrue(restored.savedAccessCodeAvailable)
     }
 
+    func testMixedCasePrinterKeepsItsVerifiedIdentityThroughLocalConnectionAndSave() async throws {
+        let fixture = DeviceStoreFixture(), store = fixture.store
+        let target = StudioPrinterEndpoint(name: printerA.name, host: printerA.host, serial: "MixedCaseUnit01")
+        XCTAssertTrue(connect(store, to: target, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.first)
+        XCTAssertEqual(transport.connections.first?.serial, target.serial)
+        transport.emit(.subscribed)
+        transport.emit(.message(fullStatus(progress: 21)))
+        await drainCallbacks()
+        XCTAssertEqual(store.phase, .connected)
+        XCTAssertEqual(try fixture.credentials.savedEndpoint(serial: target.serial), target)
+        XCTAssertFalse(store.canHandOffPrinter)
+        XCTAssertNil(store.handoffPrinter())
+    }
+
     func testRememberedManualConnectionRetainsRecoveryEndpoint() async throws {
         let fixture = DeviceStoreFixture(), store = fixture.store
         XCTAssertTrue(connect(store, to: printerA, code: codeA, remember: true))
@@ -2497,6 +2512,123 @@ extension StudioDeviceStoreTests {
         XCTAssertTrue(store.statusIsFresh); XCTAssertNil(store.currentTaskIdentity)
         store.disconnect()
     }
+    private func phoneWarning(job: Int = 37, error: Int = 0x0300_8016, model: String = "O1C2", attr: Int = 0) -> Data {
+        let raw: [String: Any] = ["command": "push_status", "msg": 0, "gcode_state": "PAUSE", "printer_type": model,
+            "job_id": job, "gcode_file": "sample.gcode", "hms": [], "print_error": error, "job_attr": attr]
+        return try! JSONSerialization.data(withJSONObject: ["print": raw])
+    }
+
+    // Report delivery, the identity-history lookup, and the user's response task
+    // finish independently. Wait for the actual event without advancing fixture time.
+    private func waitForPhoneAlertFixture(_ event: String, until ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !ready() {
+            guard ContinuousClock.now < deadline else { throw StudioProblem.message("Timed out waiting for " + event) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testPhoneAlertRejectsClearedReraisedReplacedStaleAndDisconnectedWarnings() async throws {
+        for change in ["cleared", "reraised", "job", "selection", "model", "laser", "expired", "disconnect"] {
+            let receipts = H2CReceiptSource(h2cReceipt(100))
+            let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }), store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed); transport.emit(.message(phoneWarning()))
+            try await waitForPhoneAlertFixture("the initial warning before " + change) { store.currentPhoneAlert != nil }
+            let binding = try XCTUnwrap(store.currentPhoneAlert?.binding)
+            var selected = true
+            let requests = transport.fullStatusRequests
+            let result = Task { try await store.respondToPhoneAlert(.resume, for: binding, isSelected: { selected }) }
+            defer { result.cancel() }
+            try await waitForPhoneAlertFixture("the status refresh before " + change) { transport.fullStatusRequests > requests }
+            XCTAssertTrue(transport.commands.isEmpty, change)
+            fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+            switch change {
+            case "cleared": transport.emit(.message(phoneWarning(error: 0)))
+            case "reraised":
+                transport.emit(.message(json(#"{"print":{"command":"push_status","msg":1,"print_error":0}}"#)))
+                transport.emit(.message(phoneWarning()))
+            case "job": transport.emit(.message(phoneWarning(job: 38)))
+            case "selection": selected = false; transport.emit(.message(phoneWarning()))
+            case "model": transport.emit(.message(phoneWarning(model: "N2S")))
+            case "laser": transport.emit(.message(phoneWarning(attr: 32)))
+            case "expired": fixture.clock.advance(16)
+            default: store.disconnect()
+            }
+            if change != "expired" && change != "disconnect" {
+                try await waitForPhoneAlertFixture("the changed report for " + change) {
+                    store.latestJobObservation?.receipt.receivedUptime == 101
+                }
+            }
+            do { try await result.value; XCTFail(change) } catch { XCTAssertTrue(transport.commands.isEmpty, change) }
+            store.disconnect()
+        }
+    }
+
+    func testPhoneAlertFiltersUnsafeOrUnboundResponses() async throws {
+        let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
+        XCTAssertTrue(connect(store, to: printerA, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.first)
+        transport.emit(.subscribed)
+        let cases: [(Int, [StudioPhoneAlertResponse])] = [(0x0300_8044, []), (0x0300_8003, [.stop]), (0x0300_800A, [.resume])]
+        for (error, replies) in cases {
+            transport.emit(.message(phoneWarning(error: error)))
+            try await waitForPhoneAlertFixture("the warning to filter") { store.currentPhoneAlert?.binding.error == error }
+            XCTAssertEqual(store.phoneAlertResponses, replies)
+        }
+        transport.emit(.message(phoneWarning(job: 0)))
+        try await waitForPhoneAlertFixture("the anonymous job to invalidate the warning") { store.currentPhoneAlert == nil }
+        XCTAssertNil(store.currentPhoneAlert); XCTAssertTrue(transport.commands.isEmpty)
+        store.disconnect()
+    }
+
+    func testPhoneAlertRechecksAndRequiresCorrelatedSuccessOnBothRoutes() async throws {
+        for remote in [false, true] {
+            let receipts = H2CReceiptSource(h2cReceipt(100))
+            let fixture = DeviceStoreFixture(receiptClock: { receipts.read() })
+            fixture.usesRemoteAccess = remote
+            let store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed); transport.emit(.message(phoneWarning()))
+            try await waitForPhoneAlertFixture("the initial job-bound warning") { store.currentPhoneAlert != nil }
+            let binding = try XCTUnwrap(store.currentPhoneAlert?.binding)
+            XCTAssertEqual(store.phoneAlertResponses, [.resume, .stop])
+            let response: StudioPhoneAlertResponse = remote ? .stop : .resume
+            let requests = transport.fullStatusRequests
+            let result = Task { try await store.respondToPhoneAlert(response, for: binding, isSelected: { true }) }
+            defer { result.cancel() }
+            try await waitForPhoneAlertFixture("the response's fresh status request") { transport.fullStatusRequests > requests }
+            XCTAssertTrue(transport.commands.isEmpty)
+            fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+            transport.emit(.message(phoneWarning()))
+            try await waitForPhoneAlertFixture("the command after the fresh report") { !transport.commands.isEmpty }
+            let frame = try XCTUnwrap(transport.commands.first)
+            let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: [String: String]])
+            let sent = try XCTUnwrap(envelope["print"]), seq = try XCTUnwrap(sent["sequence_id"])
+            XCTAssertEqual(sent["command"], response.rawValue); XCTAssertEqual(sent["err"], String(binding.error))
+            XCTAssertEqual(sent["job_id"], "37"); XCTAssertEqual(sent["param"], "reserve")
+            func reply(_ command: String, _ sequence: String, _ result: String) throws -> Data {
+                try JSONSerialization.data(withJSONObject: ["print": ["sequence_id": sequence, "command": command,
+                    "result": result, "job_id": binding.jobID, "err": String(binding.error)]])
+            }
+            transport.emit(.delivery(sequence: seq, acknowledged: true))
+            transport.emit(.message(try reply("pause", seq, "success")))
+            transport.emit(.message(try reply(response.rawValue, "unrelated", "success")))
+            await drainCallbacks()
+            XCTAssertEqual(store.controlCommandInFlight, response.rawValue)
+            transport.emit(.message(try reply(response.rawValue, seq, remote ? "unknown" : "success")))
+            do { try await result.value; XCTAssertFalse(remote) } catch { XCTAssertTrue(remote, error.localizedDescription) }
+            XCTAssertEqual(transport.commands.count, 1)
+            do {
+                try await store.respondToPhoneAlert(response, for: binding, isSelected: { true })
+                XCTFail("Duplicate response")
+            } catch { XCTAssertEqual(transport.commands.count, 1) }
+            store.disconnect()
+        }
+    }
+
     func testStopConfirmationCannotFollowAnotherRunningJobOrAnUnidentifiedReport() async throws {
         let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
         XCTAssertTrue(connect(store, to: printerA, code: codeA))

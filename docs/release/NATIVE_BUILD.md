@@ -1,6 +1,6 @@
 # Native builds
 
-The Studio target is one universal app. It opens the slicer on iPad and the printer client on iPhone. The About screen shows **v0.1 Beta**. Apple bundle version **1.1.0** and build **124.59** preserve the existing update sequence.
+The Studio target is one universal app. It opens the slicer on iPad and the printer client on iPhone. The About screen shows the Apple marketing version **1.1.1** and build **124.71**.
 
 Use an Apple silicon Mac with Xcode 27, the iOS 27 SDK, CMake 4, Ninja, XcodeGen 2.46 and Python 3.12 (the interpreter used for verification). Run these commands from the repository root. The iOS targets use arm64 and iOS 26.0 deployment. The commands build unsigned apps.
 

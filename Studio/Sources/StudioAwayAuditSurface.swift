@@ -11,6 +11,7 @@ struct StudioAwayAuditSurface: View {
     @StateObject private var camera = StudioCameraStore()
     @StateObject private var auditController = StudioControllerStore(credentials: StudioControllerMemoryCredentials(), persistence: StudioControllerMemoryPersistence())
     @State private var fullScreen = false
+    @State private var cameraFraming = StudioCameraFraming()
     var body: some View {
         Group {
             switch name {
@@ -26,7 +27,7 @@ struct StudioAwayAuditSurface: View {
                 }
                 .task { try? seedCamera() }
                 .fullScreenCover(isPresented: $fullScreen) {
-                    StudioCameraFullScreen(camera: camera, available: true, play: {}, close: { fullScreen = false })
+                    StudioCameraFullScreen(camera: camera, available: true, play: {}, close: { fullScreen = false }, framing: $cameraFraming)
                 }
             case "sync": StudioPrinterSyncSheet(model: model, device: device, kind: .filaments)
             case "skip": StudioSkipObjectsSheet(device: device)

@@ -318,6 +318,16 @@ final class CompanionPrinterCheckTests: XCTestCase {
         XCTAssertEqual(accepted, .accepted)
         let refused = await run { channel in channel.becomeReady(); channel.deliver(self.connack(5)) }
         XCTAssertEqual(refused, .refused)
+        let denied = await run { channel in
+            channel.becomeReady(); channel.deliver(self.connack(0))
+            var codec = StudioMQTTCodec()
+            let sent = channel.sent.flatMap { (try? codec.append($0)) ?? [] }
+            guard let request = sent.first(where: { $0.type == 8 }) else { return XCTFail("Missing status subscription") }
+            channel.deliver(Data([0x90, 3, request.body[0], request.body[1], 0x80]))
+        }
+        XCTAssertEqual(denied, .reportAccessDenied)
+        let identity = await run { $0.onState?(.failed("printer_identity_rejected")) }
+        XCTAssertEqual(identity, .identityRejected)
         let unreachable = await run { channel in channel.onState?(.failed("printer_unreachable")) }
         XCTAssertEqual(unreachable, .unreachable)
         let silent = await run({ _ in }, timeout: 0.3)

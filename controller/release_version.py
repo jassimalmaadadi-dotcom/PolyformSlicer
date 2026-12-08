@@ -31,7 +31,7 @@ def mac_companion_info(relay_host):
         "CFBundleExecutable": "studio-printer-link",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version,
-        "CFBundleVersion": "26",
+        "CFBundleVersion": "27",
         "LSMinimumSystemVersion": "14.0",
         "StudioReleaseDisplayVersion": display,
         "StudioRelayHost": relay_host,

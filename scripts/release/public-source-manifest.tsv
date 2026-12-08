@@ -1,4 +1,4 @@
-# Exact files for the PolyformSlicer 1.1.0 build 124.65 release.
+# Exact files for the Polyform Slicer 1.1.1 build 124.71 corresponding source.
 # Columns are mode, review type, path and SHA-256 when pinned.
 # reviewed-text pins synthetic test values, network masks and public attribution literals.
 # png pins rendering bytes after metadata removal. fixture and certificate pin the reviewed full bytes.
@@ -48,7 +48,7 @@
 0644	text	Packages/PrinterFileTransfer/Tests/PrinterFileTransferTests/Resources/transfer_server.py
 0644	text	README.md
 0644	text	SECURITY.md
-0644	reviewed-text	SUPPORT.md	d0af31690e42956da73508768b912667484ec451670453a2d21af2cde5058bd7
+0644	reviewed-text	SUPPORT.md	5fb98871fc6c842912851c233fc650247ffdacd13b82b195275d0fe41808b2d5
 0644	text	Studio/Info.plist
 0644	text	Studio/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
 0644	png	Studio/Resources/Assets.xcassets/AppIcon.appiconset/StudioIcon-Dark.png	d46515c67257116c3782fb21f2554a6c77f1880b38546b3d79016cc36efb2f9b
@@ -301,13 +301,16 @@
 0644	text	Studio/Sources/StudioCalibrationTests.swift
 0644	text	Studio/Sources/StudioCamera.swift
 0644	text	Studio/Sources/StudioCameraAccessCheck.swift
+0644	text	Studio/Sources/StudioCameraFraming.swift
 0644	text	Studio/Sources/StudioCameraSetupSheet.swift
+0644	text	Studio/Sources/StudioCameraViewport.swift
 0644	text	Studio/Sources/StudioCanvasChrome.swift
 0644	text	Studio/Sources/StudioCanvasToolbar.swift
+0644	text	Studio/Sources/StudioCompanionDownload.swift
 0644	text	Studio/Sources/StudioComputerDiscovery.swift
 0644	text	Studio/Sources/StudioConnectionCleanupPlan.swift
 0644	text	Studio/Sources/StudioConnectionDetails.swift
-0644	reviewed-text	Studio/Sources/StudioConnectionPage.swift	64dfa42cc09f19eec7f5d7a950d7653006cc8fd434eecc0c3c61ce46576e35a2
+0644	reviewed-text	Studio/Sources/StudioConnectionPage.swift	78cd3fe0510e550032507053421892392353638e26fb559f7f57c0d55a07ab09
 0644	text	Studio/Sources/StudioConnectionRecovery.swift
 0644	text	Studio/Sources/StudioConnectionRecoveryCard.swift
 0644	text	Studio/Sources/StudioConnectionRecoveryFlow.swift
@@ -339,11 +342,12 @@
 0644	text	Studio/Sources/StudioDevicePresentation.swift
 0644	text	Studio/Sources/StudioDeviceStageAtoms.swift
 0644	text	Studio/Sources/StudioDeviceStore.swift
-0644	reviewed-text	Studio/Sources/StudioDeviceUIFixture.swift	5331e597e119352e8a7b8e7671b458cfee739bfc4908d3d0291402f9e383c443
+0644	reviewed-text	Studio/Sources/StudioDeviceUIFixture.swift	7592df872a1112cf35900d3865854d0ee5f45942fb64b7c57a974444fbf0a187
 0644	text	Studio/Sources/StudioDeviceView.swift
 0644	text	Studio/Sources/StudioDirectLink.swift
 0644	text	Studio/Sources/StudioDirectLinkDependencies.swift
 0644	text	Studio/Sources/StudioDirectWaitEvidence.swift
+0644	reviewed-text	Studio/Sources/StudioFeedbackSection.swift	1f25822996af18576b9a18a44bef4ca10c16938e03a34ffeda64044f12a8d383
 0644	text	Studio/Sources/StudioFilamentChangeCard.swift
 0644	text	Studio/Sources/StudioFilamentConfirmation.swift
 0644	text	Studio/Sources/StudioFilamentControl.swift
@@ -436,7 +440,7 @@
 0644	text	Studio/Sources/StudioPrinterConnectionAction.swift
 0644	text	Studio/Sources/StudioPrinterCredentials.swift
 0644	text	Studio/Sources/StudioPrinterErrors.swift
-0644	reviewed-text	Studio/Sources/StudioPrinterFinder.swift	2041a4e762ff941ad762a8ecbced69d306217744bafc64475b40993ddd59c63e
+0644	reviewed-text	Studio/Sources/StudioPrinterFinder.swift	f0a362e49fa1225f0bfeaa2010e1431578d0d415c33a9df06e8d7dab57da25e6
 0644	text	Studio/Sources/StudioPrinterFleet.swift
 0644	text	Studio/Sources/StudioPrinterJobTrace.swift
 0644	text	Studio/Sources/StudioPrinterStage.swift
@@ -519,12 +523,13 @@
 0644	text	Studio/Tests/StudioCalibrationSheetTests.swift
 0644	text	Studio/Tests/StudioCalibrationTestsTests.swift
 0644	reviewed-text	Studio/Tests/StudioCameraAccessCheckTests.swift	dbbf16d5e71387ff4d8484872b31983069e69c45de52bafe698d753f4575089e
+0644	text	Studio/Tests/StudioCameraFramingTests.swift
 0644	text	Studio/Tests/StudioCameraLifecycleTests.swift
 0644	text	Studio/Tests/StudioCameraTests.swift
 0644	text	Studio/Tests/StudioCombinedWorkflowTests.swift
 0644	text	Studio/Tests/StudioComputerDiscoveryTests.swift
 0644	text	Studio/Tests/StudioConnectionCleanupPlanTests.swift
-0644	reviewed-text	Studio/Tests/StudioConnectionPairingDecisionTests.swift	b473a4ffb8cc255bd501e67c166869b70818d945d2b857d7734a5f4756376b67
+0644	reviewed-text	Studio/Tests/StudioConnectionPairingDecisionTests.swift	cf4aa0a43da61469a17b6c77ca8ca28a92aaf313fb9d8b9c5d797440d5267e61
 0644	text	Studio/Tests/StudioConnectionRecoveryFlowTests.swift
 0644	reviewed-text	Studio/Tests/StudioConnectivitySpeedTests.swift	2d85549b9f9f05fdd875a42c2552c8b3642af038072cb346ff0f049b6daa5c7d
 0644	reviewed-text	Studio/Tests/StudioControllerClientTests.swift	f49129e1771402edc8cc732ce4bf9cf7362942c6c8402ee902af61e7bafcc60e
@@ -546,9 +551,9 @@
 0644	text	Studio/Tests/StudioDeviceFilamentPresentationTests.swift
 0644	text	Studio/Tests/StudioDeviceLayoutPreferenceTests.swift
 0644	text	Studio/Tests/StudioDevicePhase3PresentationTests.swift
-0644	reviewed-text	Studio/Tests/StudioDevicePresentationTests.swift	22a0ad58f587153c4369e21d6045d4e05c60cfc1de9d44e933fe35fa17b9fe05
+0644	reviewed-text	Studio/Tests/StudioDevicePresentationTests.swift	36ec7b454845e4d1360c20cc4e1d86e723c38d05079387799f6eca23cc0ebb0c
 0644	text	Studio/Tests/StudioDeviceStageAtomsTests.swift
-0644	reviewed-text	Studio/Tests/StudioDeviceStoreTests.swift	8dd5c19781f1d17920b47fbba8e8d870269a701e517664a9415a708e781f7b4b
+0644	reviewed-text	Studio/Tests/StudioDeviceStoreTests.swift	37f62663d38362518cebc67a9e27113a244b36a3d90e458e211333a938661abe
 0644	text	Studio/Tests/StudioDirectContextWaitTests.swift
 0644	reviewed-text	Studio/Tests/StudioDirectLinkTests.swift	4b8518289871a7a8907681efa675e46f0ccd815ac7a86cf56e86adb116821ede
 0644	reviewed-text	Studio/Tests/StudioDirectQualifiedLoopbackTests.swift	dc75d9b9c2ac694788863cae8f94bb2c5408f1c6bd23c0a9070c6734891ac897
@@ -635,7 +640,7 @@
 0644	text	Studio/Tests/StudioPrintPackageTests.swift
 0644	text	Studio/Tests/StudioPrintPictureTests.swift
 0644	text	Studio/Tests/StudioPrinterActivityTests.swift
-0644	reviewed-text	Studio/Tests/StudioPrinterErrorsTests.swift	d8cf885f28467351977c2ea1a27072eb559a4e8a647aa05a5033c4f900591e97
+0644	reviewed-text	Studio/Tests/StudioPrinterErrorsTests.swift	8b715dacbf316e9787abbb3cee50bf3c052f5a1e4bfab19f3296bd46503e80aa
 0644	reviewed-text	Studio/Tests/StudioPrinterFleetTests.swift	df2c740518cd81d5c58c7b4dde1462ba47ada3025042dd091933b90a9a2a2796
 0644	text	Studio/Tests/StudioPrinterJobTraceTests.swift
 0644	text	Studio/Tests/StudioPrinterStageTests.swift
@@ -687,6 +692,7 @@
 0644	text	Studio/Tests/StudioStoragePrintHistoryTests.swift
 0644	text	Studio/Tests/StudioStorageRoutingTests.swift
 0644	reviewed-text	Studio/Tests/StudioStoredPrintRecoveryTests.swift	cbc94a1206fcad34eb6ae124676d1e3f4124abb74587b92129e60471a5d7f11b
+0644	reviewed-text	Studio/Tests/StudioSupportEmailTests.swift	954bdafdd1d9b63d176aa59f20c23c00427173dca266eee35989049f756aad1f
 0644	text	Studio/Tests/StudioSurfacePreservationTests.swift
 0644	text	Studio/Tests/StudioSyncedFilamentOriginTests.swift
 0644	text	Studio/Tests/StudioTestSettingsDifference.swift
@@ -729,6 +735,16 @@
 0644	certificate	Studio/Tests/TrustFixtures/san-mismatch.der	3a8cf94fa32dab5c30184c5a79e354e85b89c0a45bddcf420c5690a46417edd4
 0644	certificate	Studio/Tests/TrustFixtures/san-server.der	2ed5b3c84ee7a117804eae5cdacf715f15c46b3a6d4cdc5cf100e94239f0f230
 0644	certificate	Studio/Tests/TrustFixtures/san-wildcard.der	eda427a665bfb420e2078b0a6b93bf5879b0fd83711fe267a534c33f66f832b6
+0644	certificate	Studio/Tests/TrustFixtures/scoped-allowed.der	f5a99675e348c45dcf827e508e18ff7cb278851b7f7956292ad848d87c4f584e
+0644	certificate	Studio/Tests/TrustFixtures/scoped-intermediate.der	0b3761307d1d593c1aa288dcf53151de0ebff4b029794cb1b66d88ada3cde612
+0644	certificate	Studio/Tests/TrustFixtures/scoped-other-trusted.der	b5af59334752c5720fb4653cfeb3c4980f5e19c82dcf36f623becc2a3d6d9608
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v1-direct.der	4aa351927d10443afa030623fb279a35fd946f7bad82f00df8210d69366c55cc
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v1-intermediate.der	a89f4652be53af24c885b8e466852ca2ecd7a708f3046a5391ec3d466c170ef4
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v1-other-direct.der	3c0237b4ddf49f6ee93805230dcbb4979c618b329ae234d86bdf850d471b3e73
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v1-via-intermediate.der	a35d56022956430a441acca336967043779c87a722703f6add14036c7d63345c
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v1-via-v1-intermediate.der	c6f1341e353feec5ab04d6c710a5a28ddf2599feb0ee1e0a9307a402a7852d75
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v3-missing-basic-allowed.der	da861e71fcb487e34864f0697b78d4720258b5dab50a8254a732d1a8fb4066e4
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v3-normal-other.der	13e304e82ce385c4c4513ba8d50fe92a1e83d6f44ccd5f95a69751e8bbf3d4a2
 0644	certificate	Studio/Tests/TrustFixtures/sha1-issuer.der	bb2d3e5a4f997d9c4e83cbddb8f65b8ffb3107bf62a051883b77e4e00d3e5e5d
 0644	certificate	Studio/Tests/TrustFixtures/sha1-leaf.der	06cd54f6b1758ff960e2324838561e9c2db072ff29e9abf8fed5961c288ea336
 0644	certificate	Studio/Tests/TrustFixtures/tampered-signature.der	c25a682e2b62783ee221a0ba62599416703477b26802c08d9ed3278211f85c14
@@ -743,6 +759,7 @@
 0644	text	Studio/UITests/StudioCalmCaptureUITests.swift
 0644	text	Studio/UITests/StudioConnectivityUXUITests.swift
 0644	text	Studio/UITests/StudioControllerUITests.swift
+0644	reviewed-text	Studio/UITests/StudioCustomerSupportUITests.swift	5c68a5b8f6086cbf14d111bb84328c6212fe69ed5d7d659c6f88be10553b7ab5
 0644	text	Studio/UITests/StudioCutUITests.swift
 0644	text	Studio/UITests/StudioDataBackupUITests.swift
 0644	text	Studio/UITests/StudioDataRecoveryUITests.swift
@@ -887,9 +904,9 @@
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/StorageLinkEngine.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/StorageOperation.swift
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionHeaderMarkTests.swift
-0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionMomEasyTests.swift	b364af1a6122c3321d9dc53e3fd9c04c24a4065b6602ff9b6a9fe824f185ac4c
+0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionMomEasyTests.swift	d73bca2ef5bdda8b00f4056459f346f2517c0bc8a08356a4313b5402b96f30eb
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionPairingPresentationTests.swift
-0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupFlowTests.swift	1ea3629e424a5b84063c0f7add7e61d453bca546d66b084cb06542d2f737f76f
+0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupFlowTests.swift	99e4ea53cf2220c580c92c7bd05935f344d89697dae7700785b9428f5aa80838
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupPreparationTests.swift
 0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupTests.swift	804bc89bc1bc745a27761df8872a7cab40cdc51c07c956156a3d9b6f99517eaa
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupWizardTests.swift
@@ -1148,7 +1165,7 @@
 0644	text	controller/windows/notices/mingw-w64/COPYING.winstorecompat.txt
 0644	text	controller/windows/pairing.py
 0644	text	controller/windows/pake.def
-0644	reviewed-text	controller/windows/printer.py	a32bb20789df6921b835622c69e5712d2bf96cc66f55357b65a718862c341390
+0644	reviewed-text	controller/windows/printer.py	50d28003f2b33a5915a506a83ece6ab682832a511cb212fcdef14b91b2fc9d80
 0644	text	controller/windows/relay.py
 0644	text	controller/windows/requirements-wheels.sha256
 0644	text	controller/windows/requirements.txt
@@ -1157,10 +1174,11 @@
 0644	text	controller/windows/state.py
 0644	text	controller/windows/tests/test_artifacts.py
 0644	reviewed-text	controller/windows/tests/test_destinations.py	640ba8be1a6e0903ac3904265c27b2ad1e0e2a55d8d434639db964076d99b153
-0644	reviewed-text	controller/windows/tests/test_device_rows.py	5dba45340802684b6fddd2be59b5fee28d651874d690656b19252204f7bdd9d7
+0644	reviewed-text	controller/windows/tests/test_device_rows.py	7a011b3d33405eaf2012fc07368e38aa4458dd4a32e1d895d24c29638c6ce919
 0644	reviewed-text	controller/windows/tests/test_ftps.py	38d591ec80e4293044f87f651ea6cf126c7cb837c5ebb04046c52b06c3ebd8d3
+0644	text	controller/windows/tests/test_installer_upgrade.py
 0644	reviewed-text	controller/windows/tests/test_jobs.py	d57e3c016ee20af04f465bdd72ab1ffa4fa290bdeed6bd6afd08585db1119da9
-0644	reviewed-text	controller/windows/tests/test_loopback.py	b7bc60419b493586348fab98e9ae7d63e83cd8e9a610dd0a131a9259ad8cb256
+0644	reviewed-text	controller/windows/tests/test_loopback.py	baef8838f7e40a9ffaabe58e2d93b9aac542f5ec01f8533dc7b792b682be9c3d
 0644	reviewed-text	controller/windows/tests/test_offline.py	48f1f45664aa7b21e3d1be3086241a04ee1e998a3593d6580818488a04e24811
 0644	text	controller/windows/vault.py
 0644	text	controller/windows/verify_previous.py

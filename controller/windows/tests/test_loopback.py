@@ -3,6 +3,7 @@ import asyncio
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPSConnection
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -92,6 +93,38 @@ def temporary_tls(serial, handler):
 
 
 class PrinterLoopbackTests(unittest.TestCase):
+    def test_scoped_v1_certificate_profile(self):
+        fixtures = Path(__file__).resolve().parents[3] / "Studio/Tests/TrustFixtures"
+        def der(name):
+            return (fixtures / ("scoped-" + name + ".der")).read_bytes()
+        allowed, other = der("allowed"), der("other-trusted")
+        anchors = [allowed, other]
+        # The socket supplies an OpenSSL-verified path. Exercise the extra profile
+        # restrictions independently, with the fixture clock fixed inside its validity.
+        at = datetime(2026, 12, 7, 10, 26, 39, tzinfo=timezone.utc)
+        serial = "TESTH2C123456789"
+        with patch.object(printer, "datetime") as clock:
+            clock.now.return_value = at
+            with self.assertRaises(printer.PrinterIdentityRejected):
+                printer.verify_chain([der("v1-direct"), allowed], serial, anchors)
+            with patch.object(printer, "LEGACY_ISSUER_SHA256", hashlib.sha256(allowed).hexdigest()):
+                printer.verify_chain([der("v1-direct"), allowed], serial, anchors)
+                printer.verify_chain([der("v3-normal-other"), other], serial, anchors)
+                for path, ident, roots, offset in [
+                    (["v1-other-direct", "other-trusted"], serial, anchors, 0),
+                    (["v1-via-intermediate", "intermediate", "allowed"], serial, anchors, 0),
+                    (["v1-via-v1-intermediate", "v1-intermediate", "allowed"], serial, anchors, 0),
+                    (["v3-missing-basic-allowed", "allowed"], serial, anchors, 0),
+                    (["v1-direct", "allowed"], serial.lower(), anchors, 0),
+                    (["v1-direct", "allowed"], serial, [other], 0),
+                    (["v1-direct"], serial, [der("v1-direct")], 0),
+                    (["v1-direct", "allowed"], serial, anchors, -10),
+                    (["v1-direct", "allowed"], serial, anchors, 90),
+                ]:
+                    with self.subTest(profile=path, days=offset), self.assertRaises(printer.PrinterIdentityRejected):
+                        clock.now.return_value = at + timedelta(days=offset)
+                        printer.verify_chain([der(name) for name in path], ident, roots)
+
     @unittest.skipUnless(hasattr(ssl.SSLSocket, "get_verified_chain"), "requires the shipped Python 3.13 TLS inspection API")
     def test_mqtt_vault_code_only_after_exact_verified_serial(self):
         def device(sock):

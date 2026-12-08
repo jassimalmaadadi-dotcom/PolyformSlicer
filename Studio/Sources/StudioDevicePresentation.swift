@@ -76,6 +76,8 @@ enum StudioDevicePresentation {
         case "pause", "paused": heading = "Paused"
         case "prepare", "preparing": heading = "Preparing"
         case "slicing": heading = "Slicing"
+        case "heating": heading = "Heating"
+        case "calibrating": heading = "Calibrating"
         case "finish", "finished", "completed": heading = "Completed"
         case "failed": heading = "Print failed"
         default: return nil
@@ -111,7 +113,7 @@ enum StudioDevicePresentation {
         guard let endpoint else { return "Connect" }
         let name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let serial = serial.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let serial = serial.trimmingCharacters(in: .whitespacesAndNewlines)
         return name == endpoint.name && host == endpoint.host && serial == endpoint.serial && !accessCodeChanged
             ? "Reconnect" : "Update connection"
     }

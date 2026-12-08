@@ -313,7 +313,11 @@ class Invitation:
                     send("working", seq, canonical({"kind": "studio_pair_working", "schema_version": 1, "stage": stage[0]}))
                     continue
                 except PairingError as error:
-                    send("failed", seq, canonical({"kind": "studio_pair_failed", "schema_version": 1, "reason": str(error)}))
+                    # Older v3 mobile clients know only the published wire reasons.
+                    reason = str(error)
+                    if reason in ("printer_identity_rejected", "report_access_denied"):
+                        reason = "printer_unreachable"
+                    send("failed", seq, canonical({"kind": "studio_pair_failed", "schema_version": 1, "reason": reason}))
                     self.event("failure", str(error))
                     return
                 except Exception:

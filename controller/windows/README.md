@@ -1,6 +1,6 @@
 # Polyform Slicer Companion v0.1 Beta for Windows
 
-Download the **unsigned Windows x64 Setup** asset from the Polyform Slicer 1.1.0 beta release. Close any running Companion before updating. Setup can replace the installed 124.69 release and keeps its saved printers, device pairings and sign-in preference. Run Setup on a Windows 11 x64 PC, then open **Polyform Slicer Companion** from Start. Windows may display an unknown-publisher notice. The installed app identifies itself as Companion v0.1 Beta (124.70). [Release downloads and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12470)
+Download the **unsigned Windows x64 Setup** asset from the Polyform Slicer 1.1.1 beta release. Close any running Companion before updating. Setup can replace the installed 124.69 and 124.70 releases and keeps its saved printers, device pairings and sign-in preference. Run Setup on a Windows 11 x64 PC, then open **Polyform Slicer Companion** from Start. Windows may display an unknown-publisher notice. The installed app identifies itself as Companion v0.1 Beta (124.71). [Release downloads and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.1-beta.12471)
 
 For a portable build, extract the entire ZIP to a folder owned by your Windows account and open `Polyform Slicer Companion.exe` beside its runtime. Both distributions include Python and the app dependencies. If you keep a portable copy in a new location, turn on **Start when I sign in** in the new copy to use it at login.
 
@@ -14,7 +14,7 @@ The selected main printer uses the full controller workflow. Each iPad or iPhone
 
 Setup values and access codes are encrypted by Windows DPAPI for the signed-in user. The app uses a private ACL under the user’s local application data. Pairing sessions are ephemeral and the application does not keep the six-digit code. The package includes a checksum manifest. The ZIP hash should be checked separately through a trusted copy of the build receipt.
 
-The installation includes the project license, Windows runtime notices, the matching project source URL and the source of the bundled zeroconf library. [Project license](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/v1.1.0-beta.12470/LICENSE) · [Windows runtime notices](RUNTIME-NOTICES.md) · [Corresponding source](CORRESPONDING-SOURCE.md)
+The installation includes the project license, Windows runtime notices, the matching project source URL and the source of the bundled zeroconf library. [Project license](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/v1.1.1-beta.12471/LICENSE) · [Windows runtime notices](RUNTIME-NOTICES.md) · [Corresponding source](CORRESPONDING-SOURCE.md)
 
 ## Run the packaged offline checks
 

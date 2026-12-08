@@ -1,6 +1,6 @@
 # Windows runtime and installer notices
 
-The [project source](CORRESPONDING-SOURCE.md) identifies the matching Polyform Slicer source archive. The installed project's license text and notice index are at `LICENSE` and `THIRD_PARTY_NOTICES.md`. The [project notices](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/v1.1.0-beta.12470/THIRD_PARTY_NOTICES.md) cover the broader repository. Its verbatim source-tree index is also included in `notices/PROJECT-THIRD-PARTY-NOTICES.md`.
+The [project source](CORRESPONDING-SOURCE.md) identifies the matching Polyform Slicer source archive. The installed project's license text and notice index are at `LICENSE` and `THIRD_PARTY_NOTICES.md`. The [project notices](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/v1.1.1-beta.12471/THIRD_PARTY_NOTICES.md) cover the broader repository. Its verbatim source-tree index is also included in `notices/PROJECT-THIRD-PARTY-NOTICES.md`.
 
 ## Python and native libraries
 

@@ -46,6 +46,8 @@ VIAddVersionKey "OriginalFilename" "Polyform-Slicer-Companion-Windows-x64-Setup.
 Var StageDir
 Var CompanionMutex
 Var PreviousInstall
+Var PreviousLauncher
+Var PreviousBuild
 Var RestoreStartup
 
 ; The app holds this exact SID-scoped mutex from process startup. Holding it
@@ -106,12 +108,25 @@ Function RequireEmptyDestination
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
     StrCpy $PreviousInstall ""
     StrCmp $0 "" checkDestination
+    StrCmp $0 "$INSTDIR" currentLocation
     StrCmp $0 "${PREVIOUS_DESTINATION}" 0 occupied
+    StrCpy $PreviousBuild "124.69"
+    StrCpy $PreviousLauncher "${PREVIOUS_LAUNCHER}"
     ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "DisplayVersion"
     StrCmp $1 "${PREVIOUS_VERSION}" 0 occupied
     IfFileExists "$0\${PREVIOUS_LAUNCHER}" 0 occupied
     IfFileExists "$0\Uninstall.exe" 0 occupied
     StrCpy $PreviousInstall "$0"
+    Goto checkDestination
+currentLocation:
+    ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "DisplayVersion"
+    StrCmp $1 "v0.1 Beta (124.70)" 0 occupied
+    IfFileExists "$INSTDIR\${LAUNCHER}" 0 occupied
+    IfFileExists "$INSTDIR\Uninstall.exe" 0 occupied
+    StrCpy $PreviousBuild "124.70"
+    StrCpy $PreviousLauncher "${LAUNCHER}"
+    StrCpy $PreviousInstall "$INSTDIR"
+    Goto clear
 checkDestination:
     IfFileExists "${SHORTCUT}" occupied
     System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r0 ?e'
@@ -156,24 +171,25 @@ Section "Install"
     WriteUninstaller "$StageDir\Uninstall.exe"
     IfErrors extractFailed
     SetOutPath "$LOCALAPPDATA\Programs"
-    ; Publish the complete new directory before relinquishing the old install.
-    ; The previous release has a different fixed directory and shortcut.
-    Rename "$StageDir" "$INSTDIR"
-    IfErrors extractFailed
-    StrCpy $StageDir "$INSTDIR"
-    StrCpy $RestoreStartup 0
-    StrCmp $PreviousInstall "" publish
+    ; Keep the staged app separate until the authenticated predecessor exits.
+    ; A restart after removal can resume from a clean install and keeps the vault.
+    ReadRegDWORD $RestoreStartup HKCU "Software\PolyformSlicerCompanion\Setup" "RestoreStartup12471"
+    StrCmp $PreviousInstall "" installStaged
     ; Verify the copy we will execute against the prior published installer.
     InitPluginsDir
     System::Call 'kernel32::CopyFileW(w "$PreviousInstall\Uninstall.exe", w "$PLUGINSDIR\previous-uninstall.exe", i 1) i .r0'
     StrCmp $0 0 previousFailed
-    nsExec::ExecToStack '"$StageDir\runtime\python.exe" -I -B "$StageDir\controller\windows\verify_previous.py" "$PLUGINSDIR\previous-uninstall.exe" "$PreviousInstall\package-checksums.csv"'
+    nsExec::ExecToStack '"$StageDir\runtime\python.exe" -I -B "$StageDir\controller\windows\verify_previous.py" "$PreviousBuild" "$PLUGINSDIR\previous-uninstall.exe" "$PreviousInstall\package-checksums.csv"'
     Pop $0
     Pop $1
     StrCmp $0 0 0 previousFailed
+    StrCpy $RestoreStartup 0
     ReadRegStr $0 HKCU "${RUN_KEY}" "${RUN_VALUE}"
-    StrCmp $0 '$\"$PreviousInstall\${PREVIOUS_LAUNCHER}$\" --startup' 0 +2
+    StrCmp $0 '$\"$PreviousInstall\$PreviousLauncher$\" --startup' 0 +2
     StrCpy $RestoreStartup 1
+    ClearErrors
+    WriteRegDWORD HKCU "Software\PolyformSlicerCompanion\Setup" "RestoreStartup12471" $RestoreStartup
+    IfErrors previousFailed
     ; The old uninstaller owns the same session mutex. Run its authenticated
     ; temp copy synchronously and let it remove only its registered files.
     System::Call 'kernel32::ReleaseMutex(p $CompanionMutex)'
@@ -184,7 +200,14 @@ Section "Install"
     Call LockCompanion
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
     StrCmp $0 "" 0 previousFailed
-publish:
+installStaged:
+    ; Recheck the fixed path and the shortcut after reacquiring the mutex.
+    ; No existing or unrelated destination is replaced.
+    IfFileExists "${SHORTCUT}" previousFailed
+    ClearErrors
+    Rename "$StageDir" "$INSTDIR"
+    IfErrors extractFailed
+    StrCpy $StageDir "$INSTDIR"
     ClearErrors
     SetOutPath "$INSTDIR"
     CreateShortCut "${SHORTCUT}" "$INSTDIR\${LAUNCHER}"
@@ -200,6 +223,8 @@ publish:
     StrCmp $RestoreStartup 1 0 +2
     WriteRegStr HKCU "${RUN_KEY}" "${RUN_VALUE}" '$\"$INSTDIR\${LAUNCHER}$\" --startup'
     IfErrors registrationFailed
+    DeleteRegValue HKCU "Software\PolyformSlicerCompanion\Setup" "RestoreStartup12471"
+    DeleteRegKey /ifempty HKCU "Software\PolyformSlicerCompanion\Setup"
     Goto installed
 
 previousFailed:
