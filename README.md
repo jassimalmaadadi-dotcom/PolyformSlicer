@@ -8,12 +8,13 @@ Polyform Slicer is a landscape iPad slicer and a companion iPhone app for Bambu 
 
 ## Download Polyform Slicer Companion
 
-Use the Polyform Slicer Companion beta with Polyform Slicer 1.1.0 (124.70) on iPad or iPhone.
+The Companion release for Polyform Slicer **1.1.1 (124.71)** is available below. The iPhone/iPad app is distributed separately on the App Store. For **1.1.0 (124.70)**, the [previous Companion downloads](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12470) remain available.
 
-- **Apple silicon Mac, macOS 14 or later.** Unzip the download, move the app to **Applications**, and open it. [Download Polyform Slicer Companion for Mac (build 26)](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-macOS-arm64-build26.zip)
-- **Windows 11 x64.** Run Setup, or extract the entire portable ZIP before opening Companion. This beta is unsigned, so Windows may show **Unknown publisher**. [Download Polyform Slicer Companion for Windows](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-Windows-x64.zip)
+- **Apple silicon Mac, macOS 14 or later.** [Download build 27](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-macOS-arm64-build27.zip). Unzip it, move the notarized app to **Applications**, and open it.
+- **Windows 11 x64.** [Download Setup 124.71](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-Windows-x64-Setup.exe) or the [portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-Windows-x64.zip). Setup is unsigned and may show **Unknown publisher**. Upgrade under the same Windows account without uninstalling first. See the [Windows setup and upgrade guide](controller/windows/INSTALLER.md).
+- **Windows 11 ARM64.** The portable x64 build was tested under emulation. The x64 installer does not install on ARM.
 
-The release page includes the matching source archives, checksums, and setup instructions. [Polyform Slicer Companion releases](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases)
+[Release notes and sources](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.1-beta.12471) · [SHA-256 checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/SHA256SUMS.txt) · [iPhone/iPad 124.71 source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-iOS-1.1.1-124.71-source.tar.gz)
 
 <details>
 <summary>Previous downloads for 124.69</summary>

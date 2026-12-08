@@ -1,24 +1,17 @@
-# Polyform Slicer v0.1 Beta
+# Polyform Slicer release notes
 
-**Release tag** `v0.1.0-beta`
+## Companion for 1.1.1 (124.71)
 
-**Beta status** · Source prerelease.
+[Release and corresponding source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.1-beta.12471) · [SHA-256 checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/SHA256SUMS.txt) · [iPhone/iPad source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-iOS-1.1.1-124.71-source.tar.gz)
 
-Polyform Slicer brings project preparation, slicing and toolpath preview to iPad. Its iPhone interface provides printer monitoring and controls. The Mac and Windows Companions pair with a mobile device using one code and support local and non-local access.
+- **Mac:** [Build 27](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-macOS-arm64-build27.zip) for Apple silicon with macOS 14 or later. The download is signed and notarized.
+- **Windows:** [124.71 x64 Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-Windows-x64-Setup.exe) and [portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-Windows-x64.zip). Windows may show **Unknown publisher**. Use the [same-account upgrade instructions](../../controller/windows/INSTALLER.md). Windows 11 ARM64 can use the portable x64 app under emulation, not the x64 installer.
+- The Companion pairing screen now explains where to enter its six-digit code on iPad or iPhone. Support for an older A1 mini certificate profile keeps printer identity and certificate verification in place.
 
-## Included workflows
+The exact Windows Setup passed clean install, launch, uninstall and an in-place upgrade from public build 124.70 on a Windows Server 2025 x64 VM. The upgrade preserved synthetic paired-device records and the sign-in preference. The portable package launched under emulation on a Windows 11 ARM64 VM. These tests did not exercise physical printers. Mac Gatekeeper and notarization checks passed. [Known limitations](KNOWN_LIMITATIONS.md)
 
-- Import, arrange, edit and slice projects on iPad. Review layers, materials, nozzle assignments and print-package readiness.
-- Save independent editable projects and sliced packages to Files. Existing copies survive filename collisions.
-- Monitor jobs and supported controls from an iPhone. The phone opens directly into the printer interface.
-- Pair a supported printer through a desktop Companion. Use the same mobile setup on a Mac or Windows PC. The release operator configures the relay for non-local access.
+On iPhone, 1.1.1 keeps the camera in portrait and adds full-screen pinch-to-zoom. It also adds clearer printer status and supported alerts. On iPad and iPhone, the app adds Companion download and feedback links. The Apple build is separate from the desktop downloads.
 
-## Installing the beta
+[Previous 124.70 release](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12470) · [Build from source](BUILD.md)
 
-To build the iPad and iPhone app, use an Apple silicon Mac and follow the Apple build steps. The build guide also links to the Mac Companion instructions and the Windows x64 toolchain and packaging guide. Build from source for this beta. [Build guide](BUILD.md)
-
-## Known limitations and upcoming work
-
-The next qualification steps include installing on a clean Windows PC, verifying a notarized Mac download, and testing iPad upgrades and external Files providers on physical hardware. This beta updates the image and font libraries and includes fixes for glTF, FBX and STEP imports. Signed installers and the exact license record for their linked binaries are still pending. [Platform limitations](KNOWN_LIMITATIONS.md)
-
-To report a beta issue, include the platform, build number and steps that reproduce it. Keep access codes and personal project files private. [Contributing](../../CONTRIBUTING.md)
+If you report an issue, include the app and Companion builds, printer model, firmware and the step where it went wrong. Keep access codes and personal project files private.

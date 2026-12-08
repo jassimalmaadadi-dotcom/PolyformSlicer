@@ -1,12 +1,16 @@
-# Polyform Slicer Companion v0.1 Beta installer
+# Install or update Polyform Slicer Companion for Windows
 
-Open `PolyformSlicer-Companion-Windows-x64-Setup.exe` on a Windows 11 x64 PC. Open the Companion app from the Start menu after setup. The installer uses your Windows account and includes the same application and runtime as the portable ZIP.
+[Download Setup 124.71](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-Windows-x64.zip) · [SHA-256 checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/SHA256SUMS.txt)
 
-Setup uses `%LOCALAPPDATA%\Programs\PolyformSlicer Companion`. It pauses if Companion is already running or if that installation folder is occupied. To replace an installation, stop Companion in its window, close it, and use **Installed apps** in Windows Settings to uninstall it. Setup leaves app launch and sign-in preferences to you.
+Run Setup from your Windows account on an x64 PC, then open **Polyform Slicer Companion** from Start. Windows may show **Unknown publisher**; this installer is unsigned. Windows 11 on ARM can run the portable x64 app under emulation, but not the installer.
 
-Uninstall removes the installed application, its shortcut, and its registration. Companion’s setup and printer credentials remain under your account in `%LOCALAPPDATA%\PolyformSlicer Companion`. Uninstall clears a sign-in entry when it points to the copy being removed.
+## Update build 124.70 in place
 
-This is an unsigned preview. The installer was built and statically verified on macOS. Windows install and uninstall behavior still need a Windows PC acceptance run.
+1. On the existing account, stop Companion and exit it.
+2. Run the new 124.71 Setup under the same Windows account. Do not uninstall first; both versions have the same installer filename, so check the download’s release and hash.
+3. Open Companion from Start. Verify your printers, pairings and **Start when I sign in** setting are still there.
+
+The exact upgrade from public build 124.70 was tested on a Windows Server 2025 x64 VM with synthetic pairs. If Setup cannot recognize your existing installation, stop instead of deleting its folder or saved profiles. Uninstall removes the app and Start shortcut, not the saved settings under your account. It clears a sign-in entry only when it points to the removed copy.
 
 ## Build from the verified ZIP
 
