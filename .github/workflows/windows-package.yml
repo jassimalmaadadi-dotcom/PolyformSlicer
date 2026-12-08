@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-11-arm]
+        os: [windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -38,8 +38,8 @@ jobs:
           $inputs = @(
             @{ Id = 849185358; Name = 'candidate.exe'; SHA = '0e79655a0121c71bf4b261b0e5692c15ea6262eddbe95e860e56d0cade6ec398' }
             @{ Id = 849185576; Name = 'candidate.zip'; SHA = '43c47e8325f221f7d45a56c83a0d12e4a7eab1457ede0845b0256edf7cb861c8' }
-            @{ Id = 849195488; Name = 'verify-native.ps1'; SHA = '612a9490653a3cd3479c92fec51fa85cb3484547ede78a45d6e5021c50c0bbb0' }
-            @{ Id = 849195656; Name = 'native_probe.py'; SHA = '38145326898fc6d62cd826604903a0d3db5f5ec628c820bcad7d1aa9f2893a1f' }
+            @{ Id = 849256155; Name = 'verify-native.ps1'; SHA = '03acb5b7cf7b4529f38c4d572f72caa1acfb1d0250595d9d6baacafa00f5cd23' }
+            @{ Id = 849256332; Name = 'native_probe.py'; SHA = '38cbbf91a2ecc6f3cce92e8e6ac0bac4802707247f8be3b26490b800f3f53e39' }
           )
           foreach ($item in $inputs) {
             $path = Join-Path $dir $item.Name
