@@ -1,83 +1,49 @@
 name: Windows packaged Companion
 on:
-  workflow_dispatch:
   push:
-    branches: ['qa/windows-12471-0e79655a']
-    paths: ['.github/workflows/windows-package.yml']
-
+    paths:
+      - 'controller/**'
+      - 'Packages/PrinterFileTransfer/Sources/CPakePairing/**'
+      - '.github/workflows/windows-package.yml'
+      - 'VERSION'
+  workflow_dispatch:
 permissions:
   contents: read
-
 concurrency:
-  group: exact-windows-package-12471
-  cancel-in-progress: false
-
+  group: windows-package-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
+        with:
+          python-version: '3.13'
+      - run: bash controller/windows/ci/build-fixture.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-offline-fixture
+          path: ${{ runner.temp }}/companion-package/
+          retention-days: 1
+          if-no-files-found: error
   native:
-    # GitHub requires push access to read an unpublished release. The job revokes its own
-    # single-job installation token before invoking any downloaded program or test script.
-    permissions:
-      contents: write
-    if: github.repository == 'jassimalmaadadi-dotcom/PolyformSlicer' && github.ref == 'refs/heads/qa/windows-12471-0e79655a' && github.actor == 'jassimalmaadadi-dotcom'
+    needs: build
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-11-arm]
+        os: [windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 12
     steps:
-      - name: Fetch and hash the restricted candidate and test inputs
-        shell: pwsh
-        env:
-          QA_READ_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dir = Join-Path $env:RUNNER_TEMP 'polyform-exact-12471'
-          New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
-          $headers = @{ Authorization = "Bearer $env:QA_READ_TOKEN"; Accept = 'application/octet-stream'; 'X-GitHub-Api-Version' = '2022-11-28' }
-          $inputs = @(
-            @{ Id = 849185358; Name = 'candidate.exe'; SHA = '0e79655a0121c71bf4b261b0e5692c15ea6262eddbe95e860e56d0cade6ec398' }
-            @{ Id = 849185576; Name = 'candidate.zip'; SHA = '43c47e8325f221f7d45a56c83a0d12e4a7eab1457ede0845b0256edf7cb861c8' }
-            @{ Id = 849256155; Name = 'verify-native.ps1'; SHA = '03acb5b7cf7b4529f38c4d572f72caa1acfb1d0250595d9d6baacafa00f5cd23' }
-            @{ Id = 849256332; Name = 'native_probe.py'; SHA = '38cbbf91a2ecc6f3cce92e8e6ac0bac4802707247f8be3b26490b800f3f53e39' }
-          )
-          foreach ($item in $inputs) {
-            $path = Join-Path $dir $item.Name
-            $uri = "https://api.github.com/repos/jassimalmaadadi-dotcom/PolyformSlicer/releases/assets/$($item.Id)"
-            try { Invoke-WebRequest -Uri $uri -Headers $headers -OutFile $path -MaximumRedirection 5 -ErrorAction Stop }
-            catch { throw "Cannot read the restricted QA input $($item.Name) (HTTP $([int]$_.Exception.Response.StatusCode))." }
-            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $item.SHA) { throw "Restricted input digest mismatch: $($item.Name)" }
-            Write-Host "Verified $($item.Name) SHA-256 $($item.SHA)"
-          }
-      - name: Revoke this job's draft-reading token before executing any candidate code
-        shell: pwsh
-        env:
-          QA_DRAFT_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $headers = @{ Authorization = "Bearer $env:QA_DRAFT_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
-          $r = Invoke-WebRequest -Method Delete -Uri 'https://api.github.com/installation/token' -Headers $headers -SkipHttpErrorCheck
-          if ($r.StatusCode -ne 204) { throw "Job token revocation failed (HTTP $($r.StatusCode)); candidate execution is blocked." }
-          $check = Invoke-WebRequest -Uri 'https://api.github.com/installation/repositories' -Headers $headers -SkipHttpErrorCheck
-          if ($check.StatusCode -ne 401) { throw "Credential still usable (HTTP $($check.StatusCode)); candidate execution is blocked." }
-          Write-Host 'GitHub revoked this job token; a second API request returned 401. Candidate code can now run without repository write access.'
-      - name: Download and authenticate the published 124.70 installer
-        shell: pwsh
-        run: |
-          $path = Join-Path $env:RUNNER_TEMP 'polyform-exact-12471/previous.exe'
-          Invoke-WebRequest -Uri 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-Windows-x64-Setup.exe' -OutFile $path
-          if ((Get-FileHash -LiteralPath $path).Hash -ine 'e93c26ef841682488c8a40fec14372d40b69510f4f5d9a260fe75518862a654d') { throw 'Unexpected public predecessor' }
-      - name: Exercise the exact programs with a synthetic profile in the disposable VM
-        shell: pwsh
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'polyform-exact-12471'
-          if ($env:QA_READ_TOKEN -or $env:QA_DRAFT_TOKEN -or $env:GITHUB_TOKEN -or $env:GH_TOKEN) { throw 'Unexpected repository credential in native test environment' }
-          & (Join-Path $dir 'verify-native.ps1') -Setup (Join-Path $dir 'candidate.exe') -Zip (Join-Path $dir 'candidate.zip') -PreviousSetup (Join-Path $dir 'previous.exe') -Evidence (Join-Path $env:RUNNER_TEMP 'polyform-native-receipt.json')
-      - name: Retain only the sanitized test result
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          name: native-result-${{ matrix.os }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/polyform-native-receipt.json
-          retention-days: 7
-          if-no-files-found: warn
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-offline-fixture
+          path: ${{ runner.temp }}/companion-package/
+      - run: ./controller/windows/ci/verify-package.ps1
