@@ -10,27 +10,32 @@ SetCompressor /SOLID lzma
 !include "WinVer.nsh"
 !include "payload.nsh"
 
-!define PRODUCT "PolyformSlicer Companion"
-!define LAUNCHER "PolyformSlicer Companion.exe"
-!define DESTINATION "$LOCALAPPDATA\Programs\PolyformSlicer Companion"
-!define SHORTCUT "$SMPROGRAMS\PolyformSlicer Companion.lnk"
+!define PRODUCT "Polyform Slicer Companion"
+!define LAUNCHER "Polyform Slicer Companion.exe"
+!define DESTINATION "$LOCALAPPDATA\Programs\Polyform Slicer Companion"
+!define SHORTCUT "$SMPROGRAMS\Polyform Slicer Companion.lnk"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\PolyformSlicerCompanion"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define RUN_VALUE "PolyformSlicerCompanion"
+; The prior build owns these historical paths. Its vault, uninstall key and
+; login value remain compatible across the product-label correction.
+!define PREVIOUS_DESTINATION "$LOCALAPPDATA\Programs\PolyformSlicer Companion"
+!define PREVIOUS_LAUNCHER "PolyformSlicer Companion.exe"
+!define PREVIOUS_VERSION "v0.1 Beta (124.69)"
 
 Name "${PRODUCT} ${RELEASE_LABEL}"
-OutFile "PolyformSlicer-Companion-Windows-x64-Setup.exe"
+OutFile "Polyform-Slicer-Companion-Windows-x64-Setup.exe"
 InstallDir "${DESTINATION}"
 VIProductVersion "${PRODUCT_VERSION}"
 VIAddVersionKey "ProductName" "${PRODUCT}"
-VIAddVersionKey "FileDescription" "PolyformSlicer Companion Windows x64 Setup"
+VIAddVersionKey "FileDescription" "Polyform Slicer Companion Windows x64 Setup"
 VIAddVersionKey "CompanyName" "Polyform"
 VIAddVersionKey "LegalCopyright" "Copyright 2026 Polyform"
 VIAddVersionKey "FileVersion" "${RELEASE_LABEL}"
 VIAddVersionKey "ProductVersion" "${RELEASE_LABEL}"
-VIAddVersionKey "OriginalFilename" "PolyformSlicer-Companion-Windows-x64-Setup.exe"
+VIAddVersionKey "OriginalFilename" "Polyform-Slicer-Companion-Windows-x64-Setup.exe"
 
-!define MUI_FINISHPAGE_TEXT "Use the PolyformSlicer Companion shortcut in the Start menu to open the app."
+!define MUI_FINISHPAGE_TEXT "Use the Polyform Slicer Companion shortcut in the Start menu to open the app."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -40,6 +45,8 @@ VIAddVersionKey "OriginalFilename" "PolyformSlicer-Companion-Windows-x64-Setup.e
 
 Var StageDir
 Var CompanionMutex
+Var PreviousInstall
+Var RestoreStartup
 
 ; The app holds this exact SID-scoped mutex from process startup. Holding it
 ; blocks another launcher for this user session until Setup or uninstall exits.
@@ -82,11 +89,11 @@ acquired:
     StrCpy $CompanionMutex "$9"
     Return
 running:
-    MessageBox MB_OK|MB_ICONINFORMATION "PolyformSlicer Companion is running. Stop Companion from its window, close it, then run Setup again." /SD IDOK
+    MessageBox MB_OK|MB_ICONINFORMATION "Polyform Slicer Companion is running. Stop Companion from its window, close it, then run Setup again." /SD IDOK
     SetErrorLevel 2
     Abort
 unavailable:
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Setup could not verify that PolyformSlicer Companion is closed." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Setup could not verify that Polyform Slicer Companion is closed." /SD IDOK
     SetErrorLevel 2
     Abort
 FunctionEnd
@@ -97,8 +104,15 @@ FunctionEnd
 Function RequireEmptyDestination
     ClearErrors
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
-    StrCmp $0 "" +2
-    Goto occupied
+    StrCpy $PreviousInstall ""
+    StrCmp $0 "" checkDestination
+    StrCmp $0 "${PREVIOUS_DESTINATION}" 0 occupied
+    ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "DisplayVersion"
+    StrCmp $1 "${PREVIOUS_VERSION}" 0 occupied
+    IfFileExists "$0\${PREVIOUS_LAUNCHER}" 0 occupied
+    IfFileExists "$0\Uninstall.exe" 0 occupied
+    StrCpy $PreviousInstall "$0"
+checkDestination:
     IfFileExists "${SHORTCUT}" occupied
     System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r0 ?e'
     Pop $1
@@ -142,10 +156,36 @@ Section "Install"
     WriteUninstaller "$StageDir\Uninstall.exe"
     IfErrors extractFailed
     SetOutPath "$LOCALAPPDATA\Programs"
-    ; Rename publishes the entire fresh project only when the destination is unused.
+    ; Publish the complete new directory before relinquishing the old install.
+    ; The previous release has a different fixed directory and shortcut.
     Rename "$StageDir" "$INSTDIR"
     IfErrors extractFailed
-
+    StrCpy $StageDir "$INSTDIR"
+    StrCpy $RestoreStartup 0
+    StrCmp $PreviousInstall "" publish
+    ; Verify the copy we will execute against the prior published installer.
+    InitPluginsDir
+    System::Call 'kernel32::CopyFileW(w "$PreviousInstall\Uninstall.exe", w "$PLUGINSDIR\previous-uninstall.exe", i 1) i .r0'
+    StrCmp $0 0 previousFailed
+    nsExec::ExecToStack '"$StageDir\runtime\python.exe" -I -B "$StageDir\controller\windows\verify_previous.py" "$PLUGINSDIR\previous-uninstall.exe" "$PreviousInstall\package-checksums.csv"'
+    Pop $0
+    Pop $1
+    StrCmp $0 0 0 previousFailed
+    ReadRegStr $0 HKCU "${RUN_KEY}" "${RUN_VALUE}"
+    StrCmp $0 '$\"$PreviousInstall\${PREVIOUS_LAUNCHER}$\" --startup' 0 +2
+    StrCpy $RestoreStartup 1
+    ; The old uninstaller owns the same session mutex. Run its authenticated
+    ; temp copy synchronously and let it remove only its registered files.
+    System::Call 'kernel32::ReleaseMutex(p $CompanionMutex)'
+    System::Call 'kernel32::CloseHandle(p $CompanionMutex)'
+    ExecWait '"$PLUGINSDIR\previous-uninstall.exe" /S _?=$PreviousInstall' $0
+    IfErrors previousFailed
+    StrCmp $0 0 0 previousFailed
+    Call LockCompanion
+    ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    StrCmp $0 "" 0 previousFailed
+publish:
+    ClearErrors
     SetOutPath "$INSTDIR"
     CreateShortCut "${SHORTCUT}" "$INSTDIR\${LAUNCHER}"
     IfErrors registrationFailed
@@ -157,9 +197,14 @@ Section "Install"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+    StrCmp $RestoreStartup 1 0 +2
+    WriteRegStr HKCU "${RUN_KEY}" "${RUN_VALUE}" '$\"$INSTDIR\${LAUNCHER}$\" --startup'
     IfErrors registrationFailed
     Goto installed
 
+previousFailed:
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Setup could not verify or replace the previous Companion installation. Your saved pairing and printer data remain in your account." /SD IDOK
+    Goto extractFailed
 registrationFailed:
     Delete "${SHORTCUT}"
     DeleteRegKey HKCU "${UNINSTALL_KEY}"

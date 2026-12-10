@@ -76,6 +76,8 @@ enum StudioDevicePresentation {
         case "pause", "paused": heading = "Paused"
         case "prepare", "preparing": heading = "Preparing"
         case "slicing": heading = "Slicing"
+        case "heating": heading = "Heating"
+        case "calibrating": heading = "Calibrating"
         case "finish", "finished", "completed": heading = "Completed"
         case "failed": heading = "Print failed"
         default: return nil
@@ -111,7 +113,7 @@ enum StudioDevicePresentation {
         guard let endpoint else { return "Connect" }
         let name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let serial = serial.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let serial = serial.trimmingCharacters(in: .whitespacesAndNewlines)
         return name == endpoint.name && host == endpoint.host && serial == endpoint.serial && !accessCodeChanged
             ? "Reconnect" : "Update connection"
     }
@@ -174,6 +176,7 @@ enum StudioDevicePresentation {
     // Exact display_name and subseries from resources/printers/*.json. Unknown
     // hardware identifiers are preserved by telemetry, never printed as models.
     static func exactModelName(code: String) -> String? {
+        if let rack = StudioRackPrinter(code: code) { return rack.model }
         let names = [
             "BL-P001": "Bambu Lab X1 Carbon", "BL-P002": "Bambu Lab X1",
             "C11": "Bambu Lab P1P", "C12": "Bambu Lab P1S", "C13": "Bambu Lab X1E",
@@ -519,17 +522,17 @@ extension StudioDevicePresentation {
         }
     }
 
-    static let printerModeFootnote = "The printer's reports don't say which mode it is in, so Studio shows Unknown rather than guessing."
+    static let printerModeFootnote = "The printer's reports don't say which mode it is in, so Polyform Slicer shows Unknown rather than guessing."
 
     /// What each H2C network mode means for Studio (help card).
     static var modeHelp: [(title: String, text: String)] { [
-        ("LAN only + Developer Mode", "Studio works fully on this " + StudioDeviceWord.name + ": status, controls, filament and printing. The camera also needs LAN Only Liveview on that page."),
-        ("LAN only (Developer Mode off)", "Studio may see the printer's status, but the printer refuses controls and prints from Studio."),
-        ("Cloud mode", "The printer talks to Bambu's cloud and refuses Studio's controls and prints."),
-        ("How to switch", "On the printer's screen open Settings, then LAN Only (on a P1 it's under WLAN). Turn on LAN Only Mode, then Developer Mode. The printer drops its connection for a moment; Studio reconnects by itself."),
+        ("LAN only + Developer Mode", "Polyform Slicer works fully on this " + StudioDeviceWord.name + ": status, controls, filament and printing. The camera also needs LAN Only Liveview on that page."),
+        ("LAN only (Developer Mode off)", "Polyform Slicer may see the printer's status, but the printer refuses controls and prints from Polyform Slicer."),
+        ("Cloud mode", "The printer talks to Bambu's cloud and refuses Polyform Slicer's controls and prints."),
+        ("How to switch", "On the printer's screen open Settings, then LAN Only (on a P1 it's under WLAN). Turn on LAN Only Mode, then Developer Mode. The printer drops its connection for a moment; Polyform Slicer reconnects by itself."),
     ] }
 
-    static let modeChangedText = "The printer's connection dropped. If you just changed its mode (LAN only or Developer Mode), that's expected. Studio reconnects automatically."
+    static let modeChangedText = "The printer's connection dropped. If you just changed its mode (LAN only or Developer Mode), that's expected. Polyform Slicer reconnects automatically."
 }
 
 /// finishTime's formatters, one per template, locale and time zone: allocating

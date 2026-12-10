@@ -15,6 +15,8 @@ struct StartCommand {
     let artifactByteCount: Int
     let plateIndex: Int
     let request: StudioProjectFileRequest
+    let rackReview: RackPrintReview?
+    let a1VersionModel: String?
 }
 
 enum LinkCommand {
@@ -86,7 +88,8 @@ enum LinkCommand {
               let sha = object["artifact_sha256"] as? String, LinkJSON.isHex(sha, count: 64),
               let count = LinkJSON.int(object["artifact_byte_count"]), (1...maximumArtifactBytes).contains(count),
               let plate = LinkJSON.int(object["plate_index"]), (1...64).contains(plate),
-              let project = object["project"] as? [String: Any], Set(project.keys) == projectKeys,
+              let project = object["project"] as? [String: Any],
+              [projectKeys, projectKeys.union(["rack_review"]), projectKeys.union(["a1_version_printer_type"])].contains(Set(project.keys)),
               let taskName = project["task_name"] as? String, LinkJSON.isTaskName(taskName),
               let options = project["options"] as? [String: Any], Set(options.keys) == optionKeys,
               let bedLeveling = LinkJSON.int(options["bed_leveling"]), (0...2).contains(bedLeveling),
@@ -113,8 +116,18 @@ enum LinkCommand {
         let request = StudioProjectFileRequest(taskName: taskName, plateIndex: plate, amsMapping: trays,
             amsMapping2: amsMapping2, nozzleMapping: nozzleMapping, useAMS: useAMS, bedLeveling: bedLeveling,
             flowCalibration: flow, nozzleOffsetCalibration: offset, timelapse: timelapse)
+        var rackReview: RackPrintReview?
+        if let raw = project["rack_review"] {
+            guard let review = RackPrintReview(raw, request: request) else { return nil }
+            rackReview = review
+        }
+        var a1VersionModel: String?
+        if let raw = project["a1_version_printer_type"] {
+            guard let model = raw as? String, PrinterReportState.a1Models.contains(model) else { return nil }
+            a1VersionModel = model
+        }
         return StartCommand(jobID: jobID, artifactPath: path, artifactSHA256: sha, artifactByteCount: count,
-                            plateIndex: plate, request: request)
+                            plateIndex: plate, request: request, rackReview: rackReview, a1VersionModel: a1VersionModel)
     }
 }
 

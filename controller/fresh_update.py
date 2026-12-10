@@ -2,8 +2,8 @@
 
 The fresh Companion is one app at one path: launchd starts its two services from
 it, and the owner opens the same app to pair an iPad. An update therefore keeps
-that path. Both services stop, the app is replaced by a newer signed build, the
-four private records that name the app's exact bytes are rewritten, both
+that path, except when migrating the former default filename to the branded filename. Both services stop, the app is replaced by a newer signed build, the
+private records that name the app's exact bytes are rewritten, both
 services start, and both must report the new build. The Mac's identity and
 token, its certificates, the relay and gateway credentials, the paired iPads,
 the printer choice, state and logs are never touched. If the new build does not
@@ -38,6 +38,8 @@ LABELS = (LABEL, REMOTE_LABEL)
 NIGHT_HOURS = (3, 5)
 STATUS = 'update-status.json'
 WORK = '.studio-companion-update'
+LEGACY_APP_NAME = 'PolyformSlicer Companion.app'
+BRANDED_APP_NAME = 'Polyform Slicer Companion.app'
 # The private records that name the app's exact bytes; an update rewrites these and nothing else.
 RECORDS = ('installation.json', 'worker.json', 'setup-intent.json', 'Studio Companion Setup.json')
 QUIET = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
@@ -114,29 +116,55 @@ class FreshUpdater:
         require(after['data_read_min'] <= schema <= after['data_read_max'] and after['data_write'] == schema and
                 before['remote_protocol'] == after['remote_protocol'] == 3 and after['client_min'] <= 2 <= after['client_max'],
                 'incompatible_release')
-        # Rebind the records that name the app's bytes. Paths do not change.
+        # Only the old default filename is eligible. Custom install names and the
+        # generic night-update staging name retain their existing path.
+        destination = app
+        if app.name == LEGACY_APP_NAME and candidate.name == BRANDED_APP_NAME:
+            destination = app.with_name(BRANDED_APP_NAME)
+            require(destination == candidate or not os.path.lexists(destination), 'branded_app_already_exists')
+        new_helper = destination / helper.relative_to(app)
+        new_source = destination / current.source.relative_to(app)
+        # Keep all enrollment and printer records bound to the same signed identity.
         worker_path = Path(manifest['worker_config']); worker_raw = read_private(worker_path); worker = json.loads(worker_raw)
         require(worker['lan_print']['executable'] == str(helper) and worker['lan_print']['executable_sha256'] == current.helper_hash,
                 'worker_configuration_changed')
-        worker['lan_print'] = {**worker['lan_print'], 'executable_sha256': new.helper_hash}
+        require(worker['lan_print']['root'] == str(app), 'worker_configuration_changed')
+        worker['lan_print'].update(executable=str(new_helper), executable_sha256=new.helper_hash, root=str(destination))
         worker.pop('camera_h264_qualified_sha256', None)
         if getattr(new, 'camera_h264_qualified_sha256', None) is not None: worker['camera_h264_qualified_sha256'] = new.helper_hash
         worker_after = canonical(worker)
         manifest['runtime_sha256'] = new.manifest_hash
-        manifest['files'][str(helper)] = {'sha256': new.helper_hash, 'private': False}
+        manifest['app'] = str(destination)
+        del manifest['files'][str(helper)]
+        manifest['files'][str(new_helper)] = {'sha256': new.helper_hash, 'private': False}
         manifest['files'][str(worker_path)] = {'sha256': digest(worker_after), 'private': True}
         manifest_after = canonical(manifest)
         intent_path = self.private/'setup-intent.json'; intent_raw = read_private(intent_path); intent = json.loads(intent_raw)
         require(intent['app'] == str(app) and intent['runtime_sha256'] == current.manifest_hash, 'native_intent_changed')
-        intent['runtime_sha256'] = new.manifest_hash
+        intent.update(app=str(destination), runtime_sha256=new.manifest_hash)
         context_path = self.private/'Studio Companion Setup.json'; context_raw = read_private(context_path); context = json.loads(context_raw)
         require(context['manifest'] == {'path': str(manifest_path), 'sha256': digest(manifest_raw)} and
                 context['worker'] == {'path': str(worker_path), 'sha256': digest(worker_raw)} and
                 context['helper'] == {'path': str(helper), 'sha256': current.helper_hash}, 'native_context_changed')
         context['manifest']['sha256'] = digest(manifest_after); context['worker']['sha256'] = digest(worker_after)
-        context['helper']['sha256'] = new.helper_hash
+        context['helper'].update(path=str(new_helper), sha256=new.helper_hash)
         records = {str(worker_path): (worker_raw, worker_after), str(manifest_path): (manifest_raw, manifest_after),
                    str(intent_path): (intent_raw, canonical(intent)), str(context_path): (context_raw, canonical(context))}
+        if destination != app:
+            identity_path = self.private/'identity-intent.json'
+            identity_raw = read_private(identity_path)
+            enrollment = json.loads(identity_raw)
+            require(enrollment.get('app') == str(app), 'setup_identity_changed')
+            enrollment['app'] = str(destination)
+            records[str(identity_path)] = (identity_raw, canonical(enrollment))
+            revised = service_definitions(self.root, new_helper, new_source)
+            for label, definition in revised.items():
+                path = self.launch_agents/(label + '.plist')
+                updated = plistlib.dumps(definition, sort_keys=True)
+                if label in add_agents:
+                    add_agents[label] = updated.hex()
+                else:
+                    records[str(path)] = (plistlib.dumps(definitions[label], sort_keys=True), updated)
         health = health_probes(manifest, self.private, connector_must_be_ready=True)
         plan = {'schema_version': 1, 'operation': 'update', 'add_agents': add_agents, 'app': str(app), 'candidate': str(candidate),
                 'previous_runtime_sha256': current.manifest_hash, 'candidate_runtime_sha256': new.manifest_hash,
@@ -144,6 +172,8 @@ class FreshUpdater:
                 'previous_build': before['build_id'], 'candidate_build': after['build_id'],
                 'previous_version': before['version'], 'candidate_version': after['version'], 'health': health,
                 'records': {path: {'before': old.hex(), 'after': new_raw.hex()} for path, (old, new_raw) in records.items()}}
+        if destination != app:
+            plan['destination_app'] = str(destination)
         return plan, digest(canonical(plan))
 
     def _write(self, journal, phase): self.transaction.write(journal, phase)
@@ -156,8 +186,17 @@ class FreshUpdater:
         app = Path(journal['app']); work, staged, previous, failed = self._places(app)
         if previous.exists():
             # The app was moved away: whatever stands in its place is the candidate.
-            if app.exists():
-                require(not failed.exists(), 'recovery_blocked'); failed.parent.mkdir(mode=0o700, exist_ok=True); os.rename(app, failed)
+            destination = Path(journal.get('destination_app', app))
+            preplaced = destination == Path(journal['candidate'])
+            if not preplaced and destination.exists():
+                # A racing file at the new name belongs to its creator.
+                stat = destination.lstat()
+                ours = destination == app or [stat.st_dev, stat.st_ino] == journal.get('staged_identity')
+                if ours:
+                    require(not failed.exists(), 'recovery_blocked')
+                    failed.parent.mkdir(mode=0o700, exist_ok=True)
+                    os.rename(destination, failed)
+            require(not os.path.lexists(app), 'recovery_blocked')
             os.rename(previous, app)
         require(self.runtime(app).manifest_hash == journal['previous_runtime_sha256'], 'rollback_payload_changed')
         # A night agent this update added goes again; one that was there stays.
@@ -169,7 +208,14 @@ class FreshUpdater:
 
     def _restore(self, journal):
         app = Path(journal['app']); work = self._places(app)[0]
-        self.transaction.restore(journal, undo=self._undo_swap)
+        night = self.launch_agents/(UPDATE_LABEL + '.plist')
+        reload_night = 'destination_app' in journal and str(night) in journal['records']
+        if reload_night:
+            self.services.remove_agent(UPDATE_LABEL)
+        def restore_night():
+            if reload_night:
+                self.services.start(UPDATE_LABEL, night)
+        self.transaction.restore(journal, undo=self._undo_swap, after_records=restore_night)
         shutil.rmtree(work, ignore_errors=True)
 
     def recover(self):
@@ -217,6 +263,10 @@ class FreshUpdater:
         except BaseException:
             shutil.rmtree(work, ignore_errors=True); raise
         journal = dict(plan)
+        destination = Path(plan.get('destination_app', app))
+        if destination != app:
+            stat = staged.stat()
+            journal['staged_identity'] = [stat.st_dev, stat.st_ino]
         # The relay has to be ready afterwards only if it was ready right before (review relay #9).
         ready = connector_ready(self.private, plan['previous_build'])
         manifest = json.loads(read_private(self.private/'installation.json'))
@@ -226,12 +276,30 @@ class FreshUpdater:
         try:
             self._write(journal, 'stopping')
             self.transaction.stop_services()
+            night = self.launch_agents/(UPDATE_LABEL + '.plist')
+            reload_night = destination != app and str(night) in plan['records']
+            if reload_night:
+                self.services.remove_agent(UPDATE_LABEL)
             os.rename(app, previous); self._write(journal, 'moved')
-            os.rename(staged, app)
+            if destination == app:
+                os.rename(staged, app)
+            elif destination != Path(plan['candidate']):
+                # Darwin's exclusive rename refuses racing files, directories and links.
+                import ctypes
+                libc = ctypes.CDLL(None, use_errno=True)
+                if libc.renamex_np(os.fsencode(staged), os.fsencode(destination), 4) != 0:
+                    error = ctypes.get_errno()
+                    raise OSError(error, os.strerror(error))
+            else:
+                occupied = self.runtime(destination)
+                require(occupied.manifest_hash == plan['candidate_runtime_sha256'] and
+                        occupied.helper_hash == plan['candidate_helper_sha256'], 'candidate_copy_changed')
             self.transaction.write_records(plan['records'], 'after')
             self._write(journal, 'switched')
             self.transaction.start_services()
             self._add_agents(journal)
+            if reload_night:
+                self.services.start(UPDATE_LABEL, night)
             self._write(journal, 'health_check')
             require(self.services.healthy({label: plan['candidate_build'] for label in LABELS}, journal['health']), 'candidate_health_failed')
             self._write(journal, 'committed')

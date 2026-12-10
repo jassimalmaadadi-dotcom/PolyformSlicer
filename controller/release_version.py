@@ -25,19 +25,19 @@ def mac_companion_info(relay_host):
     version, display = release_version()
     return {
         "CFBundleIdentifier": "org.polyform.Studio.ControllerPrinterLink",
-        "CFBundleName": "PolyformSlicer Companion",
-        "CFBundleDisplayName": "PolyformSlicer Companion",
+        "CFBundleName": "Polyform Slicer Companion",
+        "CFBundleDisplayName": "Polyform Slicer Companion",
         "CFBundleIconFile": "StudioCompanion",
         "CFBundleExecutable": "studio-printer-link",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version,
-        "CFBundleVersion": "18",
+        "CFBundleVersion": "26",
         "LSMinimumSystemVersion": "14.0",
         "StudioReleaseDisplayVersion": display,
         "StudioRelayHost": relay_host,
         "NSBonjourServices": ["_studio-pair._tcp"],
         "NSLocalNetworkUsageDescription": (
-            "PolyformSlicer Companion pairs with your iPhone or iPad and connects to your printer over your local network."
+            "Polyform Slicer Companion pairs with your iPhone or iPad and connects to your printer over your local network."
         ),
     }
 

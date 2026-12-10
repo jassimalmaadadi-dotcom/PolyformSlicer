@@ -205,6 +205,14 @@ def selected_overlay(platform):
 
 
 def app(logs, simulator, derived, simulator_os=None):
+    from native_inputs import p3c_profile_source, verify_p3c_profile_source
+
+    profiles = p3c_profile_source()
+    try:
+        verify_p3c_profile_source(profiles)
+    except (SystemExit, OSError, subprocess.CalledProcessError) as exc:
+        record("app resources", False, str(exc))
+        return
     studio = NATIVE / "Studio"
     code, _ = run(["xcodegen", "generate"], cwd=studio, limit=300, log=logs / "xcodegen.log")
     if code != 0:
@@ -220,6 +228,7 @@ def app(logs, simulator, derived, simulator_os=None):
             "-xcconfig", str(overlay), "-derivedDataPath", str(derived),
             "-clonedSourcePackagesDirPath", str(CHECK_ROOT / "SourcePackages"), "-jobs", "2",
             "-onlyUsePackageVersionsFromResolvedFile",
+            f"STUDIO_P3C_PROFILE_SOURCE={profiles}",
             # Signed "to run locally": without a signature the simulator refuses keychain access.
             "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-", "CODE_SIGNING_REQUIRED=NO"]
     destination = ["-destination", f"platform=iOS Simulator,name={simulator}" + (f",OS={simulator_os}" if simulator_os else "")]

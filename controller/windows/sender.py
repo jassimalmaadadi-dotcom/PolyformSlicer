@@ -6,13 +6,15 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import secrets
 import socket
 import threading
 import time
 import uuid
 
-from controller.server.lan_print import LARGE_TRANSFER_HELPER_VERSION
+from controller.server.lan_print import LARGE_TRANSFER_HELPER_VERSION, RACK_MODELS, RACK_REVIEW_HELPER_VERSION, RACK_TRAYS
+from controller.server.native_server import A1_MODELS, a1_version_model
 from controller.server.printer_storage import MAX_BYTES, MAX_ENTRIES, component, path_components
 
 from .artifacts import open_private_file, verify_immutable
@@ -24,6 +26,7 @@ EXTERNAL_SLOTS = {"254", "255"}
 LIST_LIMIT = 1 << 20
 MUTATIONS = {"store_file", "delete"}
 UNSUPPORTED = {"500", "501", "502", "504"}
+NO_MODEL_CHECK = object()
 
 
 class SendFailure(OSError):
@@ -41,7 +44,7 @@ def strict_pairs(values):
     return result
 
 
-def fields(command, filename, sequence):
+def fields(command, filename, sequence, *, a1_task_id=None):
     project = command["project"]
     options, mapping = project["options"], project["mapping"]
     data = dict(command="project_file", sequence_id=sequence, param=f'Metadata/plate_{command["plate_index"]}.gcode',
@@ -55,6 +58,8 @@ def fields(command, filename, sequence):
                 nozzle_offset_cali=options["nozzle_offset_calibration"], cfg="0")
     if mapping.get("nozzle_mapping"):
         data["nozzle_mapping"] = mapping["nozzle_mapping"]
+    if a1_task_id is not None:
+        data.update(url="ftp://" + filename, project_id=a1_task_id, task_id=a1_task_id, subtask_id=a1_task_id)
     return data
 
 
@@ -84,6 +89,85 @@ def mapping_problem(report, slots):
                    tray["tray_type"] for tray in candidates):
             return "mapped_slot_empty"
     return None if used else "no_mapped_filament"
+
+
+def unsigned(value, *, hex_text=False):
+    if not hex_text and type(value) is int and 0 <= value < 2**64:
+        return value
+    digits = r"[0-9a-fA-F]{1,16}" if hex_text else r"[0-9]{1,20}"
+    if type(value) is str and re.fullmatch(digits, value):
+        number = int(value, 16 if hex_text else 10)
+        if number < 2**64:
+            return number
+    raise ValueError("invalid_rack_report")
+
+
+def rack_matches(report, review):
+    """Verify each reviewed feed against one full idle tool-rack report."""
+    model = review["printer_model"]
+    if RACK_MODELS.get(report.get("printer_type")) != model:
+        return False
+    tray_base, capacity = RACK_TRAYS[model]
+    h3c = model == "Bambu Lab H3C"
+    holder_type, ams_type, ams_bit = (2, 6, 13) if h3c else (4, 7, 14)
+    try:
+        device, ams = report["device"], report["ams"]
+        holder, extruder, rack = device["holder"], device["extruder"], device["nozzle"]
+        flags = unsigned(holder["info2"])
+        connected, exists = unsigned(rack["hc"]), unsigned(rack["exist"])
+        attached = unsigned(ams["ams_exist_bits"], hex_text=True)
+        present = unsigned(ams["tray_exist_bits"], hex_text=True)
+        if (unsigned(holder["stat"]) != 0 or flags & 30 != holder_type or
+                unsigned(extruder["state"]) & 15 != 1 or len(extruder["info"]) != 1 or
+                unsigned(extruder["info"][0]["id"]) != 0 or unsigned(rack["state"]) & 255 != 0 or
+                len(rack["info"]) > capacity + 1 or not attached & (1 << ams_bit)):
+            return False
+        stations = [unit for unit in ams["ams"] if unsigned(unit["info"], hex_text=True) & 15 == ams_type]
+        if len(stations) != 1:
+            return False
+        station = stations[0]
+        station_id, wiring = unsigned(station["id"]), unsigned(station["info"], hex_text=True)
+        if not 32 <= station_id <= 63 or (wiring >> 8) & 15 not in (0, 14) or len(station["tray"]) > capacity:
+            return False
+        trays = {unsigned(tray["id"]): tray for tray in station["tray"]}
+        if len(trays) != len(station["tray"]) or any(slot >= capacity for slot in trays):
+            return False
+        hotends, positions = {}, set()
+        for nozzle in rack["info"]:
+            position = unsigned(nozzle["id"])
+            if (position != 0 and not 16 <= position < 16 + capacity) or position in positions:
+                return False
+            positions.add(position)
+            if not exists & (1 << position):
+                if position >= 16 and nozzle.get("addr_id") is not None:
+                    address = unsigned(nozzle["addr_id"])
+                    if address < capacity and connected & (1 << address):
+                        return False
+                continue
+            address = unsigned(nozzle["addr_id"])
+            if address >= capacity or address in hotends or position not in (0, 16 + address):
+                return False
+            hotends[address] = nozzle
+        for feed in review["feeds"]:
+            slot = feed["slot_id"]
+            if (feed["ams_id"] != station_id or not flags & (1 << (5 + slot)) or
+                    not present & (1 << (tray_base + slot))):
+                return False
+            tray, nozzle = trays[slot], hotends[slot]
+            status, nozzle_type = unsigned(nozzle["stat"]), nozzle["type"]
+            flow = ({"S": 0, "A": 0, "X": 0, "H": 1, "E": 1}.get(nozzle_type[1])
+                    if type(nozzle_type) is str and len(nozzle_type) >= 4 else None)
+            engagement = (status >> 6) & 7
+            if (status & 7 or engagement not in ((0, 2) if h3c else (2,)) or
+                    status & 0x1e0 and unsigned(nozzle["snow"]) != ((station_id << 8) | slot) or
+                    float(nozzle["diameter"]) * 1000 != feed["nozzle_diameter_um"] or flow != feed["nozzle_flow"] or
+                    tray["tray_type"] != feed["material"] or
+                    "#" + tray["tray_color"].removeprefix("#").upper() != feed["color"] or
+                    tray.get("tray_info_idx", "") != feed["filament_id"] or tray.get("setting_id", "") != feed["preset_id"]):
+                return False
+    except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
+        return False
+    return True
 
 
 def storage_path(parts):
@@ -125,12 +209,14 @@ def entries_from_listing(data, mode):
 class WindowsPrinterTransport:
     """PrinterLink protocol for a selected LAN printer. Exactly one operation at a time."""
 
-    def __init__(self, selected, anchors, artifacts, *, model_fence, printer_api=None, ftp_type=PrinterFTPS,
+    def __init__(self, selected, anchors, artifacts, *, model_fence, print_model, rack_model=None, printer_api=None, ftp_type=PrinterFTPS,
                  immutable=verify_immutable, new_file=open_private_file):
         if printer_api is None:
             from . import printer as printer_api
         self.printer, self.anchors, self.artifacts = dict(selected), anchors, Path(artifacts).resolve(strict=True)
         self.api, self.model_fence, self.ftp_type = printer_api, model_fence, ftp_type
+        self.print_model = print_model
+        self.rack_model = rack_model
         self.immutable, self.new_file = immutable, new_file
         self.listener = self.storage_listener = None
         self.lock = threading.RLock()
@@ -169,7 +255,8 @@ class WindowsPrinterTransport:
             return self.generation if not self.active and self.helper_state() == "ready" else None
 
     def snapshot(self):
-        return {"version": LARGE_TRANSFER_HELPER_VERSION, "state": self.helper_state()}
+        version = RACK_REVIEW_HELPER_VERSION if self.rack_model is not None else LARGE_TRANSFER_HELPER_VERSION
+        return {"version": version, "state": self.helper_state()}
 
     def send(self, command, *, generation):
         with self.lock:
@@ -214,32 +301,79 @@ class WindowsPrinterTransport:
             self.listener.helper_stopped(self.generation)
             self.storage_listener.helper_stopped(self.generation)
 
-    def _require_model(self):
-        if self.stopped.is_set() or self.model_fence() is not None:
+    def _require_model(self, rack_review=None, *, a1_project=False):
+        if rack_review is None:
+            allowed = self.model_fence(a1_project=a1_project) is None
+        else:
+            serial = hashlib.sha256(self.printer["serial"].encode()).hexdigest()
+            allowed = (self.rack_model is not None and self.rack_model() == rack_review["printer_model"] and
+                       serial == rack_review["printer_serial_sha256"])
+        if self.stopped.is_set() or not allowed:
             raise SendFailure("printer_identity_unavailable")
 
-    def _read_report(self, client, match, *, seconds):
+    def _read_report(self, client, match, *, seconds, fresh_only=False, category="print", expected_model=NO_MODEL_CHECK):
         deadline = time.monotonic() + seconds
         while not self.stopped.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = self.api.receive_report(client, self.printer["serial"], timeout=remaining)
+            options = {"fresh_only": True} if fresh_only else {}
+            raw = self.api.receive_report(client, self.printer["serial"], timeout=remaining, **options)
             if raw is None:
                 continue
             value = json.loads(raw, object_pairs_hook=strict_pairs)
-            report = value.get("print") if isinstance(value, dict) else None
+            if type(value) is not dict:
+                continue
+            if expected_model is not NO_MODEL_CHECK:
+                self._check_report_model(value.get("print"), expected_model)
+            report = value.get(category)
             if isinstance(report, dict) and match(report):
                 return report
         raise SendFailure("printer_status_stale")
 
-    def _idle(self, client):
+    @staticmethod
+    def _check_report_model(report, expected):
+        if (type(report) is not dict or report.get("command") != "push_status" or "result" in report or
+                type(report.get("msg", 0)) is not int or report.get("msg", 0) not in (0, 1) or
+                "printer_type" not in report):
+            return
+        observed = report["printer_type"]
+        if (type(observed) is not str or not observed or
+                (expected is not None or observed in A1_MODELS or observed in RACK_MODELS) and observed != expected):
+            raise SendFailure("printer_identity_unavailable")
+
+    def _idle(self, client, *, expected_model=NO_MODEL_CHECK):
         self.api.request_status(client, self.printer["serial"], self._sequence())
         report = self._read_report(client, lambda r: r.get("command") == "push_status" and
                                    type(r.get("msg", 0)) is int and r.get("msg", 0) == 0 and
-                                   "result" not in r and type(r.get("gcode_state")) is str, seconds=5)
+                                   "result" not in r and type(r.get("gcode_state")) is str,
+                                   seconds=5, fresh_only=True, expected_model=expected_model)
         if report["gcode_state"].upper() not in IDLE:
             raise SendFailure("printer_busy")
+        return report
+
+    def _print_ready(self, client, model, slots, rack_review):
+        report = self._idle(client, expected_model=model)
+        if model in A1_MODELS and "printer_type" not in report:
+            sequence = self._sequence()
+            self.api.request_version(client, self.printer["serial"], sequence)
+            # A1 releases can omit the reply sequence or use 0. Require a
+            # fresh packet from this authenticated, dedicated command socket.
+            info = self._read_report(client, lambda r: r.get("command") == "get_version" and
+                                     str(r.get("sequence_id", "0")) in ("0", str(sequence)),
+                                     seconds=5, fresh_only=True, category="info", expected_model=model)
+            if a1_version_model(info)[0] != model:
+                raise SendFailure("printer_identity_unavailable")
+            report = self._idle(client, expected_model=model)
+        if rack_review is None:
+            problem = mapping_problem(report, slots)
+            if problem:
+                raise SendFailure(problem)
+        elif not rack_matches(report, rack_review):
+            raise SendFailure("rack_review_changed")
+        self._require_model(rack_review, a1_project=True)
+        if self.print_model() != model:
+            raise SendFailure("printer_identity_unavailable")
         return report
 
     @staticmethod
@@ -252,7 +386,17 @@ class WindowsPrinterTransport:
 
     def _reply(self, client, sequence, command):
         return self._read_report(client, lambda r: r.get("command") == command and
-                                 str(r.get("sequence_id")) == str(sequence), seconds=20)
+                                 str(r.get("sequence_id")) == str(sequence), seconds=20, fresh_only=True)
+
+    @staticmethod
+    def _a1_start_state(report, task_id):
+        kind, received = report.get("msg", 0), report.get("subtask_id")
+        if (report.get("command") != "push_status" or "result" in report or
+                type(kind) is not int or kind not in (0, 1) or
+                type(received) not in (str, int) or str(received) != task_id):
+            return None
+        state = report.get("gcode_state")
+        return {"PREPARE": "preparing", "SLICING": "preparing", "RUNNING": "printing"}.get(state.upper()) if type(state) is str else None
 
     def _artifact(self, command):
         path = Path(command["artifact_path"])
@@ -288,13 +432,13 @@ class WindowsPrinterTransport:
                         ftp.aborted.set()
                         raise SendFailure("connection_closed") from None
 
-    def _upload(self, client, command, report_progress):
+    def _upload(self, client, command, report_progress, rack_review=None, *, a1_project=False):
         ftp = self._ftps(client)
         filename = "native-" + str(uuid.uuid4()) + ".gcode.3mf"
         def upload():
             with self._artifact(command) as source, ftp.connect_printer(self.printer["access_code"]):
                 ftp.require_absent(filename)
-                self._require_model()
+                self._require_model(rack_review, a1_project=a1_project)
                 ftp.upload(filename, source, command["artifact_byte_count"], report_progress)
             return filename
 
@@ -306,51 +450,63 @@ class WindowsPrinterTransport:
 
     def _print(self, command):
         identifier = command["job_id"]
+        rack_review = command["project"].get("rack_review")
         stage, published, accepted = "preflight", False, False
         try:
-            self._require_model()
+            self._require_model(rack_review, a1_project=True)
+            model = self.print_model()
+            bound_version_model = command["project"].get("a1_version_printer_type")
+            if bound_version_model is not None and bound_version_model != model:
+                raise SendFailure("printer_identity_unavailable")
             with self.api.mqtt_session(self.printer, self.anchors) as client:
                 with self.lock:
                     self.client = client
                 slots = command["project"]["mapping"]["ams_mapping2"]
-                problem = mapping_problem(self._idle(client), slots)
-                if problem:
-                    raise SendFailure(problem)
+                self._print_ready(client, model, slots, rack_review)
                 stage = "upload"
                 filename = self._upload(client, command, lambda count: self._event(
-                    "upload_progress", job_id=identifier, confirmed_bytes=count))
+                    "upload_progress", job_id=identifier, confirmed_bytes=count), rack_review, a1_project=True)
                 stage = "command"
-                fresh = self._idle(client)
-                problem = mapping_problem(fresh, slots)
-                if problem:
-                    raise SendFailure(problem)
+                self._print_ready(client, model, slots, rack_review)
                 token, go = secrets.token_hex(24), threading.Event()
                 with self.lock:
                     self.pending = identifier, token, go
                 self._event("ready", job_id=identifier, token=token, printer_file=filename, report_age_ms=0)
                 if not go.wait(10):
                     raise SendFailure("go_expired")
-                fresh = self._idle(client)
-                problem = mapping_problem(fresh, slots)
-                if problem:
-                    raise SendFailure(problem)
-                self._require_model()
+                fresh = self._print_ready(client, model, slots, rack_review)
                 sequence = self._sequence()
+                a1_task_id = None
+                if model in A1_MODELS:
+                    a1_task_id = str(int.from_bytes(uuid.UUID(identifier).bytes[:4], "big") % (2**31 - 1) + 1)
+                    if str(fresh.get("subtask_id")) == a1_task_id:
+                        raise SendFailure("task_id_in_use")
                 # Once handed to the socket, even a send exception is unknown.
                 published = True
-                self._publish(client, fields(command, filename, str(sequence)))
-                reply = self._reply(client, sequence, "project_file")
-                code = reply.get("err_code", 0)
+                self._publish(client, fields(command, filename, str(sequence), a1_task_id=a1_task_id))
+                if a1_task_id is None:
+                    reply = self._reply(client, sequence, "project_file")
+                    start_state = None
+                else:
+                    self.api.request_status(client, self.printer["serial"], self._sequence())
+                    reply = self._read_report(client, lambda r: (
+                        r.get("command") == "project_file" and str(r.get("sequence_id")) == str(sequence)
+                        or self._a1_start_state(r, a1_task_id) is not None), seconds=20, fresh_only=True)
+                    start_state = self._a1_start_state(reply, a1_task_id)
+                code = reply.get("err_code", 0) if start_state is None else 0
                 if type(code) is str and code.lstrip("-").isascii() and code.lstrip("-").isdecimal() and len(code) < 12:
                     code = int(code)
                 result = reply.get("result", "")
                 result = result.lower() if type(result) is str else ""
-                accepted = result == "success" and type(code) is int and code == 0
+                accepted = start_state is not None or result == "success" and type(code) is int and code == 0
                 refused = result in {"fail", "failed"} or type(code) is int and code != 0
                 self._event("result", job_id=identifier, outcome="sent" if accepted else "refused" if refused else "unknown",
                             err_code=code if type(code) is int else 0)
                 if accepted:
-                    self._watch(client, identifier, filename.split(".")[0], fresh)
+                    if a1_task_id is None:
+                        self._watch(client, identifier, filename.split(".")[0], fresh)
+                    else:
+                        self._watch_a1(client, identifier, a1_task_id, start_state)
         except (OSError, ValueError, EOFError, ftplib.Error) as error:
             if accepted:
                 self._event("watch", job_id=identifier, state="unconfirmed")
@@ -359,6 +515,27 @@ class WindowsPrinterTransport:
             else:
                 self._event("not_sent", job_id=identifier, stage=stage,
                             code=self._error_code(error, "upload_failed" if stage == "upload" else "printer_unreachable"))
+
+    def _watch_a1(self, client, identifier, task_id, state):
+        deadline = time.monotonic() + 25 * 60
+        preparing = False
+        while not self.stopped.is_set():
+            if state == "printing":
+                self._event("watch", job_id=identifier, state="printing")
+                return
+            if state == "preparing" and not preparing:
+                self._event("watch", job_id=identifier, state="preparing")
+                preparing = True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self.api.request_status(client, self.printer["serial"], self._sequence())
+            report = self._read_report(client, lambda r: self._a1_start_state(r, task_id) is not None,
+                                       seconds=min(15, remaining), fresh_only=True)
+            state = self._a1_start_state(report, task_id)
+            if state == "preparing":
+                self.stopped.wait(2)
+        self._event("watch", job_id=identifier, state="unconfirmed")
 
     def _watch(self, client, identifier, marker, baseline):
         deadline = time.monotonic() + 25 * 60

@@ -7,7 +7,7 @@ import SystemConfiguration
 enum FreshCompanionSetup {
     enum Failure: Error, LocalizedError {
         case existingManagedInstallation
-        var errorDescription: String? { "This Mac already has a managed Studio companion. Open that installation’s setup to export its existing pairing. A second installation would lose access to its saved job history." }
+        var errorDescription: String? { "This Mac already has a managed Polyform Slicer Companion. Open that installation’s setup to export its existing pairing. A second installation would lose access to its saved job history." }
     }
     static var root: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Polyform Studio Companion")

@@ -1863,9 +1863,21 @@ Slic3r::DynamicPrintConfig ProfileCatalog::prepare_slice_config(const Slic3r::Dy
     const auto materials = extent(source, "filament_type");
     validate_cardinalities(source, materials);
     DynamicPrintConfig working = source;
+    const auto nozzles = extent(source, "nozzle_diameter");
+    const auto* model = source.option<ConfigOptionString>("printer_model");
+    const auto* switcher = source.option<ConfigOptionBool>("has_filament_switcher");
+    const auto* dynamic = source.option<ConfigOptionBool>("enable_filament_dynamic_map");
+    if (nozzles == 2 && model && model->value == "Bambu Lab X2D" &&
+        !(switcher && switcher->value) && !(dynamic && dynamic->value)) {
+        // Bambu's offline exports encode unknown AMS inventory as explicit
+        // zero units per hotend. Keep any topology the author has declared.
+        auto& counts = working.option<ConfigOptionStrings>("extruder_ams_count", true)->values;
+        if (counts.empty()) counts.resize(nozzles);
+        if (counts.size() == nozzles)
+            for (auto& count : counts) if (count.empty()) count = "1#0|4#0";
+    }
     const auto mode = source.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode")->value;
     if (!is_auto_filament_map_mode(mode)) return working;
-    const auto nozzles = extent(source, "nozzle_diameter");
     const auto availability = validate_nozzle_stats(source, nozzles);
     const auto* types = source.option<ConfigOptionEnumsGeneric>("extruder_type");
     const auto* variants = source.option<ConfigOptionStrings>("filament_extruder_variant");

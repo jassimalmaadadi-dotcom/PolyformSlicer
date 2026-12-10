@@ -1,5 +1,4 @@
 import AppKit
-import CoreImage
 import Foundation
 
 /// What the screen's buttons do. The renderer itself holds no state.
@@ -8,10 +7,28 @@ import Foundation
     var openSettings: () -> Void = {}
     var showCode: () -> Void = {}
     var pairADevice: () -> Void = {}
+    var pairMobile: (CompanionMobileDevice) -> Void = { _ in }
+    var cancelDevicePairing: () -> Void = {}
+    var pairingAnotherDevice = false
     var retrySetup: () -> Void = {}
     var refreshStatus: () -> Void = {}
+    var detailsExpanded = false
+    var toggleDetails: () -> Void = {}
     var done: () -> Void = {}
     var keepAwake: (Bool) -> Void = { _ in }
+}
+
+/// A disclosure with a single keyboard stop and a clickable text label.
+@MainActor private final class CompanionDetailsButton: NSButton {
+    override func keyDown(with event: NSEvent) {
+        // Standard disclosure navigation, in addition to NSButton's Space activation.
+        if event.keyCode == 123 || event.keyCode == 124 {
+            let expand = event.keyCode == 124
+            if expand != isAccessibilityExpanded() { performClick(nil) }
+        } else {
+            super.keyDown(with: event)
+        }
+    }
 }
 
 /// The in-window mark has its own artwork, separate from the application icon.
@@ -57,7 +74,7 @@ import Foundation
     }
 }
 
-/// Draws one `CompanionScreen` into a fixed 480 × 420 area (§1.3: the window never grows).
+/// The setup screens use a compact window. Opening details gives the printer list room to grow.
 @MainActor enum CompanionScreenView {
     static let size = NSSize(width: 480, height: 420)
 
@@ -68,7 +85,8 @@ import Foundation
     }
     private static var targets: [ObjectIdentifier: [Target]] = [:]
 
-    static func make(_ screen: CompanionScreen, actions: CompanionScreenActions) -> NSView {
+    static func make(_ screen: CompanionScreen, actions: CompanionScreenActions,
+                     maximumHeight: CGFloat = 720) -> NSView {
         let root = NSView(frame: NSRect(origin: .zero, size: size))
         var keep: [Target] = []
         func button(_ title: String, primary: Bool = false, link: Bool = false, id: String, _ action: @escaping () -> Void) -> NSButton {
@@ -113,6 +131,41 @@ import Foundation
             return field
         }
 
+        func deviceRows(_ connection: (CompanionMobileDevice) -> CompanionServiceStatus.DeviceRow) -> NSStackView {
+            let devices = NSStackView()
+            devices.orientation = .vertical; devices.alignment = .leading; devices.spacing = 8
+            for device in CompanionMobileDevice.allCases {
+                let state = connection(device)
+                let value = state.title
+                let icon = symbol(device == .ipad ? "ipad" : "iphone", size: 20, color: .labelColor)
+                icon.widthAnchor.constraint(equalToConstant: 25).isActive = true
+                let name = label(device.rawValue, size: 16, weight: .semibold)
+                name.alignment = .left
+                name.widthAnchor.constraint(equalToConstant: 56).isActive = true
+                let status = label(value, size: 13, weight: .medium, color: state == .connected ? CompanionBrand.connectedText : .secondaryLabelColor,
+                                   id: "companion.connection." + device.rawValue)
+                status.setAccessibilityLabel(device.rawValue + " connection to this Mac")
+                status.setAccessibilityValue(value)
+                if state == .checkApp {
+                    let help = "Open Polyform Slicer on your " + device.rawValue + " to check its existing pairing with this Mac."
+                    status.toolTip = help
+                    status.setAccessibilityHelp(help)
+                }
+                let spacer = NSView()
+                let row = NSStackView(views: [icon, name, status, spacer])
+                row.spacing = 8; row.alignment = .centerY
+                row.widthAnchor.constraint(equalToConstant: 372).isActive = true
+                row.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
+                if state == .notPaired {
+                    let pair = button(device.pairTitle, id: "companion.pair" + device.rawValue) { actions.pairMobile(device) }
+                    pair.controlSize = .regular
+                    row.addArrangedSubview(pair)
+                }
+                devices.addArrangedSubview(row)
+            }
+            return devices
+        }
+
         var views: [NSView] = []
         var footer: NSView?
         switch screen {
@@ -128,50 +181,62 @@ import Foundation
             }
         case let .code(model):
             views = codeViews(model, label: label, digits: digits, symbol: symbol, spinner: spinner, button: button, actions: actions)
+            if (model.device != nil || actions.pairingAnotherDevice) && model.line != .claimed {
+                footer = button(CompanionWords.cancel, link: true, id: "companion.cancelPairing", actions.cancelDevicePairing)
+            } else if model.firstSetup && model.digits != nil {
+                footer = deviceRows { _ in .notPaired }
+            }
         case .settingUp, .signingOut:
             views = [spinner(),
                      label(screen == .signingOut ? CompanionWords.signingOut : CompanionWords.settingUp,
                            size: 17, weight: .medium, id: "companion.message"),
                      label(CompanionWords.keepOpen, size: 13, color: .secondaryLabelColor, id: "companion.detail")]
-        case let .done(awayReady):
+        case let .done(awayReady, receiptConfirmed):
             views = [symbol("checkmark.circle.fill", size: 36, color: .systemGreen),
-                     label(CompanionWords.allSet, size: 22, weight: .semibold, id: "companion.message"),
-                     label(awayReady ? CompanionWords.worksEverywhere : CompanionWords.worksAtHome, size: 13, id: "companion.detail"),
+                     label(receiptConfirmed ? CompanionWords.allSet : "Setup sent", size: 22, weight: .semibold, id: "companion.message"),
+                     label(receiptConfirmed ? (awayReady ? CompanionWords.worksEverywhere : CompanionWords.worksAtHome)
+                                            : "Open Polyform Slicer on your device to check that it saved the setup.", size: 13, id: "companion.detail"),
                      label(CompanionWords.keepOn, size: 11, color: .secondaryLabelColor)]
             if !awayReady { views.append(label(CompanionWords.awayLater, size: 11, color: .secondaryLabelColor, id: "companion.awayLater")) }
-            views.append(button(CompanionWords.done, primary: true, id: "companion.done", actions.done))
+            views.append(label(CompanionWords.backgroundService, size: 13, id: "companion.backgroundService"))
+            views.append(label(CompanionWords.reopenStatus, size: 12, color: .secondaryLabelColor, id: "companion.reopenStatus"))
+            views.append(button(CompanionWords.finishSetup, primary: true, id: "companion.done", actions.done))
             footer = button(CompanionWords.pairADevice, link: true, id: "companion.pairAnIPad", actions.pairADevice)
         case let .ready(model):
-            func accessRow(_ title: String, available: Bool, id: String) -> NSStackView {
-                let icon = symbol(available ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
-                                  size: 15, color: available ? .systemGreen : .systemOrange)
-                let name = label(title, size: 13, weight: .medium)
-                let status = label(available ? CompanionWords.available : CompanionWords.unavailable,
-                                   size: 13, color: .secondaryLabelColor, id: id)
-                status.setAccessibilityLabel(title)
-                let row = NSStackView(views: [icon, name, status])
-                row.orientation = .horizontal; row.alignment = .centerY; row.spacing = 8
-                return row
-            }
-            let local = model.status == .working || model.status == .awayOff
-            let access = NSStackView(views: [
-                accessRow(CompanionWords.localAccess, available: local, id: "companion.localAccess"),
-                accessRow(CompanionWords.nonLocalAccess, available: model.status == .working, id: "companion.nonLocalAccess")
-            ])
-            access.orientation = .vertical; access.alignment = .leading; access.spacing = 8
-            views = [label(model.printerName, size: 22, weight: .semibold, id: "companion.message"),
-                     label("Serial ending in \(model.serialSuffix)", size: 12, color: .secondaryLabelColor, id: "companion.printer"),
-                     access, button(CompanionWords.pairADevice, primary: true, id: "companion.pairAnIPad", actions.pairADevice)]
-            let detail: String?
-            switch model.status {
-            case .working: detail = nil
-            case .printerUnreachable: detail = CompanionWords.connectPrinter
-            case .awayOff: detail = CompanionWords.connectMac
-            case .serviceUnavailable: detail = CompanionWords.checkService
-            }
-            if let detail {
-                views.insert(label(detail, size: 13, color: .secondaryLabelColor, id: "companion.detail"), at: 3)
-                views.append(button(CompanionWords.checkStatus, link: true, id: "companion.refreshStatus", actions.refreshStatus))
+            let target = Target(actions.toggleDetails); keep.append(target)
+            let disclosure = CompanionDetailsButton(title: CompanionWords.connectionDetails, target: target, action: #selector(Target.fire))
+            disclosure.isBordered = false; disclosure.focusRingType = .exterior
+            disclosure.image = NSImage(systemSymbolName: actions.detailsExpanded ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
+            disclosure.imagePosition = .imageLeading
+            disclosure.font = .systemFont(ofSize: 13, weight: .medium)
+            disclosure.setAccessibilityIdentifier("companion.connectionDetails")
+            disclosure.setAccessibilityRole(.disclosureTriangle)
+            disclosure.setAccessibilityLabel(CompanionWords.connectionDetails)
+            disclosure.setAccessibilityExpanded(actions.detailsExpanded)
+            let separator = NSBox(); separator.boxType = .separator
+            separator.widthAnchor.constraint(equalToConstant: 372).isActive = true
+            let hasPairButton = CompanionMobileDevice.allCases.contains { model.status.row(for: $0) == .notPaired }
+            let pairAnother = button("Pair another device…", link: true, id: "companion.pairAnother", actions.pairADevice)
+            views = [label(CompanionWords.deviceConnections, size: 20, weight: .semibold, id: "companion.message"),
+                     deviceRows(model.status.row(for:))]
+            if !hasPairButton { views.append(pairAnother) }
+            views.append(contentsOf: [separator, disclosure])
+            if actions.detailsExpanded {
+                let panel = FleetPanel(model: model, maximumHeight: max(70, min(maximumHeight, 720) - 334))
+                let relay = model.status.relay
+                let value = relay == .connected ? CompanionWords.serviceReady : relay == .disconnected
+                    ? CompanionWords.serviceNotReady : CompanionWords.unconfirmed
+                let name = label(CompanionWords.nonLocalService, size: 12, weight: .medium)
+                let state = label(value, size: 12, color: .secondaryLabelColor, id: "companion.nonLocalAccess")
+                state.setAccessibilityLabel(CompanionWords.nonLocalService)
+                state.setAccessibilityValue(value)
+                let refresh = button(CompanionWords.checkStatus, link: true, id: "companion.refreshStatus", actions.refreshStatus)
+                let service = NSStackView(views: [name, state, NSView(), refresh])
+                service.spacing = 6
+                service.widthAnchor.constraint(equalToConstant: 372).isActive = true
+                views.append(contentsOf: [panel, service])
+                if hasPairButton { views.append(pairAnother) }
+                root.setFrameSize(NSSize(width: size.width, height: max(size.height, panel.visibleHeight + 334)))
             }
             let check = CompanionBrandButton(checkboxWithTitle: CompanionWords.keepAwake, target: nil, action: nil)
             check.rendersCheckbox = true; check.focusRingType = .exterior
@@ -188,7 +253,7 @@ import Foundation
                      label(CompanionWords.tryUpdate, size: 13, color: .secondaryLabelColor, id: "companion.detail"),
                      button(CompanionWords.tryAgainAction, primary: true, id: "companion.retrySetup", actions.retrySetup)]
         }
-        layout(root, views: views, footer: footer)
+        layout(root, views: views, footer: footer, expanded: views.contains(where: { $0 is FleetPanel }))
         targets[ObjectIdentifier(root)] = keep
         return root
     }
@@ -227,69 +292,29 @@ import Foundation
             case .pairAgain: title = CompanionWords.pairAgain
             default: title = CompanionWords.pairHeading
             }
-            let heading = label(title, 22, .semibold, .labelColor, "companion.message")
-            let instructions = label(CompanionWords.typeCode, 14, .regular, .secondaryLabelColor, "companion.detail")
-            let manual = NSStackView(views: [
-                label(CompanionWords.manualCode, 12, .medium, .secondaryLabelColor, nil),
-                digits(model.digits ?? "––– –––")
-            ])
-            manual.orientation = .vertical; manual.alignment = .centerX; manual.spacing = 6
-            var views: [NSView] = [heading, instructions]
-            if let image = model.scanPayload.flatMap(scanImage) ?? (model.scanPreview ? previewScanImage() : nil) {
-                let qr = NSImageView(); qr.image = image; qr.imageScaling = .scaleProportionallyUpOrDown
-                qr.wantsLayer = true; qr.layer?.magnificationFilter = .nearest
-                qr.setAccessibilityLabel("Pairing scan code"); qr.setAccessibilityIdentifier("companion.scanCode")
-                let border = NSView(); border.wantsLayer = true; border.layer?.backgroundColor = NSColor.white.cgColor
-                border.layer?.cornerRadius = 8; border.addSubview(qr); qr.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([border.widthAnchor.constraint(equalToConstant: 128), border.heightAnchor.constraint(equalToConstant: 128),
-                    qr.centerXAnchor.constraint(equalTo: border.centerXAnchor), qr.centerYAnchor.constraint(equalTo: border.centerYAnchor),
-                    qr.widthAnchor.constraint(equalToConstant: 112), qr.heightAnchor.constraint(equalToConstant: 112)])
-                let scan = NSStackView(views: [label(CompanionWords.scanCode, 12, .medium, .secondaryLabelColor, nil), border])
-                scan.orientation = .vertical; scan.alignment = .centerX; scan.spacing = 8
-                let methods = NSStackView(views: [manual, scan])
-                methods.orientation = .horizontal; methods.alignment = .centerY; methods.spacing = 38
-                views.append(methods)
-            } else {
-                views.append(manual)
-            }
+            let heading = label(model.device?.pairTitle ?? title, 22, .semibold, .labelColor, "companion.message")
+            let message = model.device?.pairingInstructions ?? CompanionWords.typeCode
+            let instructions = label(message, 14, .regular, .secondaryLabelColor, "companion.detail")
+            var views: [NSView] = [heading, digits(model.digits ?? "––– –––"), instructions]
             views.append(label(CompanionWords.sameWiFi, 12, .regular, .secondaryLabelColor, nil))
             if model.firstSetup { views.append(label(CompanionWords.allowPrompt, 12, .regular, .secondaryLabelColor, nil)) }
             return views
         }
     }
 
-    /// The live QR stays in memory only. Its payload is never an accessibility value or a log.
-    static func scanImage(_ payload: StudioPairingScanPayload) -> NSImage? {
-        scanImage(data: Data(payload.encoded.utf8))
-    }
-
-    /// Not a pairing envelope; safe to show in the existing offline whole-window QA captures.
-    static func previewScanImage() -> NSImage? {
-        scanImage(data: Data("Studio pairing preview".utf8))
-    }
-
-    private static func scanImage(data: Data) -> NSImage? {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
-        filter.setValue(data, forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let image = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
-        return NSImage(cgImage: image, size: NSSize(width: 128, height: 128))
-    }
-
     /// Header (icon and name) always in the same place; the screen's column centred below it.
-    private static func layout(_ root: NSView, views: [NSView], footer: NSView?) {
+    private static func layout(_ root: NSView, views: [NSView], footer: NSView?, expanded: Bool) {
         let icon = CompanionHeaderMark.bundled()
         let title = NSTextField(labelWithString: CompanionWords.appName); title.font = .systemFont(ofSize: 15, weight: .semibold)
         let header = NSStackView(views: [icon, title]); header.orientation = .horizontal; header.spacing = 10; header.alignment = .centerY
-        let column = NSStackView(views: views); column.orientation = .vertical; column.alignment = .centerX; column.spacing = 14
+        let column = NSStackView(views: views); column.orientation = .vertical; column.alignment = .centerX; column.spacing = expanded ? 10 : 14
         for view in [header, column] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
         var constraints = [icon.widthAnchor.constraint(equalToConstant: 30), icon.heightAnchor.constraint(equalToConstant: 30),
                            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
                            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
                            column.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-                           column.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: 14),
+                           expanded ? column.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 18)
+                                    : column.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: 14),
                            column.widthAnchor.constraint(lessThanOrEqualToConstant: 400)]
         if let footer {
             footer.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(footer)
@@ -302,11 +327,159 @@ import Foundation
     static func release(_ view: NSView) { targets[ObjectIdentifier(view)] = nil }
 }
 
-/// The Studio Companion window: a fixed-size renderer of `CompanionSetupFlow` (M0-M8).
+/// A flipped document keeps the beginning of the list at the top, including on refresh.
+@MainActor private final class FleetDocument: NSView {
+    override var isFlipped: Bool { true }
+}
+
+@MainActor private final class FleetPanel: NSScrollView {
+    let visibleHeight: CGFloat
+
+    init(model: CompanionReadyScreen, maximumHeight: CGFloat) {
+        let rows = NSStackView()
+        rows.orientation = .vertical
+        rows.alignment = .leading
+        rows.spacing = 6
+
+        func text(_ value: String, size: CGFloat, weight: NSFont.Weight = .regular,
+                  color: NSColor = .labelColor, id: String? = nil) -> NSTextField {
+            let field = NSTextField(labelWithString: value)
+            field.font = .systemFont(ofSize: size, weight: weight)
+            field.textColor = color
+            field.lineBreakMode = .byTruncatingTail
+            field.toolTip = value
+            if let id { field.setAccessibilityIdentifier(id) }
+            return field
+        }
+        func section(_ title: String) {
+            let field = text(title, size: 12, weight: .semibold, color: .secondaryLabelColor)
+            rows.addArrangedSubview(field)
+        }
+        func row(_ leading: NSView, value: String, id: String, description: String,
+                 color: NSColor = .secondaryLabelColor, printerStatus: Bool = false) {
+            let trailing = text(value, size: 13, weight: .medium, color: color, id: id)
+            trailing.alignment = .right
+            // Duplicate selections end with their LAN address. Preserve both ends
+            // even when the printer has a long name.
+            if !printerStatus { trailing.lineBreakMode = .byTruncatingMiddle }
+            trailing.setAccessibilityLabel(description)
+            trailing.setAccessibilityValue(value)
+            let line = NSStackView(views: [leading, NSView(), trailing])
+            line.spacing = 8
+            line.alignment = .centerY
+            line.widthAnchor.constraint(equalToConstant: 344).isActive = true
+            line.heightAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
+            leading.setContentCompressionResistancePriority(printerStatus ? .defaultLow : .required, for: .horizontal)
+            trailing.setContentCompressionResistancePriority(printerStatus ? .required : .defaultLow, for: .horizontal)
+            rows.addArrangedSubview(line)
+        }
+        func printer(name: String, address: String, status: String, nameID: String, stateID: String,
+                     color: NSColor = .secondaryLabelColor) {
+            let heading = text(name, size: 14, weight: .semibold, id: nameID)
+            let subtitle = text(address, size: 11, color: .secondaryLabelColor)
+            let identity = NSStackView(views: [heading, subtitle])
+            identity.orientation = .vertical
+            identity.alignment = .leading
+            identity.spacing = 1
+            heading.widthAnchor.constraint(lessThanOrEqualTo: identity.widthAnchor).isActive = true
+            row(identity, value: status, id: stateID, description: name + " status", color: color, printerStatus: true)
+        }
+
+        section(model.status.fleet?.lastKnown == true ? "Last known printers" : "Printers")
+        if let fleet = model.status.fleet {
+            for (index, member) in fleet.printers.enumerated() {
+                let color: NSColor
+                switch member.state {
+                case .connected, .idle, .finished, .printing, .preparing: color = CompanionBrand.connectedText
+                case .failed, .paused: color = .labelColor
+                case .offline, .unknown: color = .secondaryLabelColor
+                }
+                printer(name: member.name, address: member.host, status: member.state.title,
+                        nameID: "companion.printer." + String(index), stateID: "companion.printerStatus." + String(index),
+                        color: color)
+            }
+            if fleet.printers.isEmpty { rows.addArrangedSubview(text("No linked printers", size: 13)) }
+        } else {
+            let status: String
+            switch model.status.printer {
+            case .unknown: status = CompanionWords.unconfirmed
+            case .receivingUpdates: status = CompanionWords.receiving
+            case .waitingForUpdate: status = CompanionWords.waitingForUpdate
+            }
+            printer(name: model.printerName, address: "Serial ending in " + model.serialSuffix, status: status,
+                    nameID: "companion.printer", stateID: "companion.localAccess")
+            if model.status.printer == .waitingForUpdate {
+                rows.addArrangedSubview(text(CompanionWords.directConnection, size: 12, color: .secondaryLabelColor,
+                                             id: "companion.detail"))
+            }
+        }
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.widthAnchor.constraint(equalToConstant: 344).isActive = true
+        rows.addArrangedSubview(divider)
+        rows.setCustomSpacing(10, after: divider)
+        section("Selected printer")
+        for kind in CompanionMobileDevice.allCases {
+            let selections = model.status.fleet?.devices.filter { $0.kind == kind } ?? []
+            let baseID = "companion.selection." + kind.rawValue
+            if let fleet = model.status.fleet, !selections.isEmpty {
+                for (index, device) in selections.enumerated() {
+                    let title = selections.count == 1 ? kind.rawValue : kind.rawValue + " " + String(index + 1)
+                    row(text(title, size: 13), value: fleet.selectionLabel(for: device), id: baseID + "." + String(index),
+                        description: title + " selected printer")
+                }
+            } else {
+                let value = model.status.row(for: kind) == .pairedOffline ? "Offline" : "Selection not reported"
+                row(text(kind.rawValue, size: 13), value: value, id: baseID, description: kind.rawValue + " selected printer")
+            }
+        }
+        let height = ceil(rows.fittingSize.height) + 24
+        visibleHeight = min(height, maximumHeight)
+        super.init(frame: NSRect(x: 0, y: 0, width: 372, height: visibleHeight))
+        setAccessibilityIdentifier("companion.fleetScroll")
+        setAccessibilityLabel("Printer status and device selections")
+        hasVerticalScroller = height > visibleHeight
+        autohidesScrollers = true
+        scrollerStyle = .overlay
+        drawsBackground = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+        let document = FleetDocument(frame: NSRect(x: 0, y: 0, width: 372, height: height))
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(rows)
+        NSLayoutConstraint.activate([rows.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 14),
+                                     rows.topAnchor.constraint(equalTo: document.topAnchor, constant: 12),
+                                     widthAnchor.constraint(equalToConstant: 372),
+                                     heightAnchor.constraint(equalToConstant: visibleHeight)])
+        documentView = document
+        updateColor()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var acceptsFirstResponder: Bool { hasVerticalScroller }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColor()
+    }
+
+    private func updateColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.06).cgColor
+        }
+    }
+}
+
+/// The Studio Companion window renders `CompanionSetupFlow` (M0-M8).
 /// Closing the window quits the app; the services keep running.
 @MainActor final class CompanionSetupWindow: NSWindowController, NSWindowDelegate, NSApplicationDelegate, NSMenuItemValidation {
     private let flow: CompanionSetupFlow
     private var content: NSView?
+    private var detailsExpanded = false
+    static let statusRefreshInterval: TimeInterval = 3
     private var statusTimer: Timer?
     private var activeObserver: NSObjectProtocol?
 
@@ -341,19 +514,24 @@ import Foundation
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.flow.becameActive() }
         }
-        let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let flow = self?.flow else { return }
-                Task { await flow.refreshStatus() }
-            }
+        let timer = Timer(timeInterval: Self.statusRefreshInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshVisibleStatus() }
         }
         statusTimer = timer
         RunLoop.main.add(timer, forMode: .modalPanel)
     }
     required init?(coder: NSCoder) { fatalError("Not supported") }
 
+    func refreshVisibleStatus() {
+        guard let window, window.isVisible, !window.isMiniaturized, case .ready = flow.screen else { return }
+        Task { await flow.refreshStatus() }
+    }
+
     private func render(_ screen: CompanionScreen) {
         guard let window else { return }
+        let focusedID = (window.firstResponder as? NSView)?.accessibilityIdentifier()
+        let oldScroll = (content?.descendant("companion.fleetScroll") as? NSScrollView)?.contentView.bounds.origin
+        let oldHeading = (content?.descendant("companion.message") as? NSTextField)?.stringValue
         if let old = content { CompanionScreenView.release(old) }
         var actions = CompanionScreenActions()
         actions.quit = { [weak self] in self?.window?.close() }
@@ -363,6 +541,15 @@ import Foundation
         }
         actions.showCode = { [weak self] in self?.flow.showACode() }
         actions.pairADevice = { [weak self] in self?.flow.pairADevice() }
+        actions.pairMobile = { [weak self] device in self?.flow.pairADevice(device) }
+        actions.pairingAnotherDevice = flow.pairingAnotherDevice
+        actions.cancelDevicePairing = { [weak self] in self?.flow.cancelDevicePairing() }
+        actions.detailsExpanded = detailsExpanded
+        actions.toggleDetails = { [weak self] in
+            guard let self, case .ready = self.flow.screen else { return }
+            self.detailsExpanded.toggle()
+            self.render(self.flow.screen)
+        }
         actions.retrySetup = { [weak self] in self?.flow.retrySetup() }
         actions.refreshStatus = { [weak self] in
             Task {
@@ -373,10 +560,33 @@ import Foundation
             }
         }
         actions.keepAwake = { [weak self] value in self?.flow.setKeepAwake(value) }
-        let view = CompanionScreenView.make(screen, actions: actions)
+        let display = window.screen ?? NSScreen.main
+        let maximumHeight = display.map { window.contentRect(forFrameRect: $0.visibleFrame).height } ?? 720
+        let view = CompanionScreenView.make(screen, actions: actions, maximumHeight: maximumHeight)
+        let desiredSize = view.frame.size
+        let previousFrame = window.frame
         content = view; window.contentView = view
-        window.setContentSize(CompanionScreenView.size)
-        if let message = view.descendant("companion.message") { NSAccessibility.post(element: message, notification: .valueChanged) }
+        if window.contentLayoutRect.size != desiredSize {
+            let height = window.frameRect(forContentRect: NSRect(origin: .zero, size: desiredSize)).height
+            var target = NSRect(x: previousFrame.minX, y: previousFrame.maxY - height, width: desiredSize.width, height: height)
+            if let visible = display?.visibleFrame {
+                target.origin.y = min(max(target.minY, visible.minY), visible.maxY - target.height)
+            }
+            window.setFrame(window.constrainFrameRect(target, to: display), display: true)
+        }
+        if let oldScroll, let scroll = view.descendant("companion.fleetScroll") as? NSScrollView {
+            view.layoutSubtreeIfNeeded()
+            scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(
+                NSRect(origin: oldScroll, size: scroll.contentView.bounds.size)).origin)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        if let focusedID {
+            let next = view.descendant(focusedID) ?? view.descendant("companion.connectionDetails")
+            if let next, next.acceptsFirstResponder { window.makeFirstResponder(next) }
+        }
+        if let message = view.descendant("companion.message") as? NSTextField, message.stringValue != oldHeading {
+            NSAccessibility.post(element: message, notification: .valueChanged)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

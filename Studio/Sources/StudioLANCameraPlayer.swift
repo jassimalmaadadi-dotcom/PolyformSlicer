@@ -562,7 +562,7 @@ final class StudioCameraFrameSink: @unchecked Sendable {
     private var monitor: Task<Void, Never>?
     private var playbackMetrics: Task<Void, Never>?
     private var measuresPhoneAway = false
-    private var dimensions: CGSize?
+    @Published private(set) var dimensions: CGSize?
     private var sink: StudioCameraFrameSink?
     private var generation = UUID()
     private var activeSession: UUID?
@@ -660,7 +660,7 @@ final class StudioCameraFrameSink: @unchecked Sendable {
             self.lastArrivalAt = self.uptime()
             guard delivery.pictures > 0 else { return true }
             self.diagnostics.enqueuedSamples += delivery.pictures
-            if let dimensions = delivery.dimensions { self.dimensions = dimensions }
+            if let dimensions = delivery.dimensions, self.dimensions != dimensions { self.dimensions = dimensions }
             // The new session's first picture (a keyframe) is live again.
             if self.recovery != nil { self.recovery = nil; self.recoverySince = nil }
             return true
@@ -1346,6 +1346,7 @@ struct StudioLANCameraFullScreen: View {
     @ObservedObject var player: StudioLANCameraPlayer
     let close: () -> Void
     var light: StudioCameraLightControl? = nil
+    @Binding var framing: StudioCameraFraming
     @Environment(\.scenePhase) private var scenePhase
 
     private var placeholder: String {
@@ -1361,10 +1362,12 @@ struct StudioLANCameraFullScreen: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
-            StudioSampleLayerView(layer: player.layer, fullScreen: true)
-                .opacity(player.phase == .live ? 1 : 0)
-                .accessibilityHidden(player.phase != .live)
-                .accessibilityIdentifier("device.camera.direct.fullScreen.image")
+            StudioCameraViewport(framing: $framing, imageSize: player.dimensions,
+                                 identifier: "device.camera.direct.fullScreen.image") {
+                StudioSampleLayerView(layer: player.layer, fullScreen: true)
+            }
+            .opacity(player.phase == .live ? 1 : 0)
+            .accessibilityHidden(player.phase != .live)
             if player.phase != .live {
                 VStack(spacing: StudioSpace.x12) {
                     if player.phase == .connecting || player.phase == .stopping {
@@ -1388,7 +1391,7 @@ struct StudioLANCameraFullScreen: View {
                 .padding(.horizontal, StudioSpace.x12).padding(.vertical, StudioSpace.x8)
                 .background(Color.black.opacity(0.65), in: Capsule())
                 .padding(StudioSpace.x20)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("device.camera.direct.fullScreen.status")
             } else if player.slowConnection {
@@ -1401,25 +1404,12 @@ struct StudioLANCameraFullScreen: View {
                 .padding(.horizontal, StudioSpace.x12).padding(.vertical, StudioSpace.x8)
                 .background(Color.black.opacity(0.65), in: Capsule())
                 .padding(StudioSpace.x20)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(StudioLANCameraRecoveryText.slowConnectionDetail)
                 .accessibilityIdentifier("device.camera.direct.fullScreen.status")
             }
-            HStack(spacing: StudioSpace.x8) {
-                if let light { StudioCameraLightButton(light: light) }
-                Button(action: close) {
-                    Text("Done").studioFont(.bodyStrong).foregroundStyle(.white)
-                        .padding(.horizontal, StudioSpace.x16)
-                        .frame(minHeight: StudioSize.minimumTarget)
-                        .background(Color.black.opacity(0.65), in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-                .accessibilityIdentifier("device.camera.fullScreen.done")
-            }
-            .padding(StudioSpace.x20)
+            StudioCameraViewerControls(framing: $framing, close: close, light: light)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("device.camera.direct.fullScreen")
@@ -1456,7 +1446,7 @@ enum StudioLANCameraRecoveryText {
 /// values, codec names, or an error's description to the owner.
 /// This classifies presentation; it cannot start, stop or retry a session.
 enum StudioLANCameraFailureText {
-    static let invalidResponse = "Studio couldn't read the camera's response."
+    static let invalidResponse = "Polyform Slicer couldn't read the camera's response."
     static let unsupportedVideo = "This camera's video format isn't supported yet."
     /// The display layer's renderer failed.
     static let display = "The camera picture couldn't be displayed."
@@ -1479,13 +1469,13 @@ enum StudioLANCameraFailureText {
             case .timeout: return "The camera didn't respond in time."
             // receiveRaw uses this case when the connection ends without data.
             case .response: return "The camera connection ended."
-            case .challenge: return "Studio couldn't complete camera sign-in."
+            case .challenge: return "Polyform Slicer couldn't complete camera sign-in."
             }
         }
         if let failure = error as? StudioRTSPError {
             switch failure {
             case .unsupportedChallenge, .malformedChallenge:
-                return "Studio couldn't complete camera sign-in."
+                return "Polyform Slicer couldn't complete camera sign-in."
             case .responseTooLarge, .malformedResponse, .wrongSequence, .unexpectedData, .invalidInput:
                 return invalidResponse
             }

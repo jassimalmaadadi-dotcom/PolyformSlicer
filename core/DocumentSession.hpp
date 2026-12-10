@@ -183,8 +183,13 @@ public:
     // Nozzle-group IDs use desktop's project-level field. An explicit group edit
     // changes that field atomically with active-plate routing, validates every
     // plate, and refuses to alter another plate already using Nozzle Manual.
+    struct X2DUSBAMS {
+        // Physical units on each hotend, in logical extruder order (left, right).
+        std::array<int, 2> single_slot;
+        std::array<int, 2> four_slot;
+    };
     void apply_active_plate_routing(const Slic3r::DynamicPrintConfig& routing_template, std::uint64_t expected_revision = UINT64_MAX,
-                                    bool edit_global_nozzle_groups = false);
+                                    bool edit_global_nozzle_groups = false, std::optional<X2DUSBAMS> usb_ams = std::nullopt);
     std::string routing_json() const;
     // ---- Nozzle grouping editor (desktop FilamentMapDialog / GCodeViewer
     // grouping comparison). Neither call sends anything to a printer.

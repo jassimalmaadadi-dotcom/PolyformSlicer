@@ -1,0 +1,35 @@
+# Third-party notices and redistribution
+
+Original PolyformSlicer software in this source release is licensed under **GNU AGPL version 3 only**. The license text is reproduced verbatim. Upstream source, package data and notices retain the terms set by their authors. The Polyform name and logo and third-party product marks are reserved. Models created by users remain their authors’ work. [Project license](LICENSE)
+
+## Slicing engine and modifications
+
+PolyformSlicer modifies Bambu Studio 02.09.01.70, revision `56a57d00a591360cf41bf21383915ee5bf357be5`, for v0.1 Beta (1 December 2026). Bambu Studio credits PrusaSlicer by Prusa Research and Slic3r by Alessandro Ranellucci and the RepRap community. This modified source is distributed under GNU AGPL version 3. Build against the pinned sources with the exact patches in `core/patches`. The native build recipes and link configuration are part of the corresponding-source review for a binary release. [Pinned upstream license](https://github.com/bambulab/BambuStudio/blob/56a57d00a591360cf41bf21383915ee5bf357be5/LICENSE) · [Pinned upstream attribution](https://github.com/bambulab/BambuStudio/blob/56a57d00a591360cf41bf21383915ee5bf357be5/README.md)
+
+The inventory identifies native library families and the archives present in a reference physical-device link. It records versions or pinned source revisions, local patch names, archive hashes where verified, and copies of available license texts. It also covers the Apple Swift packages and Python distributions identified in the reference desktop bundles. A reference build is evidence for that build. Reconcile the final candidate’s link map and installation package against the inventory before distributing a new binary. [Dependency inventory](docs/release/dependencies.json) · [Native notices](licenses/native)
+
+| Component family | Important distribution detail |
+| --- | --- |
+| Bambu Studio, PrusaSlicer and Slic3r | Supply complete corresponding source for the distributed work, including build and installation material required by its license. Preserve modifications and notices. |
+| Open CASCADE, CGAL, MCUT, GMP, MPFR, NLopt, libnest2d, libnoise and OpenMeshCraft | The native program links components with different copyleft terms, exceptions or licensing alternatives. Review the actual units used. For statically linked LGPL components, resolve the relevant relinking and installation requirements for each binary platform. |
+| Boost, Clipper, Assimp, OpenVDB, OpenCV, OpenEXR, FreeType, libpng, libtiff, Qhull, zlib and other native dependencies | Keep component-specific copyright, license, bundled-code and attribution notices. Consult each pinned tree for header-only and embedded subcomponents. |
+| Swift ASN.1, Swift Certificates and Swift Crypto | Preserve the applicable Apache license, NOTICE files and Swift Crypto’s embedded cryptographic notices. [Apple notices](Studio/Resources/ThirdPartyNotices) |
+| OpenSSL | The Apple and Windows build recipes must identify the actual input release, source hash and license. A compiled static archive does not replace corresponding build instructions. [OpenSSL license](Packages/PrinterFileTransfer/Licenses/OpenSSL-LICENSE.txt) |
+| CPython, Python wheels, platform runtime and installer | Keep the interpreter’s license and bundled third-party notices, wheel metadata and licenses, and any redistributable runtime notices for the exact archive. CPython and the Windows bootstrap tools have their own terms. |
+
+Never offer private signing keys as part of a source release. If a platform or distribution channel cannot satisfy the applicable terms, hold that binary. Releasing source under the project license does not certify that a particular App Store, installer or bundled resource set has cleared distribution. [Open CASCADE licensing](https://dev.opencascade.org/resources/licensing) · [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.html)
+
+## Data and artwork in the source release
+
+- The settings schema, desktop settings layout and setting help are generated adaptations of pinned Bambu Studio source and descriptions. The source hashes sit alongside or inside the generated files. The original upstream notices and AGPL terms apply to the upstream material. [Schema provenance](core/generated/settings-schema.source.json) · [Layout generator](scripts/generate-desktop-settings-layout.py) · [Help generator](scripts/generate-setting-help.py)
+- The Apple transfer package, Mac Companion and report tools carry identical copies of Bambu Studio’s public printer CA bundle, SHA-256 `36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0`. These are vendor trust anchors. The DER certificates used by trust tests are synthetic fixtures. [Pinned vendor certificate](https://github.com/bambulab/BambuStudio/blob/56a57d00a591360cf41bf21383915ee5bf357be5/resources/cert/printer.cer)
+- The sample 3MF and routing fixtures use synthetic geometry and generated test settings. The camera test image is a synthetic RGB grid. [Sample provenance](fixtures/generic-components.provenance.json) · [Routing fixture provenance](Studio/Tests/RoutingFixtures/provenance.json) · [Camera fixture](controller/server/tests/fixtures/README.md)
+- The Polyform app icons and printer marks support this project’s Apple and Windows builds. The Polyform and third-party product marks remain reserved. [Apple artwork](Studio/Resources/Assets.xcassets) · [Windows artwork](controller/windows/Resources/CompanionIcon.png)
+
+The build retrieves vendor printer profiles, calibration models and other runtime data from the exact upstream Git revision. The staging script reads regular committed blobs. Vendor help and pattern artwork, the proprietary networking plugin, firmware, prebuilt runtime archives, private project files and deployment data are outside this source package. Review the exact additional upstream assets and terms before distributing a built application. [Build instructions](docs/release/BUILD.md)
+
+## Package notices
+
+The local relay tests download Cloudflare Miniflare and its development dependencies through the integrity-pinned npm lockfile. Their software is used by the test runner. The public source archive includes the manifest and lockfile. The deployed Worker contains its own application source. [Miniflare source and license](https://github.com/cloudflare/workers-sdk/tree/main/packages/miniflare)
+
+The original LICENSE and NOTICE files for the three pinned Swift packages and the license from the verified OpenSSL 3.5.9 source archive are included under [package notices](licenses/packages). The dependency inventory records their hashes. Swift Crypto 5.0.3 identifies embedded BoringSSL revision `0226f30467f540a3f62ef48d453f93927da199b6`. The matching BoringSSL and Fiat notices are included in the Apple notices. Review TLS code inside each packaged Python cryptography wheel against its bundled license files. [Pinned Swift Crypto provenance](https://github.com/apple/swift-crypto/blob/c2cbadd7263439d8015189668f96ff5b5be565ce/Sources/CCryptoBoringSSL/hash.txt)

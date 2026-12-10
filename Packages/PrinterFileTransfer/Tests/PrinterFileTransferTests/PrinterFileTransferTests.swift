@@ -138,6 +138,41 @@ final class PrinterFileTransferTests: XCTestCase {
         lease.invalidate()
         XCTAssertFalse(verifiedA.matches(uploadA, selection: lease))
     }
+
+    func testOwnedFileAndReadbackReceiptBindTheLoginRootNamePackageAndLeaseOffline() throws {
+        let lease = try selection(), payload = try package(size: 5)
+        let owned = OwnedRemoteFile(selection: lease, package: payload)
+        let path = try PrinterStoragePath(relativePath: owned.filename)
+        XCTAssertEqual(path.parent, .root)
+        XCTAssertEqual(path.name, owned.filename)
+        XCTAssertTrue(owned.filename.hasPrefix("native-"))
+        XCTAssertTrue(owned.filename.hasSuffix(".gcode.3mf"))
+        XCTAssertNotNil(UUID(uuidString: String(owned.filename.dropFirst("native-".count).dropLast(".gcode.3mf".count))))
+        XCTAssertEqual(owned.selectionIdentity, lease.identity)
+        XCTAssertEqual(owned.packageSHA256, payload.sha256)
+        XCTAssertEqual(owned.byteCount, payload.byteCount)
+
+        let upload = UploadReceipt(ownedFile: owned, bytesSent: payload.byteCount, sha256: payload.sha256)
+        let readback = ContentVerificationReceipt(ownedFile: owned, bytesCompared: payload.byteCount, sha256: payload.sha256)
+        XCTAssertEqual(upload.serverCompletionCode, 226)
+        XCTAssertFalse(upload.contentVerified)
+        XCTAssertFalse(upload.printerAccepted)
+        XCTAssertFalse(readback.printerAccepted)
+        XCTAssertTrue(readback.matches(upload, selection: lease))
+
+        let sameBytesElsewhere = OwnedRemoteFile(selection: lease, package: payload)
+        XCTAssertNotEqual(sameBytesElsewhere.filename, owned.filename)
+        let otherUpload = UploadReceipt(ownedFile: sameBytesElsewhere, bytesSent: payload.byteCount, sha256: payload.sha256)
+        XCTAssertFalse(readback.matches(otherUpload, selection: lease))
+        let short = ContentVerificationReceipt(ownedFile: owned, bytesCompared: payload.byteCount - 1, sha256: payload.sha256)
+        XCTAssertFalse(short.matches(upload, selection: lease))
+        let changed = ContentVerificationReceipt(ownedFile: owned, bytesCompared: payload.byteCount, sha256: String(repeating: "0", count: 64))
+        XCTAssertFalse(changed.matches(upload, selection: lease))
+        XCTAssertFalse(readback.matches(upload, selection: try selection()))
+        lease.invalidate()
+        XCTAssertFalse(readback.matches(upload, selection: lease))
+    }
+
     func testReadbackRejectsCorruptPayload() async throws { try await rejectedReadback(mode: "corrupt") }
     func testReadbackRejectsOversizedPayload() async throws { try await rejectedReadback(mode: "oversize") }
     func testReadbackRejectsTruncatedPayload() async throws { try await rejectedReadback(mode: "short") }

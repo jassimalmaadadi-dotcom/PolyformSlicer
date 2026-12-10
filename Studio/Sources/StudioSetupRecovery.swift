@@ -149,7 +149,8 @@ struct StudioSetupRecoveryMarker: Codable, Equatable, Sendable {
 @MainActor enum StudioConnectionSettingsActions {
     struct ResumeIntent { let device: UUID?; let controller: UUID? }
     static func check(device: StudioDeviceStore, controller: StudioControllerStore) async throws -> StudioPrinterConnectionAction.Outcome {
-        guard StudioSetupTransaction.isIdle(device: device, controller: controller) else { throw StudioSetupError.busy }
+        // Saved reconnect can recover lost transports so pending operations can be checked.
+        // The reconnect action protects an existing session with work still in flight.
         guard !device.setupRecoveryRequired, !controller.setupRecoveryRequired else {
             throw device.setupRecoveryNeedsSupport || controller.setupRecoveryNeedsSupport ? StudioSetupError.recoveryUnreadable : .recoveryRequired
         }
@@ -177,6 +178,51 @@ struct StudioSetupRecoveryMarker: Codable, Equatable, Sendable {
 /// Every step can be repeated, so a reset that stops half-way (a locked iPad) is finished by
 /// tapping Reset again.
 @MainActor enum StudioConnectionReset {
+    enum Failure: String, LocalizedError {
+        case computer = "Couldn’t remove the saved computer pairing."
+        case route = "Couldn’t remove the saved non-local connection."
+        case record = "Couldn’t remove the saved pairing record."
+        case printer = "Couldn’t remove the saved printer."
+        case recovery = "Couldn’t clear the setup recovery record."
+        case changed = "The selected connection changed. Review it and tap Reset connection again."
+        var errorDescription: String? { rawValue }
+    }
+
+    enum Work {
+        case print, files, operation
+
+        var resetMessage: String {
+            switch self {
+            case .print: return "The app is handling a print request. Try Reset connection again when it finishes."
+            case .files: return "Check the earlier transfer in printer storage before resetting."
+            case .operation: return "Wait for the current operation to finish before resetting."
+            }
+        }
+    }
+
+    static func busyMessage(device: StudioDeviceStore, controller: StudioControllerStore) -> String {
+        if let work = device.connectionResetWork() { return work.resetMessage }
+        if device.isBusy || controller.phase == .connecting {
+            return "The app is connecting. Tap Disconnect, then try resetting again."
+        }
+        return "A printer request is still pending. Try Reset connection again when it finishes."
+    }
+
+    static func performAfterClosingCamera(device: StudioDeviceStore, controller: StudioControllerStore,
+                                          routes: (any StudioSetupRoutePersistence)? = nil,
+                                          records: (any StudioConnectionRecoveryPersistence)? = nil) async throws {
+        if !device.setupRecoveryNeedsSupport && !controller.setupRecoveryNeedsSupport &&
+            device.connectionResetWork() == nil && controller.camera.phase != .stopped && controller.camera.phase != .unavailable {
+            let endpoint = device.endpoint
+            let mac = controller.configuration
+            // Stop only the viewer. A disconnect could retire outstanding commands.
+            await controller.camera.stopAndWait()
+            try Task.checkCancellation()
+            guard device.endpoint == endpoint, controller.configuration == mac else { throw Failure.changed }
+        }
+        try perform(device: device, controller: controller, routes: routes, records: records)
+    }
+
     static func isOffered(device: StudioDeviceStore, controller: StudioControllerStore) -> Bool {
         device.endpoint != nil || controller.configuration != nil || device.setupRecoveryRequired || controller.setupRecoveryRequired
     }
@@ -186,17 +232,22 @@ struct StudioSetupRecoveryMarker: Codable, Equatable, Sendable {
                         records: (any StudioConnectionRecoveryPersistence)? = nil) throws {
         // A recovery record that cannot be read is not thrown away unseen.
         guard !device.setupRecoveryNeedsSupport, !controller.setupRecoveryNeedsSupport else { throw StudioSetupError.recoveryUnreadable }
-        // The same fence as changing a setup: nothing in flight, nothing unresolved.
-        guard StudioSetupTransaction.isIdle(device: device, controller: controller) else { throw StudioSetupError.busy }
+        guard StudioSetupTransaction.isIdle(device: device, controller: controller) || controller.canPairWithPendingPrintReview(device) else {
+            throw StudioSetupError.busy
+        }
         guard device.setupRecovery === controller.setupRecovery else { throw StudioSetupError.saveFailed }
-        do {
-            try controller.forgetPairing()
-            try (routes ?? StudioSetupKeychainRoutePersistence()).remove()
-            try (records ?? StudioConnectionRecoveryKeychain()).remove()
-            try device.forgetForReset()
-            try device.setupRecovery.clear()
-        } catch let error as StudioSetupError where error == .busy { throw error }
-        catch { throw StudioSetupError.saveFailed }
+        do { try controller.forgetPairing() }
+        catch StudioSetupError.busy { throw StudioSetupError.busy }
+        catch { throw Failure.computer }
+        do { try (routes ?? StudioSetupKeychainRoutePersistence()).remove() }
+        catch { throw Failure.route }
+        do { try (records ?? StudioConnectionRecoveryKeychain()).remove() }
+        catch { throw Failure.record }
+        do { try device.forgetForReset() }
+        catch { throw Failure.printer }
+        do { try device.setupRecovery.clear() }
+        catch { throw Failure.recovery }
         device.setupRecoveryWasReset(); controller.setupRecoveryWasReset()
+        StudioPairAgain.shared.paired()
     }
 }

@@ -1,3 +1,4 @@
+import os
 import Combine
 import Foundation
 
@@ -10,22 +11,22 @@ enum StudioMacPairingWords {
     static let scanWrong = "That didn’t work. Scan the code again."
     static let wrongCode = "That code didn’t work. Check the code on your computer and try again."
     static let newCode = "Your computer has a new code. Type the code it shows now."
-    static let paused = "Your computer paused pairing. Click Show a code on your computer, then type the new code."
-    static let gone = "Your computer is no longer visible. Keep it on and on the same network."
+    static let paused = "Pairing paused. Request a new code in Companion, then enter it on this device."
+    static let gone = "Your computer is no longer visible. Open Companion on the same network and show a new code."
     static let noAnswer = "Your computer stopped answering. Check that it’s on, then try again."
-    static let dialogClosed = "Pairing stopped. Type the new code on your computer to try again."
+    static let dialogClosed = "Pairing stopped. Enter the new code from Companion on this device."
     static let notFinished = "Your computer couldn’t finish setting up. Try again."
     static let printerRefused = "Your printer didn’t accept that code. Check the code on the printer, then try again."
-    static let printerUnreachable = "Your computer can’t reach your printer. Keep both on the same network, then try again."
+    static let printerUnreachable = "Your computer couldn’t verify printer access. Check the message in Companion and make sure the computer and printer are on the same network."
     static let codeNotSaved = "Your computer couldn’t save the printer’s code. Unlock your computer, then try again."
     static var busy: String {
         "Your computer is busy with another " + (StudioDeviceWord.name == "iPhone" ? "device" : "iPad") + ". Try again in a minute."
     }
     static let needsPrinter = "Set up your printer first, then pair your computer."
-    static let oldMacOtherPrinter = "Your computer is set up for a different printer. Update PolyformSlicer Companion on your computer, then pair again."
+    static let oldMacOtherPrinter = "Your computer is set up for a different printer. Update Polyform Slicer Companion on your computer, then pair again."
     static let printerFirst = "Connect to your printer first."
     static let noWiFi = "Connect to the same network as your computer."
-    static let localNetworkPermission = "Studio needs to see your network."
+    static let localNetworkPermission = "Polyform Slicer needs to see your network."
     static let searchFailed = "Your computer couldn’t be found. Tap Search again."
     static var pairAgain: String {
         StudioDeviceWord.name == "iPhone" ? "Pair with your computer again." : "Pair this iPad with your computer again."
@@ -34,11 +35,13 @@ enum StudioMacPairingWords {
 
     // Step words (I-3).
     static let title = "Pair a computer"
-    static let firstDetail = "Open PolyformSlicer Companion on your Mac or Windows PC."
-    static let againDetail = "On your computer, open PolyformSlicer Companion. If it doesn’t show a code, click Pair a device."
+    static let firstDetail = "Open Polyform Slicer Companion on your Mac or Windows PC."
+    static var againDetail: String {
+        "Use the six-digit code in Polyform Slicer Companion. To get a code, choose Pair " + StudioDeviceWord.name + " or Pair another device."
+    }
     static let searching = "Looking for your computer…"
     static let searchingDetail = "Keep both devices on the same network."
-    static let searchingSlowDetail = "Open PolyformSlicer Companion on your computer. If it doesn’t show a code, click Pair a device."
+    static var searchingSlowDetail: String { againDetail }
     static let found = "Found on this network"
     static let choose = "Choose your computer"
     static let codeTitle = "Type the code your computer is showing"
@@ -258,23 +261,20 @@ enum StudioMacPairingRules {
         #endif
     }
     func report(_ reason: Reason) { if self.reason == nil { self.reason = reason } }
-    func paired() { if reason != nil { reason = nil } }
+    nonisolated private static let generation = OSAllocatedUnfairLock(initialState: UUID())
+    nonisolated static var currentGeneration: UUID { generation.withLock { $0 } }
+    func paired() {
+        if self === Self.shared { Self.generation.withLock { $0 = UUID() } }
+        if reason != nil { reason = nil }
+    }
     /// Unit tests answer 401 on purpose (the controller client's own tests); the app-wide signal
     /// must not carry that into other tests. A test of this hook switches it on for itself.
     nonisolated(unsafe) static var acceptsReports = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
-    nonisolated static func reportFromAnyThread(_ reason: Reason) {
+    nonisolated static func reportFromAnyThread(_ reason: Reason, generation: UUID = currentGeneration) {
         guard acceptsReports else { return }
-        Task { @MainActor in shared.report(reason) }
-    }
-}
-
-/// Where Studio Companion is downloaded from: one value, set at build time (Info.plist
-/// `StudioCompanionDownloadAddress`). Empty until the download page exists; the line is hidden then.
-enum StudioCompanionDownload {
-    static var address: String? {
-        guard let value = Bundle.main.object(forInfoDictionaryKey: "StudioCompanionDownloadAddress") as? String,
-              !value.isEmpty, value.utf8.count <= 80 else { return nil }
-        return value
+        Task { @MainActor in
+            if generation == currentGeneration { shared.report(reason) }
+        }
     }
 }
 

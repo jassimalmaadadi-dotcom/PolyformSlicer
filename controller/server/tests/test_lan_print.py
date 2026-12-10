@@ -163,6 +163,92 @@ class RequestShapeTests(unittest.TestCase):
 
 
 class LedgerTests(LedgerFixture, unittest.TestCase):
+    def rack_request(self, *, model="Bambu Lab H3C"):
+        ams, slot, tray = (32, 6, 34) if model.endswith("H3C") else (33, 4, 41)
+        return request(
+            mapping={"ams_mapping": [tray, -1], "ams_mapping2": [
+                {"ams_id": ams, "slot_id": slot}, {"ams_id": 255, "slot_id": 255}]},
+            rack_review={"printer_model": model, "printer_serial_sha256": SHA, "feeds": [
+                {"ams_id": ams, "slot_id": slot, "material": "PLA", "color": "#BB3D43FF",
+                 "filament_id": "GFA00", "preset_id": "", "nozzle_diameter_um": 400, "nozzle_flow": 0}]})
+
+    def test_rack_review_is_versioned_and_passes_once_with_matching_proof(self):
+        self.link.snapshot = lambda: {"version": lp.RACK_REVIEW_HELPER_VERSION}
+        self.jobs = self.make(printer_serial_sha256=SHA, rack_printer_model=lambda: "Bambu Lab P3C",
+                              rack_fence=lambda: None, mutation_fence=lambda: "printer_identity_unavailable")
+        body = self.rack_request(model="Bambu Lab P3C")
+        capabilities = self.jobs.status()
+        self.assertEqual(capabilities["rack_print_review"], 1)
+        self.assertEqual(capabilities["rack_printer_model"], body["rack_review"]["printer_model"])
+        job, created = self.jobs.submit(body)
+        self.assertTrue(created)
+        self.assertEqual(job["state"], "uploading")
+        self.assertEqual(self.link.commands("start")[0]["project"]["rack_review"], body["rack_review"])
+        self.ready()
+        self.ready()
+        self.assertEqual(len(self.link.commands("send")), 1)
+        self.assertFalse(self.jobs.submit(body)[1])
+        body["rack_review"]["feeds"][0]["material"] = "PETG"
+        self.assertCode("job_id_conflict", lambda: self.jobs.submit(body))
+
+    def test_rack_review_rejects_wrong_serial_missing_proof_and_legacy_helper(self):
+        version = lp.LARGE_TRANSFER_HELPER_VERSION
+        self.link.snapshot = lambda: {"version": version}
+        self.jobs = self.make(printer_serial_sha256=SHA, rack_printer_model=lambda: "Bambu Lab P3C",
+                              rack_fence=lambda: None)
+        self.assertNotIn("rack_print_review", self.jobs.status())
+        self.assertCode("rack_review_unavailable", lambda: self.jobs.submit(self.rack_request()))
+        version = lp.RACK_REVIEW_HELPER_VERSION
+        self.assertCode("rack_review_unavailable", lambda: self.jobs.submit(self.rack_request()))
+        body = self.rack_request(model="Bambu Lab P3C")
+        body["rack_review"]["printer_serial_sha256"] = "b" * 64
+        self.assertCode("rack_review_unavailable", lambda: self.jobs.submit(body))
+        self.assertEqual(self.link.sent, [])
+
+    def test_rack_review_refuses_new_model_or_physical_fence_before_go(self):
+        observed, fenced = "Bambu Lab H3C", None
+        self.link.snapshot = lambda: {"version": lp.RACK_REVIEW_HELPER_VERSION}
+        self.jobs = self.make(printer_serial_sha256=SHA, rack_printer_model=lambda: observed, rack_fence=lambda: fenced)
+        self.jobs.submit(self.rack_request())
+        observed = None
+        self.ready()
+        self.assertEqual(self.jobs.get(JOB)["error"], "printer_identity_unavailable")
+        observed = "Bambu Lab H3C"
+        body = self.rack_request()
+        body["job_id"] = OTHER
+        self.jobs.submit(body)
+        fenced = "printer_action_unresolved"
+        self.ready(job_id=OTHER)
+        self.assertEqual(self.jobs.get(OTHER)["error"], "printer_action_unresolved")
+        self.assertEqual(self.link.commands("send"), [])
+
+    def test_rack_review_rejects_dynamic_duplicate_and_mixed_diameter_inputs(self):
+        variants = (
+            lambda b: b["mapping"].update(nozzle_mapping=[20]),
+            lambda b: b["mapping"]["ams_mapping"].__setitem__(0, 3),
+            lambda b: b["rack_review"]["feeds"].append(dict(b["rack_review"]["feeds"][0])),
+            lambda b: b["rack_review"]["feeds"].append(dict(b["rack_review"]["feeds"][0], slot_id=5, nozzle_diameter_um=600)),
+        )
+        for edit in variants:
+            body = self.rack_request()
+            edit(body)
+            self.assertCode("invalid_request", lambda: validate_request(body), status=400)
+
+    def test_a1_version_only_identity_reaches_only_worker_and_must_remain_current(self):
+        model = "N1"
+        self.jobs = self.make(printer_serial_sha256=SHA, a1_version_printer_type=lambda: model)
+        self.assertCode("invalid_request", lambda: self.jobs.submit(request(a1_version_printer_type="N1")), status=400)
+        self.jobs.submit(request())
+        self.assertEqual(self.link.commands("start")[0]["project"]["a1_version_printer_type"], "N1")
+        model = "N2S"
+        self.ready()
+        self.assertEqual(self.jobs.get(JOB)["error"], "printer_identity_unavailable")
+        body = request(OTHER)
+        self.jobs.submit(body)
+        self.ready(job_id=OTHER)
+        self.ready(job_id=OTHER)
+        self.assertEqual(len(self.link.commands("send")), 1)
+
     def test_durable_uploading_before_start_and_sending_before_send(self):
         seen = []
 

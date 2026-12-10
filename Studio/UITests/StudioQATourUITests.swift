@@ -53,10 +53,11 @@ import UIKit
         stop("remote-ready-device-status")
         app.buttons["device.details.open"].tap()
         XCTAssertTrue(app.buttons["device.details.close"].waitForExistence(timeout: 10))
-        let connection = app.buttons["device.details.connection"]
-        for _ in 0..<5 where !connection.isHittable { app.swipeUp() }
+        XCTAssertFalse(app.buttons["device.details.connection"].exists)
         stop("remote-ready-printer-details")
-        connection.tap() // Printer details › Connection
+        app.buttons["device.details.close"].tap()
+        app.buttons["app.settings.open"].tap()
+        app.buttons["app.settings.connection"].tap()
         XCTAssertTrue(app.navigationBars["Connection"].waitForExistence(timeout: 10))
         let away = app.buttons["setup.way.homeAndAway"]
         XCTAssertTrue(away.waitForExistence(timeout: 10))

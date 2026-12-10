@@ -184,22 +184,24 @@ enum StudioViewportNavigation {
 
     /// The camera's eye for an orbit target, distance, yaw and pitch (as the viewport draws).
     static func eye(target: SIMD3<Float>, distance: Float, yaw: Float, pitch: Float) -> SIMD3<Float> {
-        target + distance * SIMD3(cos(yaw) * cos(pitch), sin(yaw) * cos(pitch), sin(pitch))
+        target + distance * orbitBasis(yaw: yaw, pitch: pitch).towardEye
     }
 
-    /// The lowest pitch an orbit drag reaches (about 10° above the plate):
-    /// lower, the plate turns into a line and a quick upward swipe left the
-    /// view edge-on. View › Front (desktop's level view) may sit below it;
-    /// from there a drag never jumps up to the floor.
-    static let orbitPitchFloor: Float = 0.17
-    static let orbitPitchCeiling: Float = .pi / 2 - 0.01
+    /// The horizontal axis stays well-defined at both poles and continuous
+    /// past them. Pan and perspective fitting use the same basis as drawing.
+    static func orbitBasis(yaw: Float, pitch: Float) -> (towardEye: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>) {
+        let towardEye = SIMD3(cos(yaw) * cos(pitch), sin(yaw) * cos(pitch), sin(pitch))
+        let right = SIMD3(-sin(yaw), cos(yaw), 0)
+        return (towardEye, right, simd_cross(towardEye, right))
+    }
 
     /// The pitch after an orbit drag of `change` radians.
     static func orbitPitch(_ pitch: Float, by change: Float) -> Float {
         guard pitch.isFinite else { return .pi / 4 }
         guard change.isFinite else { return pitch }
-        let floor = min(orbitPitchFloor, pitch)
-        return min(orbitPitchCeiling, max(floor, pitch + change))
+        let turn = 2 * Float.pi
+        return (pitch.truncatingRemainder(dividingBy: turn) + change.truncatingRemainder(dividingBy: turn))
+            .remainder(dividingBy: turn)
     }
 
     /// The orbit target and distance that frame a box, matching the viewport's fit.

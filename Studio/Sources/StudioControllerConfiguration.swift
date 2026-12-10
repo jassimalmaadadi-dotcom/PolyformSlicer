@@ -157,7 +157,10 @@ extension StudioControllerCredentials {
         #if targetEnvironment(simulator)
         if !accountPrefix.isEmpty { StudioDataUIKeychainDiagnostics.capture(status, operation: "update", ordinal: 1) }
         #endif
-        guard status == errSecSuccess else { throw StudioControllerError.credentialsUnavailable }
+        // Removing the token also removes its recovery metadata.
+        guard status == errSecSuccess || (configuration == nil && status == errSecItemNotFound) else {
+            throw StudioControllerError.credentialsUnavailable
+        }
     }
 
     func read(account: String) throws -> String? {

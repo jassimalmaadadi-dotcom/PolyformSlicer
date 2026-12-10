@@ -14,7 +14,7 @@ struct StudioBackupRestoreView: View {
     var body: some View {
         Form {
             Section {
-                Text("Choose the complete Studio Backup folder. Studio checks its files before restoring projects and saved versions.")
+                Text("Choose the complete Studio Backup folder. Polyform Slicer checks its files before restoring projects and saved versions.")
                     .foregroundStyle(StudioColor.textSecondary)
                 Button("Choose backup folder…") { choosing = true }
                     .disabled(checking || restoring)

@@ -329,11 +329,8 @@ import UIKit
         _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: layer)], timeout: 300)
         sleep(2); shot("03-preview")
         app.buttons["workspace.device"].tap(); sleep(2); shot("04-device")
-        // Connection settings moved into the Device page's ⋯ menu.
-        let deviceMore = app.buttons["device.more"]
-        if deviceMore.waitForExistence(timeout: 5) { deviceMore.tap(); sleep(1) }
-        let connectionSettings = app.buttons["device.connection.settings"].exists
-            ? app.buttons["device.connection.settings"] : app.buttons["Connection settings"]
+        app.buttons["app.settings.open"].tap()
+        let connectionSettings = app.buttons["app.settings.connection"]
         if connectionSettings.waitForExistence(timeout: 5) {
             connectionSettings.tap(); sleep(2); shot("04b-connection")
             if app.buttons["connection.page.done"].exists { app.buttons["connection.page.done"].tap(); sleep(1) }
@@ -408,19 +405,12 @@ import UIKit
         XCTAssertTrue(app.buttons["workspace.device"].waitForExistence(timeout: 120))
         sleep(2)
         app.buttons["workspace.device"].tap(); sleep(2)
-        // Connection settings moved into the Device page's ⋯ menu.
-        let deviceMore = app.buttons["device.more"]
-        if deviceMore.waitForExistence(timeout: 10) { deviceMore.tap(); sleep(1) }
-        let byID = app.buttons["device.connection.settings"]
-        let byLabel = app.buttons["Connection settings"]
-        let note = XCTAttachment(string: app.buttons.allElementsBoundByIndex.prefix(60).map { "\($0.identifier)=\($0.label)" }.joined(separator: "\n"))
-        note.name = "device-buttons"; note.lifetime = .keepAlways; add(note)
-        let button = byID.exists ? byID : byLabel
-        XCTAssertTrue(button.waitForExistence(timeout: 10), "Connection settings button")
-        button.tap(); sleep(2)
-        // ⋯ › Connection settings opens Connection; the printer's fields are on its Manual tab.
-        let manual = app.segmentedControls.buttons["Manual"]
-        if manual.waitForExistence(timeout: 5), !manual.isSelected { manual.tap(); sleep(1) }
+        app.buttons["app.settings.open"].tap()
+        let connection = app.buttons["app.settings.connection"]
+        XCTAssertTrue(connection.waitForExistence(timeout: 10))
+        connection.tap()
+        let manual = app.buttons["connection.manualFallback"]
+        XCTAssertTrue(manual.waitForExistence(timeout: 10)); manual.tap()
         shot("20-connection-empty")
         let host = app.textFields["device.host"]
         if host.waitForExistence(timeout: 5) {

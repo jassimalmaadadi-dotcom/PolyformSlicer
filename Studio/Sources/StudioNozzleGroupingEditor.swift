@@ -153,6 +153,10 @@ struct StudioNozzleGroupingEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: StudioSpace.x16) {
                     modeSection
+                    let offlineContext = Self.context(model: model, hotends: .init())
+                    if StudioNozzleGrouping.supportsX2DUSBAMS(offlineContext) {
+                        StudioX2DUSBAMSPanel(model: model, context: offlineContext)
+                    }
                     if let message {
                         StudioInlineStatus(message.text, tone: message.failure ? .failure : .info, identifier: "grouping.message") {
                             self.message = nil
@@ -580,5 +584,111 @@ extension StudioNozzleGroupingEditor {
         if let issue = StudioNozzleGrouping.nozzleGroupIssue(proposed, context: context) { return issue }
         let applied = await model.selectProfiles(proposed, expectedRevision: model.profileRevision)
         return applied ? nil : (model.error ?? "The grouping couldn't change.")
+    }
+}
+
+@MainActor
+private struct StudioX2DUSBAMSPanel: View {
+    @ObservedObject var model: StudioModel
+    let context: StudioNozzleGrouping.Context
+    @State private var expanded = false
+    @State private var draft = StudioNozzleGrouping.X2DUSBAMS(serialized: nil)
+    @State private var route: Int?
+    @State private var editingRevision: UInt64?
+    @State private var editingPlate = 0
+    @State private var applying = false
+    @State private var message: String?
+    @State private var failed = false
+
+    private var suggestedRoute: Int {
+        let sides = (1...2).filter { draft.hasAMS(on: $0) }
+        return sides.count == 1 ? sides[0] : 0
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: StudioSpace.x12) {
+                Text("Enter the AMS units connected directly to each X2D hotend. You can do this without pairing the printer.")
+                    .studioFont(.body)
+                counts(for: 0, title: "Left (main)")
+                counts(for: 1, title: "Right (auxiliary)")
+                if draft.hasAMS(on: 1) || draft.hasAMS(on: 2) {
+                    Picker("Filament routing for this plate", selection: Binding(get: {
+                        route.flatMap { $0 == 0 || draft.hasAMS(on: $0) ? $0 : nil } ?? suggestedRoute
+                    }, set: { route = $0 })) {
+                        Text("Keep current grouping").tag(0)
+                        if draft.hasAMS(on: 1) { Text("All filaments to left AMS").tag(1) }
+                        if draft.hasAMS(on: 2) { Text("All filaments to right AMS").tag(2) }
+                    }
+                    .accessibilityIdentifier("grouping.usbAMS.route")
+                }
+                Text("Slice and save to USB. On the X2D, open Print Files and match each filament to its AMS slot before starting.")
+                    .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                if let message {
+                    StudioInlineStatus(message, tone: failed ? .failure : .info, identifier: "grouping.usbAMS.status") {
+                        self.message = nil
+                    }
+                }
+                Button("Apply AMS setup") { apply() }
+                    .buttonStyle(.studioSecondary)
+                    .accessibilityIdentifier("grouping.usbAMS.apply")
+            }
+            .padding(.top, StudioSpace.x8)
+            .disabled(applying || model.busy || model.slicing)
+        } label: {
+            Text("AMS for USB printing")
+                .studioFont(.sectionTitle)
+                .accessibilityIdentifier("grouping.usbAMS")
+        }
+        .onChange(of: expanded) { _, opened in if opened { resetDraft() } }
+        .onChange(of: model.profileRevision) { _, _ in if expanded && !applying { resetDraft() } }
+        .onChange(of: model.plateLayout.active) { _, _ in if expanded && !applying { resetDraft() } }
+        .onChange(of: model.historyProjectID) { _, _ in if expanded && !applying { resetDraft() } }
+    }
+
+    private func counts(for index: Int, title: String) -> some View {
+        VStack(alignment: .leading, spacing: StudioSpace.x4) {
+            Text(title).studioFont(.sectionHeader).accessibilityAddTraits(.isHeader)
+            Stepper("4-slot AMS units · \(draft.fourSlot[index])",
+                    value: $draft.fourSlot[index], in: 0...(4 - draft.fourSlot[1 - index]))
+                .accessibilityIdentifier("grouping.usbAMS.four.\(index)")
+            Stepper("AMS HT units · \(draft.singleSlot[index])",
+                    value: $draft.singleSlot[index], in: 0...(8 - draft.singleSlot[1 - index]))
+                .accessibilityIdentifier("grouping.usbAMS.single.\(index)")
+        }
+    }
+
+    private func resetDraft() {
+        draft = StudioNozzleGrouping.X2DUSBAMS(serialized: model.effectiveSettings["extruder_ams_count"])
+        route = nil
+        editingRevision = model.profileRevision
+        editingPlate = model.plateLayout.active
+        message = nil
+    }
+
+    private func apply() {
+        guard !applying, let editingRevision else { return }
+        let selected = route.flatMap { $0 == 0 || draft.hasAMS(on: $0) ? $0 : nil } ?? suggestedRoute
+        do {
+            let proposed = try StudioNozzleGrouping.routingForX2DUSBAMS(
+                on: selected == 0 ? nil : selected, setup: draft, context: context)
+            applying = true
+            Task {
+                let applied = await model.applyX2DUSBAMS(draft, routing: proposed,
+                                                        expectedRevision: editingRevision, plate: editingPlate)
+                applying = false
+                if applied {
+                    resetDraft()
+                    failed = false
+                    message = "AMS setup saved. Slice this plate again before saving to USB."
+                } else {
+                    failed = true
+                    message = model.error ?? "The AMS setup couldn’t be applied."
+                }
+            }
+        } catch {
+            failed = true
+            message = error.localizedDescription
+        }
     }
 }

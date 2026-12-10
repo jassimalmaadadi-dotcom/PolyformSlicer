@@ -3,11 +3,12 @@ from contextlib import contextmanager
 import socket
 
 import ifaddr
-from zeroconf import IPVersion, ServiceInfo, Zeroconf, NonUniqueNameException, NotRunningException
+from zeroconf import Error as ZeroconfError
+from zeroconf import IPVersion, ServiceInfo, Zeroconf
 
 from .pairing import SERVICE, private_ip
 
-CONTROLLER_SERVICE = "_studio-companion._tcp.local."
+CONTROLLER_SERVICE = "_studio-control._tcp.local."
 
 
 def addresses():
@@ -29,7 +30,7 @@ def advertise(hostname, port, kind, label, properties):
     try:
         try:
             dns.register_service(service)
-        except (NonUniqueNameException, NotRunningException) as error:
+        except ZeroconfError as error:
             raise OSError("local_network_unavailable") from error
         registered = True
 

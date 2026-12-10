@@ -62,14 +62,14 @@ enum StudioSetupError: LocalizedError, Equatable {
     case invalidFile, differentPrinter, differentMac, busy, saveFailed, recoveryRequired, differentRecoveryTarget, recoveryUnreadable
     var errorDescription: String? {
         switch self {
-        case .recoveryUnreadable: return "Studio couldn’t read the setup recovery record. Connections are paused. Unlock the iPad and reopen Studio. If this continues, the saved record needs support review. Projects and print history are kept."
+        case .recoveryUnreadable: return "Polyform Slicer couldn’t read the setup recovery record. Connections are paused. Unlock the iPad and reopen Polyform Slicer. If this continues, the saved record needs support review. Projects and print history are kept."
         case .recoveryRequired: return "Setup wasn’t fully saved. Connections are paused. Reset the connection and set it up again. Your print history is kept."
         case .differentRecoveryTarget: return "Finish the incomplete setup with the same printer and computer. No saved settings were changed."
-        case .invalidFile: return "This setup is incomplete or doesn’t match its printer. Open Studio Companion and pair again."
+        case .invalidFile: return "This setup is incomplete or doesn’t match its printer. Open Polyform Slicer Companion and pair again."
         case .differentPrinter: return "This setup is for a different printer. Your current printer has been kept."
         case .differentMac: return "This setup is for a different computer connection. Your current connection has been kept."
         case .busy: return "Finish the current printer operation before changing setup."
-        case .saveFailed: return "Studio couldn’t save the setup. Unlock the iPad and try again. Your print history has been kept."
+        case .saveFailed: return "Polyform Slicer couldn’t save the setup. Unlock the iPad and try again. Your print history has been kept."
         }
     }
 }
@@ -120,7 +120,10 @@ enum StudioSetupError: LocalizedError, Equatable {
                      recordStore suppliedRecordStore: (any StudioConnectionRecoveryPersistence)? = nil,
                      allowNewMac: Bool = false) throws {
         try setup.validateDestination(printer: device.endpoint, controller: controller.configuration, allowNewMac: allowNewMac)
-        guard isIdle(device: device, controller: controller) else { throw StudioSetupError.busy }
+        let firstPairing = controller.configuration == nil && (device.endpoint == nil || device.endpoint?.serial == setup.printer.serial)
+        guard isIdle(device: device, controller: controller) || (firstPairing && controller.canPairWithPendingPrintReview(device)) else {
+            throw StudioSetupError.busy
+        }
         guard device.setupRecovery === controller.setupRecovery else { throw StudioSetupError.saveFailed }
         let replacesMac = allowNewMac && controller.configuration.map { $0 != setup.controller.configuration } == true
         let recovery = device.setupRecovery, target = StudioSetupRecoveryTarget(setup)
@@ -184,5 +187,6 @@ enum StudioSetupError: LocalizedError, Equatable {
             throw quarantine(error, device: device, controller: controller)
         }
         changes.forEach { $0.publish() }
+        StudioPairAgain.shared.paired()
     }
 }

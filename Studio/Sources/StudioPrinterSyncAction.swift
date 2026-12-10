@@ -161,8 +161,10 @@ enum StudioPrinterSyncAction {
         let filamentInventory: StudioPrinterSyncInventory?
         do { filamentInventory = try device.printerSyncInventory(.filaments, catalog: model.catalog) }
         catch StudioPrinterSyncError.stale where nozzles { filamentInventory = nil }
-        catch StudioPrinterSyncError.needsConnection, StudioPrinterSyncError.stale { return .needsConnection }
-        catch StudioPrinterSyncError.incomplete(_) where !nozzles { return .needsConnection }
+        catch StudioPrinterSyncError.needsConnection { return .needsConnection }
+        catch StudioPrinterSyncError.incomplete(let field) where !nozzles {
+            return .failed(StudioPrinterSyncError.incomplete(field).localizedDescription)
+        }
         catch StudioPrinterSyncError.incomplete(_) { filamentInventory = nil }
         catch { return .failed(error.localizedDescription) }
         let hardwareInventory: StudioPrinterSyncInventory?
@@ -191,7 +193,8 @@ enum StudioPrinterSyncAction {
         } == true
         // Header Sync preserves a design on every tap, including after its
         // first printer conversion. Filament-only AMS Sync keeps its intent.
-        let keepProjectDesign = nozzles && model.hasObjects
+        let a1Family = hardwareInventory.map { StudioPrinterSyncObservedInventory.a1FamilyModels.contains($0.model) } == true
+        let keepProjectDesign = nozzles && (model.hasObjects || a1Family)
         var nozzleSides: Set<Int>?
         var hardwareNotes: [String] = []
         // 1. Nozzles: the printer preset for the reported size and its hotends.

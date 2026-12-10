@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import plistlib
 import re
+import subprocess
+import sys
 from urllib.parse import unquote, urlsplit
 
 from public_source import SourceError, parse_manifest
@@ -33,17 +35,18 @@ def locked_versions(path):
 def validate(root):
     errors = []
     version = (root / "VERSION").read_text(encoding="ascii").strip()
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-beta", version)
-    if match is None:
+    if not re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-beta", version):
         return ["VERSION is not a beta semantic version"]
-    major, minor, patch = match.groups()
-    display = f"v{major}.{minor}" + (f".{patch}" if patch != "0" else "") + " Beta"
     info = plistlib.loads((root / "Studio/Info.plist").read_bytes())
-    if info.get("StudioReleaseVersion") != display:
-        errors.append("Apple display version and VERSION disagree")
     spec = (root / "Studio/project.yml").read_text()
-    if not re.search(r"^\s*StudioReleaseVersion:\s*" + re.escape(display) + r"\s*$", spec, re.M):
-        errors.append("XcodeGen would change the displayed beta version")
+    for key in ("CFBundleShortVersionString", "StudioReleaseVersion"):
+        if (info.get(key) != "$(MARKETING_VERSION)"
+                or not re.search(r"^\s*" + key + r":\s*\$\(MARKETING_VERSION\)\s*$", spec, re.M)):
+            errors.append(f"{key} must use the Apple target marketing version")
+    if info.get("CFBundleDisplayName") != "Polyform Slicer":
+        errors.append("The Apple app display name must be Polyform Slicer")
+    if not re.search(r"^\s*CFBundleDisplayName:\s*Polyform Slicer\s*$", spec, re.M):
+        errors.append("XcodeGen would change the Polyform Slicer display name")
     if info.get("CFBundleVersion") != "$(CURRENT_PROJECT_VERSION)":
         errors.append("Apple build number is not supplied by the target")
 
@@ -80,8 +83,20 @@ def validate(root):
         errors.append("Apple app and Mac Companion have inconsistent Swift pins")
     if swift_pins(app) != {x["name"]: (x["version"], x["revision"]) for x in inventory["swift_packages"]}:
         errors.append("Dependency inventory differs from the Swift lockfiles")
-    if f"v{version}" not in (root / "docs/release/RELEASE_NOTES.md").read_text():
-        errors.append("Release notes do not name the proposed tag")
+    marketing = re.search(r"^\s*MARKETING_VERSION: (\d+\.\d+\.\d+)\s*$", spec, re.M)
+    build = re.search(r'''^\s*CURRENT_PROJECT_VERSION:\s*(["']?)(\d+(?:\.\d+)*)\1\s*$''', spec, re.M)
+    notes = (root / "docs/release/RELEASE_NOTES.md").read_text()
+    if not marketing or not build:
+        errors.append("Apple release version and build must be numeric")
+    else:
+        tag = f"v{marketing[1]}-beta.{build[2].replace('.', '')}"
+        if f"Release tag `{tag}`" not in notes:
+            errors.append("Release notes do not name the current Apple build tag")
+        source_url = (f"https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/{tag}/"
+                      f"Polyform-Slicer-iOS-{marketing[1]}-{build[2]}-source.tar.gz")
+        about = (root / "Studio/Sources/StudioAppSettings.swift").read_text()
+        if source_url not in notes or f'URL(string: "{source_url}")' not in about:
+            errors.append("The Apple license screen and release notes must link to the matching source archive")
     entries = parse_manifest((root / "scripts/release/public-source-manifest.tsv").read_bytes())
     selected = {root / entry.path for entry in entries}
     public_paths = selected | {parent for path in selected for parent in path.parents if parent.is_relative_to(root)}
@@ -101,11 +116,19 @@ def validate(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--app-bundle", type=Path, help="Also verify the staged P3C profile overlay in the app")
     args = parser.parse_args()
+    root = args.root.resolve()
     try:
-        errors = validate(args.root.resolve())
+        errors = validate(root)
     except (OSError, ValueError, KeyError, SourceError, plistlib.InvalidFileException) as exc:
         errors = [f"Cannot validate release inputs ({type(exc).__name__})"]
+    if args.app_bundle is not None:
+        try:
+            subprocess.run([sys.executable, "-B", root / "scripts/stage-resources.py",
+                            "--check-app", args.app_bundle], check=True)
+        except (OSError, subprocess.CalledProcessError):
+            errors.append("Cannot verify the staged P3C profile overlay")
     for error in errors:
         print(error)
     if not errors:

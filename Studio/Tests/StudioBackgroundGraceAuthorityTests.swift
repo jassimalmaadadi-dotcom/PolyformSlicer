@@ -38,6 +38,8 @@ final class AuthorityGraceTransport: StudioLANTransport {
     private(set) var disconnects = 0
     private(set) var commands = 0
     var acknowledges = false
+    var projectReply: ((String) -> [String: Any]?)?
+    var onProjectCommand: (([String: Any]) -> Void)?
     private(set) var statusRequests = 0
     func connect(host: String, serial: String, accessCode: String, event: @escaping @Sendable (StudioLANEvent) -> Void) { connections += 1; callback = event }
     func disconnect() { disconnects += 1 }
@@ -50,7 +52,12 @@ final class AuthorityGraceTransport: StudioLANTransport {
             completion(false); return
         }
         completion(true)
-        let reply: [String: Any] = ["print": ["command": "project_file", "sequence_id": sequence, "result": "success"]]
+        onProjectCommand?(print)
+        let payload: [String: Any]?
+        if let projectReply { payload = projectReply(sequence) }
+        else { payload = ["command": "project_file", "sequence_id": sequence, "result": "success"] }
+        guard let payload else { return }
+        let reply = ["print": payload]
         if let data = try? JSONSerialization.data(withJSONObject: reply) { callback?(.message(data)) }
     }
     func h2cReport(model: String = "O1C2", diameter: Double = 0.4, subscribe: Bool = false) {
@@ -66,11 +73,40 @@ final class AuthorityGraceTransport: StudioLANTransport {
     func deltaReport(state: String) {
         callback?(.message(Data("{\"print\":{\"command\":\"push_status\",\"msg\":1,\"gcode_state\":\"\(state)\"}}".utf8)))
     }
-    func fullReport(state: String = "IDLE", file: String? = nil) {
+    func unsolicitedProjectReply(result: String) {
+        callback?(.message(Data("{\"print\":{\"command\":\"project_file\",\"sequence_id\":\"1\",\"result\":\"\(result)\"}}".utf8)))
+    }
+    func rackReport(_ printer: StudioRackPrinter, compatible: Bool = true) {
         callback?(.subscribed)
-        var print: [String: Any] = ["command": "push_status", "msg": 0, "printer_type": "C12", "gcode_state": state]
+        let station = printer == .h3c ? 32 : 33
+        let body: [String: Any] = ["print": [
+            "command": "push_status", "msg": 0, "printer_type": printer == .h3c ? "N10" : "N11", "gcode_state": "IDLE",
+            "device": ["holder": ["stat": 0, "info2": printer == .h3c ? 131 : 133],
+                "extruder": ["state": 1, "info": [["id": 0]]],
+                "nozzle": ["exist": 1 << 18, "hc": 4, "state": 0, "info": [["id": 18, "addr_id": 2, "diameter": 0.4,
+                    "type": "HS01", "stat": printer == .h3c ? 32 : compatible ? 128 : 0, "snow": (station << 8) | (compatible ? 2 : 3)]]]],
+            "ams": ["ams_exist_bits": printer == .h3c ? "2000" : "4000",
+                "tray_exist_bits": printer == .h3c ? "40000000" : "8000000000",
+                "ams": [["id": String(station), "info": printer == .h3c ? "e06" : "e07",
+                    "tray": [["id": "2", "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_color": "EBEBEBFF"]]]]]
+        ]]
+        if let data = try? JSONSerialization.data(withJSONObject: body) { callback?(.message(data)) }
+    }
+
+    func fullReport(state: String = "IDLE", file: String? = nil, model: String = "C12", subtaskID: String? = nil) {
+        callback?(.subscribed)
+        var print: [String: Any] = ["command": "push_status", "msg": 0, "printer_type": model, "gcode_state": state]
         if let file { print["gcode_file"] = file }
+        if let subtaskID { print["subtask_id"] = subtaskID }
         if let data = try? JSONSerialization.data(withJSONObject: ["print": print]) { callback?(.message(data)) }
+    }
+
+    func versionOnlyA1Report() {
+        callback?(.subscribed)
+        let idle = StudioDeviceUIFixture.a1CapturedStatus.replacingOccurrences(of: #""gcode_state":"RUNNING""#,
+                                                                               with: #""gcode_state":"IDLE""#)
+        callback?(.message(Data(idle.utf8)))
+        callback?(.message(Data(StudioDeviceUIFixture.a1CapturedVersion.utf8)))
     }
 }
 @MainActor final class StudioBackgroundGraceAuthorityTests: XCTestCase {

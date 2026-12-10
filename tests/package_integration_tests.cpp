@@ -3,11 +3,14 @@
 #include "ProfileCatalog.hpp"
 #include "PackageInternal.hpp"
 #include "PrintPackage.hpp"
+#include "ThumbnailRenderer.hpp"
+#include <libslic3r/PrintBase.hpp>
 #include <libslic3r/Format/STL.hpp>
 #include <libslic3r/Format/bbs_3mf.hpp>
 #include <libslic3r/Model.hpp>
 #include <libslic3r/miniz_extension.hpp>
 #include <boost/property_tree/xml_parser.hpp>
+#include <png.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -98,6 +101,180 @@ void replace_archive_member(const f::path& source, const f::path& destination, c
         } else require(mz_zip_writer_add_from_zip_reader(&output, &input, i), "tamper fixture member copy failed");
     }
     require(found && mz_zip_writer_finalize_archive(&output), "tamper fixture incomplete");
+}
+
+void verify_x2d_usb_previews(const f::path& resources, const f::path& output, const f::path& cube,
+                            Studio::ProfileCatalog& catalog, const std::function<void(const std::string&)>& pass) {
+    auto profile = catalog.compose({{"printer", "Bambu Lab X2D 0.4 nozzle"}, {"process", "0.20mm Standard @BBL X2D"},
+        {"filaments", {"Bambu PLA Basic @BBL X2D 0.4 nozzle", "Bambu PLA Basic @BBL X2D 0.4 nozzle"}},
+        {"filament_map_mode", "Manual"}, {"filament_map", {1, 1}}, {"filament_volume_map", {0, 0}}});
+    profile.config.set_key_value("filament_colour", new ConfigOptionStrings({"#F02020", "#2060F0"}));
+    profile.config.set_key_value("enable_prime_tower", new ConfigOptionBool(false));
+    const auto source = output / "x2d-preview-source.3mf";
+    make_project(source, profile.config, true);
+    Studio::DocumentSession document;
+    document.configure_paths(resources.string(), (output / "x2d-preview-work").string());
+    document.import_file(source.string());
+    document.apply_active_plate_routing(profile.config, document.revision());
+
+    auto verify_members = [](const Studio::DocumentSliceResult& result, int number) {
+        require(result.success && !result.package_path.empty(), result.error);
+        const auto records = independent_plate_records(archive_member(result.package_path, "Metadata/model_settings.config"));
+        const auto& record = records.at(std::size_t(number - 1));
+        const auto suffix = std::to_string(number) + ".png";
+        const std::string no_light = "Metadata/plate_no_light_" + suffix;
+        const std::string top = "Metadata/top_" + suffix, pick = "Metadata/pick_" + suffix;
+        require(record.at("thumbnail_no_light_file") == no_light && record.at("top_file") == top && record.at("pick_file") == pick,
+                "X2D plate preview references do not match the exported plate");
+        const auto receipt = json::parse(result.package_receipt_json);
+        for (const auto& member : {no_light, top, pick}) {
+            const auto& required_members = receipt.at("required_members");
+            require(std::find(required_members.begin(), required_members.end(), member) != required_members.end(),
+                    "X2D receipt did not verify the preview member: " + member);
+        }
+        return std::array<std::string, 3>{archive_member(result.package_path, no_light),
+                                          archive_member(result.package_path, top),
+                                          archive_member(result.package_path, pick)};
+    };
+    auto decode = [](const std::string& png) {
+        png_image image{};
+        image.version = PNG_IMAGE_VERSION;
+        struct Cleanup { png_image& image; ~Cleanup() { png_image_free(&image); } } cleanup{image};
+        require(png_image_begin_read_from_memory(&image, png.data(), png.size()) && image.width == 512 && image.height == 512,
+                "X2D preview is not a 512x512 PNG");
+        image.format = PNG_FORMAT_RGBA;
+        std::vector<unsigned char> pixels(PNG_IMAGE_SIZE(image));
+        require(png_image_finish_read(&image, nullptr, pixels.data(), 0, nullptr), "X2D preview could not be decoded");
+        return pixels;
+    };
+
+    document.prepare_operation();
+    const auto sliced = document.slice((output / "x2d-preview-fresh").string(), 2, {}, 150000,
+                                       Studio::DocumentPackageRequest{document.revision()});
+    const auto images = verify_members(sliced, 1);
+    const auto unlit = decode(images[0]);
+    const auto top = decode(images[1]);
+    const auto pick = decode(images[2]);
+    std::set<unsigned char> codes;
+    std::set<unsigned> pick_ids;
+    std::size_t top_pixels = 0;
+    for (std::size_t alpha = 3; alpha < unlit.size(); alpha += 4) {
+        codes.insert(unlit[alpha]);
+        top_pixels += top[alpha] != 0;
+        const unsigned id = unsigned(pick[alpha - 3]) | (unsigned(pick[alpha - 2]) << 8) | (unsigned(pick[alpha - 1]) << 16);
+        require(pick[alpha] == top[alpha] && (pick[alpha] ? pick[alpha] == 255 && id > 0 : id == 0),
+                "X2D pick mask does not match the top image's opaque coverage");
+        if (pick[alpha]) pick_ids.insert(id);
+    }
+    boost::property_tree::ptree slice_info;
+    std::istringstream slice_xml(archive_member(sliced.package_path, "Metadata/slice_info.config"));
+    boost::property_tree::read_xml(slice_xml, slice_info);
+    std::set<unsigned> slice_ids;
+    for (const auto& child : slice_info.get_child("config.plate"))
+        if (child.first == "object") slice_ids.insert(child.second.get<unsigned>("<xmlattr>.identify_id"));
+    require(slice_ids.size() == 2 && pick_ids == slice_ids, "X2D pick colors do not identify the completed instances");
+    require(codes == std::set<unsigned char>{0, 254, 255},
+            "X2D no-light alpha does not identify the two exact filament slots");
+    require(top_pixels > 300 && top_pixels < 3000 && top != unlit,
+            "X2D top view is not projected against the full build plate");
+    pass("X2D fresh export writes bed-scaled top, filament-indexed no-light, and matching instance pick previews");
+
+    const auto manifest_path = f::path(sliced.package_path).parent_path() / "package-manifest.json";
+    std::ifstream manifest_input(manifest_path);
+    const auto manifest = json::parse(manifest_input);
+    for (const auto* target : {"plate_no_light_1.png", "pick_1.png"}) {
+        const auto tampered = output / (std::string("x2d-preview-tampered-") + target + ".gcode.3mf");
+        replace_archive_member(sliced.package_path, tampered, std::string("Metadata/") + target, images[1]);
+        bool refused = false;
+        try { (void) Studio::PrintPackage::verify_archive(tampered, manifest); }
+        catch (const std::exception&) { refused = true; }
+        require(refused, std::string("X2D verifier accepted a same-sized substitute preview: ") + target);
+    }
+
+    document.plate_rename(0, "Renamed after slice");
+    document.prepare_operation();
+    const auto retained = document.revalidate_slice(sliced.retained_slice_token, 0, document.revision(),
+        (output / "x2d-preview-retained").string(), Studio::DocumentPackageRequest{document.revision()});
+    require(retained.success && retained.reused, "X2D retained slice was not reused: " + retained.error);
+    require(verify_members(retained, 1) == images, "X2D retained export changed the preview PNGs");
+    require(archive_member(retained.package_path, "Metadata/plate_1.gcode") == archive_member(sliced.package_path, "Metadata/plate_1.gcode"),
+            "X2D retained export changed the embedded G-code");
+    pass("X2D retained export preserves preview and G-code bytes and verifier rejects substituted preview");
+
+    document.plate_add();
+    document.plate_add();
+    document.import_file(cube.string(), false);
+    document.apply_active_plate_routing(profile.config, document.revision());
+    document.prepare_operation();
+    const auto later = document.slice((output / "x2d-preview-later").string(), 2, {}, 150000,
+                                      Studio::DocumentPackageRequest{document.revision()}, 2);
+    const auto later_images = verify_members(later, 3);
+    const auto later_records = independent_plate_records(archive_member(later.package_path, "Metadata/model_settings.config"));
+    require(!later_records.at(0).contains("thumbnail_no_light_file") && !later_records.at(0).contains("top_file") &&
+            !later_records.at(0).contains("pick_file"),
+            "X2D single-plate export gave an unsliced earlier record a preview variant");
+    document.prepare_operation();
+    const auto collection = document.slice_all_package((output / "x2d-preview-collection").string(), 2, {},
+        Studio::DocumentPackageRequest{document.revision()});
+    require(verify_members(collection, 1) == images && verify_members(collection, 3) == later_images && later_images != images,
+            "X2D collection reused the wrong plate previews");
+    const auto records = independent_plate_records(archive_member(collection.package_path, "Metadata/model_settings.config"));
+    require(!records.at(1).contains("thumbnail_no_light_file") && !records.at(1).contains("top_file") &&
+            !records.at(1).contains("pick_file"),
+            "X2D collection added variant references to an empty plate");
+    pass("X2D later single plate and collection preserve preview numbering across an empty plate");
+
+    const auto overlap = Studio::PrintPackage::detail::render_x2d_plate_previews(profile.config, [](const Vec3d& p) { return p; },
+        Vec3d(109, 109, 0), 8, [](const auto& consume, const auto&) {
+            for (const auto& [z, id] : {std::pair{4., 0x71bc42}, std::pair{2., 0x5a0f89}}) {
+                const Studio::PrintPackage::detail::PreviewTriangle triangle{
+                    Vec3d(100, 100, z), Vec3d(120, 100, z), Vec3d(100, 120, z)};
+                consume(triangle, false, {255, 80, 50}, 1, id);
+            }
+        }, {});
+    require(overlap.pick.is_valid(), "X2D pick raster did not render overlapping objects");
+    std::size_t selected = 0;
+    for (std::size_t alpha = 3; alpha < overlap.pick.pixels.size(); alpha += 4) {
+        if (!overlap.pick.pixels[alpha]) continue;
+        require(overlap.pick.pixels[alpha - 3] == 0x42 && overlap.pick.pixels[alpha - 2] == 0xbc &&
+                overlap.pick.pixels[alpha - 1] == 0x71 && overlap.pick.pixels[alpha] == 255,
+                "X2D pick raster failed RGB byte order or depth occlusion");
+        ++selected;
+    }
+    require(selected > 0, "X2D pick raster has no hit area");
+    pass("X2D pick raster preserves all 24 instance-ID bits and selects the frontmost surface");
+
+    bool entered = false, canceled = false;
+    try {
+        (void) Studio::PrintPackage::detail::render_x2d_plate_previews(profile.config, [](const Vec3d& p) { return p; },
+            Vec3d::Zero(), 1, [&](const auto&, const std::function<void()>& check) {
+                entered = true;
+                check();
+            }, [] { throw CanceledException(); });
+    } catch (const CanceledException&) { canceled = true; }
+    require(entered && canceled, "X2D optional preview failure handling swallowed cancellation");
+    pass("X2D optional preview preserves cancellation");
+
+    profile.config.set_key_value("filament_colour", new ConfigOptionStrings({"#F0202080", "#2060F0"}));
+    const auto translucent = output / "x2d-preview-translucent.3mf";
+    make_project(translucent, profile.config, false);
+    document.import_file(translucent.string());
+    document.apply_active_plate_routing(profile.config, document.revision());
+    document.prepare_operation();
+    const auto fallback = document.slice((output / "x2d-preview-sliced-fallback").string(), 2, {}, 150000,
+                                         Studio::DocumentPackageRequest{document.revision()});
+    require(fallback.success && !fallback.package_path.empty(), fallback.error);
+    const auto fallback_receipt = json::parse(fallback.package_receipt_json);
+    const auto fallback_records = independent_plate_records(archive_member(fallback.package_path, "Metadata/model_settings.config"));
+    const auto& omissions = fallback_receipt.at("omissions");
+    require(fallback_receipt.at("thumbnail_renderer") == "verified_sliced_sections" &&
+            std::find(omissions.begin(), omissions.end(), "no_light_thumbnail") != omissions.end() &&
+            std::find(omissions.begin(), omissions.end(), "top_thumbnail") != omissions.end() &&
+            std::find(omissions.begin(), omissions.end(), "semantic_pick_image") != omissions.end() &&
+            !fallback_records.at(0).contains("top_file") && !fallback_records.at(0).contains("thumbnail_no_light_file") &&
+            !fallback_records.at(0).contains("pick_file"),
+            "X2D fallback did not declare omitted variants");
+    pass("X2D sliced-section fallback exports with explicit variant omissions");
 }
 
 // Compares authoring snapshots. How many slices are kept for plates is cache state,
@@ -295,6 +472,10 @@ int main(int argc, char** argv) {
             return document.slice((output / name).string(), 2, progress, 150000, Studio::DocumentPackageRequest{revision});
         };
         auto result = run("x1c-package"); require(result.success, result.error);
+        const auto basic_plate = independent_plate_records(archive_member(result.package_path, "Metadata/model_settings.config")).at(0);
+        require(!basic_plate.contains("thumbnail_no_light_file") && !basic_plate.contains("top_file") &&
+                !basic_plate.contains("pick_file"),
+                "X1C preview contract changed");
         const auto basic_report = json::parse(result.report_json);
         require(basic_report.at("printer_vendor") == "BBL" && basic_report.at("is_bbl_printer") == true, "known X1C did not initialize Bambu mode");
         // Authoring state must not move. The slice kept for a plate is cache state: this
@@ -633,6 +814,7 @@ int main(int argc, char** argv) {
                 same_authoring(command({{"command", "snapshot"}, {"mesh", false}}).at("document"), engine_before), "Engine package lost artifacts or changed authoring state");
         report["packages"].push_back(engine_path);
         pass("Engine slice_package returns current-revision verified path/receipt only after whole-artifact success");
+        verify_x2d_usb_previews(resources, output, stl, catalog, pass);
         no_staging(output);
         report["success"] = true;
     } catch (const std::exception& e) { report["error"] = e.what(); std::cerr << e.what() << '\n'; }

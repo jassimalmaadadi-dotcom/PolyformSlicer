@@ -605,7 +605,25 @@ std::string Engine::execute(const std::string& request_json, Progress progress) 
         snapshot = false;
     } else if (command == "routing") {
         auto effective = impl_->profiles->compose(request.at("selection"));
-        impl_->document.apply_active_plate_routing(effective.config, expected_revision, request.value("edit_global_nozzle_groups", false));
+        std::optional<DocumentSession::X2DUSBAMS> usb_ams;
+        if (const auto setup = request.find("x2d_usb_ams"); setup != request.end()) {
+            auto counts = [&](const char* key, int maximum) {
+                const auto& values = setup->at(key);
+                if (!values.is_array() || values.size() != 2)
+                    throw std::invalid_argument("USB AMS setup needs counts for both hotends");
+                std::array<int, 2> result{};
+                for (std::size_t i = 0; i < result.size(); ++i) {
+                    const auto& value = values[i];
+                    if (!value.is_number_integer() || value < 0 || value > maximum)
+                        throw std::invalid_argument("USB AMS counts must be whole numbers within the X2D limits");
+                    result[i] = value.get<int>();
+                }
+                return result;
+            };
+            usb_ams = DocumentSession::X2DUSBAMS{counts("single_slot", 8), counts("four_slot", 4)};
+        }
+        impl_->document.apply_active_plate_routing(effective.config, expected_revision,
+                                                  request.value("edit_global_nozzle_groups", false), usb_ams);
         response["routing"] = json::parse(impl_->document.routing_json());
     } else if (command == "routing_estimate") {
         // Read-only nozzle grouping estimate (DocumentSession::estimate_routing).

@@ -116,39 +116,61 @@ struct StudioRouteRace: Sendable {
         var controllerPrintBlocked = false
         var controllerStorageRunning = false
         var controllerStorageBlocked = false
-        var allowsRouteChange: Bool {
-            deviceCanYield && controllerCanYield &&
-                !sendInFlight && !lanSending && !lanWatching && !lanBlocked &&
-                !fileSending && !fileChecking && !fileBlocked && !storageBusy &&
-                !storagePrintBlocked && !controllerPrintBlocked && !controllerStorageRunning && !controllerStorageBlocked
+        var pendingPrintReview = false
+        var resetWork: StudioConnectionReset.Work? {
+            if lanSending || lanWatching || lanBlocked || storagePrintBlocked || controllerPrintBlocked {
+                return .print
+            }
+            if fileSending || fileChecking || fileBlocked || storageBusy || controllerStorageRunning || controllerStorageBlocked {
+                return .files
+            }
+            return sendInFlight ? .operation : nil
         }
+        var allowsPairing: Bool { deviceCanYield && controllerCanYield && resetWork == nil }
+        var allowsRouteChange: Bool { allowsPairing && !pendingPrintReview }
     }
 
     /// Install the same strict shared idle proof without starting network observation.
     /// UI fixtures use denied transports and still honor every operation blocker.
     static func installIdlePredicate(device: StudioDeviceStore, controller: StudioControllerStore,
                                      lanPrinter: StudioLANPrinter, storage: StudioStorageStore = .shared) {
-        let idle: () -> Bool = { [weak device, weak controller, weak lanPrinter, weak storage] in
-            guard let device, let controller, let lanPrinter, let storage else { return false }
+        let status: () -> IdleState = { [weak device, weak controller, weak lanPrinter, weak storage] in
+            guard let device, let controller, let lanPrinter, let storage else { return IdleState() }
+            // Keep unresolved records in the print stores. Resetting the pairing never
+            // acknowledges them and cannot grant permission to issue another print.
+            let hasBlockingLANJob = lanPrinter.blockingJob != nil
+            let activeLANJob = hasBlockingLANJob && lanPrinter.jobs.contains { job in
+                job.blocks && ![.attention, .uncertain, .unconfirmed].contains(job.state)
+            }
+            let storagePrint = storage.printJob
+            let macPrint = controller.status?.lan_print
             return IdleState(
                 deviceCanYield: device.canYieldAutomaticRoute,
                 controllerCanYield: controller.canYieldAutomaticRoute,
                 sendInFlight: StudioPrintSendActivity.shared.isSending,
                 lanSending: lanPrinter.isSending,
                 lanWatching: lanPrinter.watchingJob != nil,
-                lanBlocked: lanPrinter.blockingJob != nil,
+                lanBlocked: activeLANJob || !lanPrinter.macBusy.isEmpty,
                 fileSending: lanPrinter.fileTransfers.isSending,
                 fileChecking: lanPrinter.fileTransfers.checkingID != nil,
                 fileBlocked: lanPrinter.fileTransfers.blockingRecord != nil,
                 storageBusy: storage.isBusy,
-                storagePrintBlocked: storage.printJob?.blocks == true,
-                controllerPrintBlocked: controller.status?.lan_print?.blocks == true,
+                storagePrintBlocked: storagePrint?.blocks == true && storagePrint?.state != .uncertain,
+                controllerPrintBlocked: macPrint?.blocks == true && macPrint?.onlyNeedsPreprintReview != true,
                 controllerStorageRunning: controller.status?.printer_storage?.active?.state == .running,
-                controllerStorageBlocked: controller.status?.printer_storage?.blocking_operation_id != nil
-            ).allowsRouteChange
+                controllerStorageBlocked: controller.status?.printer_storage?.blocking_operation_id != nil,
+                pendingPrintReview: (hasBlockingLANJob && !activeLANJob) || (storagePrint?.blocks == true && storagePrint?.state == .uncertain)
+                    || macPrint?.onlyNeedsPreprintReview == true
+            )
         }
-        device.automaticRouteChangeAllowed = idle
-        controller.automaticRouteChangeAllowed = idle
+        device.automaticRouteChangeAllowed = { status().allowsRouteChange }
+        controller.automaticRouteChangeAllowed = { status().allowsRouteChange }
+        device.connectionResetWork = { status().resetWork }
+        controller.canPairWithPendingPrintReview = { [weak device] requester in
+            guard let device, !device.isBusy, requester == nil || requester === device else { return false }
+            let current = status()
+            return current.pendingPrintReview && current.allowsPairing
+        }
     }
 
     /// Main-screen lifetime only. NWPath is an opportunity to re-evaluate,
@@ -170,6 +192,8 @@ struct StudioRouteRace: Sendable {
             if observationLease == lease {
                 observationLease = nil
                 device.automaticRouteChangeAllowed = { false }
+                device.connectionResetWork = { nil }
+                controller.canPairWithPendingPrintReview = { _ in false }
                 controller.automaticRouteChangeAllowed = { false }
             }
         }

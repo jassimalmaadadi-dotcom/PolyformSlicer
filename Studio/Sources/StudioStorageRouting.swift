@@ -36,7 +36,7 @@ struct StudioStorageRouting: Equatable, Sendable {
                 }])
         }
     }
-    static let unavailable = "This file's slice is incomplete (its nozzle choices or filament order). Export a fresh sliced 3MF to print it from Studio."
+    static let unavailable = "This file's slice is incomplete (its nozzle choices or filament order). Export a fresh sliced 3MF to print it from Polyform Slicer."
     static let gcodeLimit = 64 << 20
     static let sequenceLimit = 1_000_000
 

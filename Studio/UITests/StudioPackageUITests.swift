@@ -328,4 +328,76 @@ import XCTest
         XCTAssertTrue(app.descendants(matching: .any)["preview.layer"].waitForNonExistence(timeout: 3),
                       "A new undo revision invalidates the previous package and preview.")
     }
+
+    func testX2DUSBSaveShowsArchivedPreviewAndPrinterFilamentChoiceOffline() {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+        app.launchEnvironment["STUDIO_CONTROLLER_TEST_CONFIGURATION"] = "0"
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = ""
+        app.launchEnvironment["STUDIO_UI_TEST_KEYBOARD"] = "disconnected"
+        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+
+        let printer = app.inspectorButton("profiles.printer.open")
+        waitEnabled(printer)
+        printer.tap()
+        let x2d = app.buttons["Bambu Lab X2D"].firstMatch
+        XCTAssertTrue(x2d.waitForExistence(timeout: 10))
+        x2d.tap()
+        let selection = app.descendants(matching: .any)["profiles.printer.current"].firstMatch
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            selection.value as? String == "Bambu Lab X2D 0.4 nozzle"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 30), .completed)
+        let apply = app.buttons["profiles.apply"]
+        waitEnabled(apply)
+        apply.tap()
+        XCTAssertTrue(apply.waitForNonExistence(timeout: 30))
+        waitEnabled(printer)
+        XCTAssertEqual(printer.value as? String, "Bambu Lab X2D")
+
+        let grouping = app.buttons["grouping.summary"]
+        waitEnabled(grouping)
+        grouping.tap()
+        let ams = app.descendants(matching: .any)["grouping.usbAMS"].firstMatch
+        XCTAssertTrue(ams.waitForExistence(timeout: 10))
+        ams.tap()
+        let leftAMS = app.steppers["grouping.usbAMS.four.0"]
+        XCTAssertTrue(leftAMS.waitForExistence(timeout: 10))
+        leftAMS.buttons["grouping.usbAMS.four.0-Increment"].tap()
+        let route = app.descendants(matching: .any)["grouping.usbAMS.route"].firstMatch
+        XCTAssertTrue(route.waitForExistence(timeout: 10))
+        let configureAMS = app.buttons["grouping.usbAMS.apply"]
+        waitEnabled(configureAMS)
+        configureAMS.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["grouping.usbAMS.status"].firstMatch.waitForExistence(timeout: 30))
+        app.buttons["grouping.done"].tap()
+
+        let slice = app.buttons["slice.plate"]
+        waitEnabled(slice)
+        slice.tap()
+        let export = app.buttons["export.menu"]
+        waitEnabled(export, timeout: 240)
+        export.tap()
+        let plate = app.buttons["export.plate"]
+        waitEnabled(plate)
+        plate.tap()
+        XCTAssertTrue(app.images["export.x2d.preview"].waitForExistence(timeout: 90))
+        let guide = app.staticTexts["export.x2d.filament"]
+        XCTAssertTrue(guide.exists)
+        XCTAssertTrue(guide.label.contains("Check the filament source for each nozzle"))
+        XCTAssertTrue(guide.label.contains("match the AMS slots"))
+        XCTAssertEqual(app.staticTexts["export.x2d.hotends"].label, "Sliced for the left (main) hotend")
+        let save = app.buttons["export.local.save"]
+        waitEnabled(save)
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["workspace.preview"].isSelected)
+        #endif
+    }
 }

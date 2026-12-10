@@ -72,6 +72,64 @@ enum StudioNozzleGrouping {
         }
     }
 
+    /// Project-side counts for directly attached X2D units, in left/right order.
+    /// Slot assignment still happens on the printer using its real inventory.
+    struct X2DUSBAMS: Equatable {
+        var singleSlot = [0, 0]
+        var fourSlot = [0, 0]
+        var commandValue: [String: [Int]] { ["single_slot": singleSlot, "four_slot": fourSlot] }
+
+        init(serialized: String?) {
+            guard let rows = serialized.flatMap(StudioSettingStringVectorCodec.decode), rows.count == 2 else { return }
+            var singles = [0, 0], fours = [0, 0]
+            for (side, row) in rows.enumerated() {
+                if row.isEmpty { continue }
+                let parts = row.split(separator: "|")
+                guard parts.count == 2, parts[0].hasPrefix("1#"), parts[1].hasPrefix("4#"),
+                      let single = Int(parts[0].dropFirst(2)), (0...8).contains(single),
+                      let four = Int(parts[1].dropFirst(2)), (0...4).contains(four) else { return }
+                singles[side] = single
+                fours[side] = four
+            }
+            guard singles.reduce(0, +) <= 8, fours.reduce(0, +) <= 4 else { return }
+            singleSlot = singles
+            fourSlot = fours
+        }
+
+        func hasAMS(on side: Int) -> Bool {
+            singleSlot.indices.contains(side - 1) && (singleSlot[side - 1] > 0 || fourSlot[side - 1] > 0)
+        }
+    }
+
+    static func supportsX2DUSBAMS(_ context: Context) -> Bool {
+        context.printer?.printerModel == "Bambu Lab X2D" && context.nozzleCount == 2 &&
+            !["has_filament_switcher", "enable_filament_dynamic_map"].contains {
+                ["1", "true"].contains(context.settings[$0]?.lowercased() ?? "")
+            }
+    }
+
+    static func routingForX2DUSBAMS(on side: Int?, setup: X2DUSBAMS, context: Context) throws -> ProfileSelection {
+        guard supportsX2DUSBAMS(context) else {
+            throw StudioProblem.message("Use AMS for USB with an X2D that has AMS units connected directly to its hotends.")
+        }
+        guard let side else { return context.selection }
+        guard setup.hasAMS(on: side) else {
+            throw StudioProblem.message("Add an AMS to the hotend you want to use.")
+        }
+        var proposed = switching(to: .custom, context: context)
+        var customContext = context
+        customContext.selection = proposed
+        for index in proposed.filaments.indices {
+            guard let flow = flow(for: index, on: side, context: customContext) else {
+                throw StudioProblem.message(blockedMove(index, to: side, context: customContext) ??
+                    "Filament \(index + 1) is incompatible with that hotend.")
+            }
+            proposed.filamentMap[index] = side
+            proposed.filamentVolumeMap[index] = flow
+        }
+        return proposed
+    }
+
     // MARK: - Filaments in columns
 
     struct Filament: Identifiable, Equatable {

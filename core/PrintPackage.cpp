@@ -27,6 +27,68 @@ using json = nlohmann::json;
 namespace fs = std::filesystem;
 const std::set<std::string> host_keys = {"print_host", "print_host_webui", "printhost_apikey", "printhost_cafile", "printhost_user", "printhost_password", "printhost_port"};
 
+ThumbnailData upstream_preview(const ThumbnailData& rgba) {
+    if (!rgba.is_valid()) return {};
+    require(rgba.width == 512 && rgba.height == 512 && rgba.pixels.size() == 512 * 512 * 4,
+            "plate preview variant must be 512x512 RGBA8");
+    ThumbnailData image;
+    image.set(512, 512);
+    for (std::size_t row = 0; row < 512; ++row)
+        std::copy_n(rgba.pixels.begin() + row * 512 * 4, 512 * 4, image.pixels.begin() + (511 - row) * 512 * 4);
+    return image;
+}
+
+void remove_omission(json& manifest, const PlatePreviewMember& preview) {
+    auto& omissions = manifest.at("omissions");
+    const auto found = std::find(omissions.begin(), omissions.end(), preview.omission);
+    if (found != omissions.end()) omissions.erase(found);
+}
+
+void record_preview(json& manifest, const PlatePreviewMember& preview, const ThumbnailData& rgba, std::size_t number) {
+    if (!rgba.is_valid()) return;
+    manifest["thumbnail_rgba_sha256"][preview_member_path(preview, number)] = hash(rgba.pixels.data(), rgba.pixels.size());
+    remove_omission(manifest, preview);
+}
+
+void record_preview_metadata(json& metadata, const PlateData& plate) {
+    const std::size_t number = std::size_t(plate.plate_index + 1);
+    if (!plate.no_light_thumbnail_file.empty()) metadata[no_light_preview.metadata_key] = preview_member_path(no_light_preview, number);
+    if (!plate.top_file.empty()) metadata[top_preview.metadata_key] = preview_member_path(top_preview, number);
+    if (!plate.pick_file.empty()) metadata[pick_preview.metadata_key] = preview_member_path(pick_preview, number);
+}
+
+// The vendor writer indexes images by physical plate number and uses the
+// PlateData fields as flags when it emits model_settings.config.
+struct VendorPreviewSlots {
+    ThumbnailData blank;
+    std::vector<ThumbnailData*> no_light, top, pick;
+    bool any_no_light = false, any_top = false;
+
+    void append(PlateData& plate, PlatePreviewVariants* variants = nullptr) {
+        const bool has_no_light = variants && variants->no_light.is_valid();
+        const bool has_top = variants && variants->top.is_valid();
+        const bool has_pick = variants && variants->pick.is_valid();
+        require(!has_pick || has_top, "pick preview requires matching top preview");
+        no_light.push_back(has_no_light ? &variants->no_light : &blank);
+        top.push_back(has_top ? &variants->top : &blank);
+        pick.push_back(has_pick ? &variants->pick : &blank);
+        plate.no_light_thumbnail_file = has_no_light ? "valid_no_light" : "";
+        plate.top_file = has_top ? "valid_top" : "";
+        plate.pick_file = has_pick ? "valid_pick" : "";
+        any_no_light |= has_no_light;
+        any_top |= has_top;
+    }
+
+    void apply(StoreParams& params) {
+        if (any_no_light) params.no_light_thumbnail_data = std::move(no_light);
+        if (any_top) {
+            params.top_thumbnail_data = std::move(top);
+            // Keep matching physical-plate slots for both vendor inputs.
+            params.pick_thumbnail_data = std::move(pick);
+        }
+    }
+};
+
 void no_host_config(const DynamicPrintConfig& config) {
     for (const auto& key : host_keys) if (const auto* option = config.option(key))
         require(option->serialize().empty(), "clear unsupported host option before export: " + key);
@@ -589,6 +651,15 @@ Result export_completed_slice(const CompletedSlice& slice, const Request& reques
         unsigned sum = 0; for (std::size_t dy = 0; dy < 4; ++dy) for (std::size_t dx = 0; dx < 4; ++dx) sum += rgba.pixels[4 * ((4 * y + dy) * 512 + 4 * x + dx) + c]; small[4 * (y * 128 + x) + c] = static_cast<unsigned char>(sum / 16);
     }
     manifest["thumbnail_rgba_sha256"][stem + "_small.png"] = hash(small.data(), small.size());
+    PlatePreviewVariants variants;
+    if (request.printer_model_id == "N6") {
+        variants = {upstream_preview(request.thumbnail.variants.no_light),
+                    upstream_preview(request.thumbnail.variants.top),
+                    upstream_preview(request.thumbnail.variants.pick)};
+        record_preview(manifest, no_light_preview, request.thumbnail.variants.no_light, index + 1);
+        record_preview(manifest, top_preview, request.thumbnail.variants.top, index + 1);
+        record_preview(manifest, pick_preview, request.thumbnail.variants.pick, index + 1);
+    }
     Model model(slice.labeled_model); const auto backup = stage.path / "model"; fs::create_directory(backup); model.set_backup_path(backup.string());
     if (!slice.auxiliary_directory.empty()) copy_auxiliaries(slice.auxiliary_directory, model.get_auxiliary_file_temp_path(), check);
     std::vector<std::unique_ptr<Preset>> preset_copies; std::vector<Preset*> presets; std::map<Preset::Type, unsigned> counters;
@@ -609,16 +680,20 @@ Result export_completed_slice(const CompletedSlice& slice, const Request& reques
     std::vector<ThumbnailData> blank_images(static_cast<std::size_t>(index));
     std::vector<PlateBBoxData> blank_bounds(static_cast<std::size_t>(index));
     PlateDataPtrs plate_list; std::vector<ThumbnailData*> images; std::vector<PlateBBoxData*> boxes;
+    VendorPreviewSlots preview_slots;
     for (int earlier = 0; earlier < index; ++earlier) {
         const auto& source = *(*slice.project_plates)[std::size_t(earlier)];
         auto record = std::make_unique<PlateData>();
         record->plate_index = earlier; record->plate_name = source.plate_name; record->locked = source.locked; record->config = source.config;
+        preview_slots.append(*record);
         plate_list.push_back(record.get()); earlier_plates.push_back(std::move(record));
         images.push_back(&blank_images[std::size_t(earlier)]); boxes.push_back(&blank_bounds[std::size_t(earlier)]);
     }
     plate_list.push_back(&plate); images.push_back(&thumbnail); boxes.push_back(&bounds);
+    preview_slots.append(plate, &variants);
     params.plate_data_list = plate_list; params.export_plate_idx = index; params.project_presets = presets;
     params.thumbnail_data = images; params.id_bboxes = boxes; params.project = project ? &*project : nullptr;
+    preview_slots.apply(params);
     params.strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode | SaveStrategy::SkipModel | SaveStrategy::UseLoadedId | SaveStrategy::Zip64;
     params.proFn = [&](int phase, int current, int total, bool& cancel) { if (request.canceled && request.canceled()) cancel = true; if (request.current_revision() != request.revision) cancel = true; if (request.progress) try { request.progress(phase, current, total, cancel); } catch (...) { cancel = true; } };
     check(); const bool stored = store_bbs_3mf(params); check(); require(stored, "upstream archive writer failed");
@@ -631,7 +706,14 @@ Result export_completed_slice(const CompletedSlice& slice, const Request& reques
     receipt["plate_index"] = index; receipt["plate_number"] = index + 1; receipt["gcode_member"] = stem + ".gcode";
     // Snapshot before Print/processed destruction; only owned value data leaves
     // this scope. The caller rebinds gcode_file after its slice transaction.
-    if (request.capture) *request.capture = CapturedPlate{plate, bounds, manifest};
+    if (request.capture) {
+        // Keep the owned pixels. These vendor writer markers are not paths
+        // to retained assets and must not reach the retained file-path guard.
+        plate.no_light_thumbnail_file.clear();
+        plate.top_file.clear();
+        plate.pick_file.clear();
+        *request.capture = CapturedPlate{plate, bounds, manifest, std::move(variants)};
+    }
     Result result{destination, std::move(receipt), std::move(manifest)};
     check(); fs::create_hard_link(staged_package, destination);
     return result;
@@ -746,12 +828,15 @@ Result export_retained_slice(const CapturedPlate& capture, const DynamicPrintCon
     std::vector<PlateBBoxData> blank_bounds(static_cast<std::size_t>(index));
     PlateDataPtrs plate_list; std::vector<ThumbnailData*> images; std::vector<PlateBBoxData*> boxes;
     auto bounds = capture.bounds; auto image = thumbnail;
+    auto variants = capture.variants;
+    VendorPreviewSlots preview_slots;
     manifest["model_plate_records"] = json::array();
     auto metadata = [](const PlateData& record, bool sliced) {
         const auto number = std::to_string(record.plate_index + 1), part = "Metadata/plate_" + number;
         json out = {{"plater_id", number}, {"plater_name", record.plate_name}, {"locked", record.locked ? "true" : "false"},
                     {"gcode_file", sliced ? part + ".gcode" : ""}};
         if (sliced) { out["thumbnail_file"] = part + ".png"; out["pattern_bbox_file"] = part + ".json"; }
+        record_preview_metadata(out, record);
         auto bound = export_config_copy(record.config);
         for (const auto* key : {"curr_bed_type", "print_sequence", "filament_map_mode"})
             if (const auto* option = bound.option(key)) out[std::string(key) == "curr_bed_type" ? "bed_type" : key] = option->serialize();
@@ -768,15 +853,18 @@ Result export_retained_slice(const CapturedPlate& capture, const DynamicPrintCon
     for (int earlier = 0; earlier < index; ++earlier) {
         const auto& author = *(*project_plates)[std::size_t(earlier)]; auto& record = earlier_plates[std::size_t(earlier)];
         record.plate_index = earlier; record.plate_name = author.plate_name; record.locked = author.locked; record.config = author.config;
+        preview_slots.append(record);
         plate_list.push_back(&record); images.push_back(&blank_images[std::size_t(earlier)]); boxes.push_back(&blank_bounds[std::size_t(earlier)]);
         manifest["model_plate_records"].push_back(metadata(record, false));
     }
     plate_list.push_back(&plate); images.push_back(&image); boxes.push_back(&bounds);
+    preview_slots.append(plate, &variants);
     manifest["model_plate_records"].push_back(metadata(plate, true));
     const auto staged = stage.path / "retained.gcode.3mf"; const auto path = staged.string();
     StoreParams params; params.path = path.c_str(); params.model = &model; params.config = &config;
     params.plate_data_list = plate_list; params.export_plate_idx = index; params.project_presets = presets;
     params.thumbnail_data = images; params.id_bboxes = boxes; params.project = project ? &*project : nullptr;
+    preview_slots.apply(params);
     params.strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode | SaveStrategy::SkipModel | SaveStrategy::UseLoadedId | SaveStrategy::Zip64;
     params.proFn = [&](int phase, int current, int total, bool& cancel) {
         if ((canceled && canceled()) || current_revision() != revision) cancel = true;
@@ -836,9 +924,11 @@ Result export_plate_collection(std::vector<CapturedPlate>& captures, const Dynam
     std::vector<PlateData> records; records.reserve(captures.size());
     std::vector<PlateBBoxData> bounds; bounds.reserve(captures.size());
     std::vector<ThumbnailData> images; images.reserve(captures.size());
+    VendorPreviewSlots preview_slots;
+    bool all_no_light = true, all_top = true, all_pick = true;
     std::size_t completed = 0;
     for (std::size_t i = 0; i < captures.size(); ++i) {
-        check(); const auto& capture = captures[i];
+        check(); auto& capture = captures[i];
         require(capture.plate.plate_index == int(i), "collection plate indices must be contiguous, including empty plates");
         no_host_config(capture.plate.config);
         records.push_back(capture.plate); auto& plate = records.back(); plate.objects_and_instances.clear();
@@ -864,6 +954,10 @@ Result export_plate_collection(std::vector<CapturedPlate>& captures, const Dynam
             }
             require(!unique.empty(), "completed plate has no object labels");
             images.push_back(plate.plate_thumbnail);
+            preview_slots.append(plate, &capture.variants);
+            all_no_light &= capture.variants.no_light.is_valid();
+            all_top &= capture.variants.top.is_valid();
+            all_pick &= capture.variants.pick.is_valid();
             manifest["filament_sequence"]["plate_" + number] = entry.at("filament_sequence").at("plate_" + number);
         } else {
             require(capture.manifest.is_null() && plate.gcode_file.empty(), "unsliced plate carries a completed artifact");
@@ -871,6 +965,7 @@ Result export_plate_collection(std::vector<CapturedPlate>& captures, const Dynam
             // image represents that actual empty plate; never borrow another's.
             ThumbnailData blank; blank.set(512, 512); std::fill(blank.pixels.begin(), blank.pixels.end(), 0);
             images.push_back(blank); plate.plate_thumbnail = blank;
+            preview_slots.append(plate);
             std::vector<unsigned char> small(128 * 128 * 4, 0);
             entry["thumbnail_rgba_sha256"] = {{stem + ".png", hash(blank.pixels.data(), blank.pixels.size())},
                                                {stem + "_small.png", hash(small.data(), small.size())}};
@@ -882,6 +977,7 @@ Result export_plate_collection(std::vector<CapturedPlate>& captures, const Dynam
         json record = {{"plater_id", number}, {"plater_name", plate.plate_name}, {"locked", plate.locked ? "true" : "false"},
                        {"gcode_file", plate.is_sliced_valid ? stem + ".gcode" : ""}, {"thumbnail_file", stem + ".png"}};
         if (plate.is_sliced_valid) record["pattern_bbox_file"] = stem + ".json";
+        record_preview_metadata(record, plate);
         for (const auto* key : {"curr_bed_type", "print_sequence", "filament_map_mode"})
             if (const auto* option = plate.config.option(key)) record[std::string(key) == "curr_bed_type" ? "bed_type" : key] = option->serialize();
         for (const auto* key : {"first_layer_print_sequence", "other_layers_print_sequence"})
@@ -895,6 +991,9 @@ Result export_plate_collection(std::vector<CapturedPlate>& captures, const Dynam
         entry["model_metadata"] = std::move(record); manifest["plates"].push_back(std::move(entry));
     }
     require(completed > 0, "collection has no printable plates");
+    if (all_no_light) remove_omission(manifest, no_light_preview);
+    if (all_top) remove_omission(manifest, top_preview);
+    if (all_pick) remove_omission(manifest, pick_preview);
     std::vector<std::unique_ptr<Preset>> preset_copies; std::vector<Preset*> presets; std::map<Preset::Type, unsigned> counters;
     for (const auto* original : originals) {
         require(original != nullptr, "missing embedded preset"); no_host_config(original->config); std::string prefix;
@@ -909,6 +1008,7 @@ Result export_plate_collection(std::vector<CapturedPlate>& captures, const Dynam
     const auto staged = stage.path / "all-plates.gcode.3mf"; const auto path = staged.string();
     StoreParams params; params.path = path.c_str(); params.model = &model; params.config = &config;
     params.plate_data_list = plate_list; params.export_plate_idx = -1; params.thumbnail_data = thumbnails; params.id_bboxes = boxes;
+    preview_slots.apply(params);
     params.project_presets = presets; params.project = project ? &*project : nullptr;
     params.strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode | SaveStrategy::SkipModel | SaveStrategy::UseLoadedId | SaveStrategy::Zip64;
     params.proFn = [&](int phase, int current, int total, bool& cancel) {

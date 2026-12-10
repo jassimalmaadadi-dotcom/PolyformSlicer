@@ -7,6 +7,10 @@ import AppKit
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? color(0xFFAA58) : color(0x9D3C00)
     }
 
+    static let connectedText = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? color(0x64DC87) : color(0x176A38)
+    }
+
     nonisolated private static func color(_ rgb: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
                 green: CGFloat((rgb >> 8) & 255) / 255,

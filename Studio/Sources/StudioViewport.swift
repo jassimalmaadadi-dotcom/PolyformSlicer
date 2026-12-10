@@ -104,7 +104,7 @@ enum StudioPreviewColorMode: Int, CaseIterable, Sendable {
 /// to reach the canvas, and never falls back to the plate. It is dropped when
 /// nothing is selected at that moment (the tool and its selection arrive
 /// together), when the tool is left, or when the camera is moved by hand.
-enum StudioCameraAction { case fit, fitAll, activePlate, top, front, isometric, zoomIn, zoomOut, toolFrame }
+enum StudioCameraAction { case fit, fitAll, activePlate, top, front, underside, isometric, zoomIn, zoomOut, toolFrame }
 struct StudioCameraCommand: Identifiable {
     var id: UUID = UUID()
     var action: StudioCameraAction
@@ -1735,6 +1735,8 @@ struct StudioViewport: UIViewRepresentable {
         /// The bed under everything: bed models (or flat beds), the unselected
         /// plates' fills, exclude areas, then the selected plate's logo.
         private func drawBed(_ encoder: MTLRenderCommandEncoder, uniforms: inout Uniforms) {
+            // A virtual build plate should not obscure the part's underside.
+            guard eye.z >= 0 else { return }
             let saved = uniforms.baseColor
             // The mesh shader lights a face-up surface at 0.861: divide so the tops show desktop's colours.
             func flat(_ buffer: MTLBuffer?, _ count: Int, _ color: SIMD4<Float>) {
@@ -1982,14 +1984,16 @@ struct StudioViewport: UIViewRepresentable {
         private func frozenStreamScene(uniforms initial: Uniforms, pixelScale: Float) ->
             (StudioPreviewStreamSceneKey, (MTLRenderCommandEncoder) -> Void,
              (StudioPreviewCurrentMove?) -> [StudioPreviewStreamOverlayBatch]) {
-            let flats: [(MTLBuffer?, Int, SIMD4<Float>)] = [
+            let showBed = eye.z >= 0
+            let flats: [(MTLBuffer?, Int, SIMD4<Float>)] = showBed ? [
                 (plateBuffer, plateVertexCount, bedIsModel ? bedPalette.model : StudioBedLook.customBedColor),
-                (plateFillBuffer, plateFillCount, bedPalette.unselected), (excludeBuffer, excludeCount, StudioBedLook.excludeColor)]
+                (plateFillBuffer, plateFillCount, bedPalette.unselected), (excludeBuffer, excludeCount, StudioBedLook.excludeColor)] : []
             let grids: [(MTLBuffer?, Int, Float)] = [(excludeHatchBuffer, excludeHatchCount, 1),
                 (thinGridBuffer, thinGridCount, 1), (boldGridBuffer, boldGridCount, 2)]
             let mesh = meshPipeline, line = linePipeline, thick = thickPipeline, texture = texturePipeline
             let write = depthState, read = lineDepthState
-            let logo = logoBuffer, image = logoTexture, axes = gridBuffer, axesCount = gridCount
+            let logo = showBed ? logoBuffer : nil, image = showBed ? logoTexture : nil
+            let axes = gridBuffer, axesCount = gridCount
             let tint = [Float](repeating: 0, count: Self.layerTintSamples + 4)
             var shells: [(MTLBuffer, Int, SIMD4<Float>)] = []
             let offset = warningShells?.offset ?? previewShells?.offset ?? .zero
@@ -2873,7 +2877,7 @@ struct StudioViewport: UIViewRepresentable {
             }
         }
 
-        private var eye: SIMD3<Float> { target + distance * SIMD3(cos(yaw) * cos(pitch), sin(yaw) * cos(pitch), sin(pitch)) }
+        private var eye: SIMD3<Float> { StudioViewportNavigation.eye(target: target, distance: distance, yaw: yaw, pitch: pitch) }
 
         /// Instances (objectID + "\u{1}" + instanceID) that are not wholly on any
         /// plate. Desktop keeps them tinted until fixed, selected or not.
@@ -2896,9 +2900,8 @@ struct StudioViewport: UIViewRepresentable {
 
         private func cameraMatrices(aspect: Float) -> (mvp: simd_float4x4, projection: simd_float4x4) {
             let eye = self.eye
-            let forward = simd_normalize(target - eye)
-            let right = simd_normalize(simd_cross(forward, SIMD3<Float>(0, 0, 1)))
-            let up = simd_cross(right, forward)
+            let (towardEye, right, up) = StudioViewportNavigation.orbitBasis(yaw: yaw, pitch: pitch)
+            let forward = -towardEye
             let view = simd_float4x4(columns: (
                 SIMD4(right.x, up.x, -forward.x, 0), SIMD4(right.y, up.y, -forward.y, 0),
                 SIMD4(right.z, up.z, -forward.z, 0),
@@ -3009,7 +3012,8 @@ struct StudioViewport: UIViewRepresentable {
                 prepareProjectionOffset = .zero
                 target = framing.target
                 distance = zoomLimits.clamp(framing.distance, from: distance)
-            case .top: yaw = -.pi / 2; pitch = .pi / 2 - 0.001; fit()
+            case .top: yaw = -.pi / 2; pitch = .pi / 2; fit()
+            case .underside: yaw = -.pi / 2; pitch = -.pi / 2; fit()
             case .front: yaw = -.pi / 2; pitch = 0.03; fit()
             case .isometric: yaw = -.pi / 3; pitch = .pi / 4; fit()
             case .zoomIn:
@@ -3054,7 +3058,7 @@ struct StudioViewport: UIViewRepresentable {
         private func orbit(by change: CGPoint) {
             cancelCameraTransition()
             resizeFitIncludesPlate = nil
-            yaw -= Float(change.x) * 0.006
+            yaw = StudioViewportNavigation.orbitPitch(yaw, by: -Float(change.x) * 0.006)
             pitch = StudioViewportNavigation.orbitPitch(pitch, by: Float(change.y) * 0.005)
             markPreviewMotion("orbit")
             requestDraw()
@@ -3219,9 +3223,7 @@ struct StudioViewport: UIViewRepresentable {
         private func panTarget(by change: CGPoint, in host: UIView) {
             cancelCameraTransition()
             resizeFitIncludesPlate = nil
-            let forward = -SIMD3<Float>(cos(yaw) * cos(pitch), sin(yaw) * cos(pitch), sin(pitch))
-            let right = simd_normalize(simd_cross(forward, SIMD3<Float>(0, 0, 1)))
-            let up = simd_cross(right, forward)
+            let (_, right, up) = StudioViewportNavigation.orbitBasis(yaw: yaw, pitch: pitch)
             let scale = 2 * distance * tan(fieldOfView / 2) / max(Float(host.bounds.height), 1)
             target += (-Float(change.x) * right + Float(change.y) * up) * scale
             markPreviewMotion("pan")

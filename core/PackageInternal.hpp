@@ -20,6 +20,17 @@ inline constexpr CoverRelationship cover_relationships[] = {
     {"http://schemas.bambulab.com/package/2021/cover-thumbnail-middle", "Auxiliaries/.thumbnails/thumbnail_middle.png", ".png"},
     {"http://schemas.bambulab.com/package/2021/cover-thumbnail-small", "Auxiliaries/.thumbnails/thumbnail_small.png", "_small.png"}
 };
+struct PlatePreviewMember {
+    const char* metadata_key;
+    const char* filename_prefix;
+    const char* omission;
+};
+inline constexpr PlatePreviewMember no_light_preview{"thumbnail_no_light_file", "Metadata/plate_no_light_", "no_light_thumbnail"};
+inline constexpr PlatePreviewMember top_preview{"top_file", "Metadata/top_", "top_thumbnail"};
+inline constexpr PlatePreviewMember pick_preview{"pick_file", "Metadata/pick_", "semantic_pick_image"};
+inline std::string preview_member_path(const PlatePreviewMember& preview, std::size_t plate_number) {
+    return preview.filename_prefix + std::to_string(plate_number) + ".png";
+}
 bool valid_authored_cover(const std::string& bytes);
 
 inline void require(bool yes, const std::string& why) {

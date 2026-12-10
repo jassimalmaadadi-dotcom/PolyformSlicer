@@ -3,7 +3,20 @@ import XCTest
 import UIKit
 import Foundation
 import CryptoKit
+import ImageIO
 @testable import Studio
+
+enum StudioPrinterAcceptanceCases {
+    // Exact model IDs from the bundled BBL machine models. N8 is discovery-only.
+    static let catalog: [(model: String, code: String)] = [
+        ("Bambu Lab A1 mini", "N1"), ("Bambu Lab A1", "N2S"), ("Bambu Lab A2L", "N9"),
+        ("Bambu Lab P1P", "C11"), ("Bambu Lab P1S", "C12"), ("Bambu Lab P2S", "N7"),
+        ("Bambu Lab X1 Carbon", "BL-P001"), ("Bambu Lab X1", "BL-P002"), ("Bambu Lab X1E", "C13"),
+        ("Bambu Lab X2D", "N6"), ("Bambu Lab H2S", "O1S"), ("Bambu Lab H2D", "O1D"),
+        ("Bambu Lab H2D Pro", "O1E"), ("Bambu Lab H2C", "O1C2"), ("Bambu Lab H3C", "N10"),
+        ("Bambu Lab P3C", "N11")
+    ]
+}
 
 private actor PreviewLoadGate {
     private(set) var paused = false
@@ -47,6 +60,199 @@ private actor PlatePreviewStorageProbe {
 /// Real STL -> native slice_package -> verified file copy. No package/report is
 /// fabricated; the refresh-failure case changes only presentation responses.
 final class StudioPackageModelTests: XCTestCase {
+    @MainActor
+    func testAllBundledPrinterModelsSliceWithExactStockPackageIdentity() async throws {
+        for entry in StudioPrinterAcceptanceCases.catalog {
+            do {
+                try await checkStockPackage(modelName: entry.model, code: entry.code, verifyPrintRoutes: true)
+            } catch {
+                XCTFail("Stock slice \(entry.model) [\(entry.code)]: \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    func testA1MiniTwoColorStockPackageUsesBothObjectFilaments() async throws {
+        try await checkStockPackage(modelName: "Bambu Lab A1 mini", code: "N1", twoColor: true)
+    }
+
+    @MainActor
+    func testX2DOfflineUSBExportKeepsVendorRoutingChecksumsAndRealPreview() async throws {
+        try await checkStockPackage(modelName: "Bambu Lab X2D", code: "N6", verifyUSBExport: true)
+    }
+
+    @MainActor
+    func testX2DOfflineUSBAMSOnMainWithTwoFilaments() async throws {
+        try await checkStockPackage(modelName: "Bambu Lab X2D", code: "N6", twoColor: true, verifyUSBExport: true, usbAMSHotend: 1)
+    }
+
+    @MainActor
+    func testX2DOfflineUSBAMSOnAuxiliary() async throws {
+        try await checkStockPackage(modelName: "Bambu Lab X2D", code: "N6", verifyUSBExport: true, usbAMSHotend: 2)
+    }
+
+    @MainActor
+    private func checkStockPackage(modelName: String, code: String, twoColor: Bool = false,
+                                   verifyUSBExport: Bool = false, usbAMSHotend: Int? = nil,
+                                   verifyPrintRoutes: Bool = false) async throws {
+        let root = try storageRoot("all-printers-" + code)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: root)
+        await model.start()
+        try success(model)
+        XCTAssertEqual(Set(model.catalog.printers.filter { $0.origin == .system }.map(\.printerModel)),
+                       Set(StudioPrinterAcceptanceCases.catalog.map(\.model)), "Update the matrix when the selector changes")
+        let printer = try XCTUnwrap(model.catalog.printers.first {
+            $0.origin == .system && $0.printerModel == modelName && $0.name == modelName + " 0.4 nozzle"
+        })
+        let available = await model.choices(printer: printer.name, process: printer.defaultProcess)
+        let choices = try XCTUnwrap(available)
+        let process = try XCTUnwrap(choices.processes.first {
+            $0.origin == .system && $0.compatible && $0.name == printer.defaultProcess
+        })
+        let filamentPrefix = code == "N6" ? "Generic PLA @BBL X2D 0.4 nozzle" : "Bambu PLA Basic"
+        let filament = try XCTUnwrap(choices.filaments.first {
+            $0.origin == .system && $0.compatible && $0.name.hasPrefix(filamentPrefix)
+        })
+        if code == "N6" {
+            XCTAssertEqual(model.selection.printer, "Bambu Lab H2C 0.4 nozzle")
+            XCTAssertEqual(model.effectiveSettings["print_compatible_printers"].flatMap(StudioSettingStringVectorCodec.decode),
+                           ["Bambu Lab H2C 0.4 nozzle"])
+        }
+        let previous = model.catalog.printers.first { $0.name == model.selection.printer }
+        var setup = ProfileSelection()
+        setup.printer = printer.name
+        setup.process = process.name
+        setup.filaments = Array(repeating: filament.name, count: twoColor ? 2 : 1)
+        setup.nozzleConfiguration = StudioProfileChoice.defaultNozzles(for: printer)
+        setup.nozzleVolumeTypes = StudioProfileChoice.defaultNozzleModes(for: printer)
+        setup = StudioProfileChoice.adaptingRoutes(setup, previousPrinter: previous, printer: printer, choices: choices)
+        let applied = await model.selectProfiles(setup, materialColors: twoColor ? ["#FF2020", "#2050FF"] : nil)
+        XCTAssertTrue(applied, model.error ?? printer.name)
+        try success(model)
+        let bed = "Textured PEI Plate"
+        XCTAssertEqual(model.activePlate.effectiveBedType, bed)
+        await model.addShape(.cube, size: 8)
+        if twoColor {
+            await model.addShape(.cube, size: 8)
+            XCTAssertEqual(model.objects.count, 2)
+            let moved = await model.moveSelection(by: SIMD2<Double>(24, 0))
+            XCTAssertTrue(moved, model.error ?? "Could not place second cube")
+            let second = try XCTUnwrap(model.objects.last)
+            await model.setFilament(2, for: second)
+            try success(model)
+        }
+        var amsCounts: [String]?
+        if let usbAMSHotend {
+            let counts = usbAMSHotend == 1 ? ["1#0|4#1", "1#0|4#0"] : ["1#0|4#0", "1#1|4#0"]
+            let ams = StudioNozzleGrouping.X2DUSBAMS(serialized: counts.joined(separator: ";"))
+            let context = StudioNozzleGroupingEditor.context(model: model, hotends: .init())
+            let proposed = try StudioNozzleGrouping.routingForX2DUSBAMS(on: usbAMSHotend, setup: ams, context: context)
+            let applied = await model.applyX2DUSBAMS(ams, routing: proposed, expectedRevision: model.profileRevision, plate: 0)
+            XCTAssertTrue(applied, model.error ?? "USB AMS setup failed")
+            XCTAssertEqual(model.selection.filamentMapMode, .custom)
+            XCTAssertEqual(model.selection.filamentMap, Array(repeating: usbAMSHotend, count: setup.filaments.count))
+            amsCounts = counts
+        }
+        await model.slice()
+        try success(model)
+
+        let package = try XCTUnwrap(model.printPackage, printer.name)
+        XCTAssertTrue(model.hasCurrentPrintPackage, printer.name)
+        XCTAssertEqual(try sha256(package.url), package.archiveSHA256)
+        let settingsData = try zipEntry(package.url, named: "Metadata/project_settings.config")
+        let settings = try XCTUnwrap(try JSONSerialization.jsonObject(with: settingsData) as? [String: Any])
+        XCTAssertEqual(settings["printer_model"] as? String, modelName)
+        XCTAssertEqual(settings["curr_bed_type"] as? String, bed)
+        let archiveGcode = try zipEntry(package.url, named: "Metadata/plate_1.gcode")
+        XCTAssertEqual(SHA256.hash(data: archiveGcode).map { String(format: "%02x", $0) }.joined(), package.gcodeSHA256)
+        if code == "N6" {
+            XCTAssertEqual(settings["print_compatible_printers"] as? [String], [printer.name])
+            let expectedCounts = amsCounts ?? ["1#0|4#0", "1#0|4#0"]
+            XCTAssertEqual(settings["extruder_ams_count"] as? [String], expectedCounts)
+            let header = String(decoding: archiveGcode, as: UTF8.self).split(separator: "\n")
+            let compatibility = header.first { $0.hasPrefix("; print_compatible_printers = ") }
+            XCTAssertTrue(compatibility?.contains(printer.name) == true)
+            XCTAssertFalse(compatibility?.contains("H2C") == true)
+            let countLine = "; extruder_ams_count = " + expectedCounts.joined(separator: ";")
+            XCTAssertTrue(header.contains { $0 == countLine })
+        }
+        if let usbAMSHotend {
+            XCTAssertEqual(settings["has_filament_switcher"] as? String, "0")
+            XCTAssertEqual(settings["enable_filament_dynamic_map"] as? String, "0")
+            let routing = try XCTUnwrap(model.completedRouting)
+            XCTAssertTrue(routing.manualVerified)
+            XCTAssertEqual(Set(routing.materials.flatMap { $0.nozzles.map(\.extruder) }), [usbAMSHotend])
+        }
+        let plateData = try zipEntry(package.url, named: "Metadata/plate_1.json")
+        let plate = try XCTUnwrap(try JSONSerialization.jsonObject(with: plateData) as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(plate["nozzle_diameter"] as? NSNumber).doubleValue, 0.4, accuracy: 0.0001)
+        let sliceInfo = String(decoding: try zipEntry(package.url, named: "Metadata/slice_info.config"), as: UTF8.self)
+        XCTAssertTrue(sliceInfo.contains("key=\"printer_model_id\" value=\"\(code)\""), sliceInfo)
+        if verifyPrintRoutes {
+            try await checkPackagePrintRoutes(package, root: root, model: modelName, code: code)
+        }
+        if twoColor {
+            let data = try zipEntry(package.url, named: "Metadata/filament_sequence.json")
+            let sequence = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: [Int]]])
+            let plate = try XCTUnwrap(sequence["plate_1"])
+            let filaments = try XCTUnwrap(plate["sequence"])
+            XCTAssertEqual(Set(filaments), [1, 2])
+            XCTAssertEqual(Set(try XCTUnwrap(plate["nozzle_sequence"])), [0])
+            XCTAssertTrue(sliceInfo.contains("#FF2020") && sliceInfo.contains("#2050FF"))
+            XCTAssertTrue(zipHasObjectFilament(1, xml: sliceInfo))
+            XCTAssertTrue(zipHasObjectFilament(2, xml: sliceInfo))
+        }
+        if verifyUSBExport {
+            await model.prepareSlicedPackageExport()
+            try success(model)
+            let exported = try XCTUnwrap(model.packageExportRequest)
+            let archive = try StudioStorageZip(url: exported.url)
+            let image = try XCTUnwrap(archive.data("Metadata/plate_1.png", limit: 2 << 20))
+            XCTAssertEqual(exported.x2dPlatePreview, image)
+            if let usbAMSHotend { XCTAssertEqual(exported.x2dHotends, [usbAMSHotend]) }
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(image as CFData, nil))
+            let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(frame.width, 512)
+            XCTAssertEqual(frame.height, 512)
+            let context = try XCTUnwrap(CGContext(data: nil, width: 512, height: 512, bitsPerComponent: 8,
+                bytesPerRow: 2048, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(frame, in: CGRect(x: 0, y: 0, width: 512, height: 512))
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            let solid = stride(from: 3, to: 512 * 512 * 4, by: 4).filter { bytes[$0] > 0 }.count
+            XCTAssertGreaterThan(solid, 1_000, "The preview contains the rendered object")
+            XCTAssertLessThan(solid, 512 * 512, "The preview keeps its transparent background")
+            let expectedMD5 = Insecure.MD5.hash(data: archiveGcode).map { String(format: "%02X", $0) }.joined()
+            let md5 = try XCTUnwrap(archive.data("Metadata/plate_1.gcode.md5", limit: 64))
+            XCTAssertEqual(String(decoding: md5, as: UTF8.self), expectedMD5)
+            let modelSettings = String(decoding: try zipEntry(exported.url, named: "Metadata/model_settings.config"), as: UTF8.self)
+            XCTAssertTrue(modelSettings.contains(#"key="thumbnail_file" value="Metadata/plate_1.png""#))
+            for (key, member) in [("thumbnail_no_light_file", "Metadata/plate_no_light_1.png"),
+                                  ("top_file", "Metadata/top_1.png"),
+                                  ("pick_file", "Metadata/pick_1.png")] {
+                XCTAssertTrue(modelSettings.contains("key=\"\(key)\" value=\"\(member)\""))
+                let variant = try XCTUnwrap(archive.data(member, limit: 2 << 20), member)
+                XCTAssertNotEqual(variant, image, "Each view must be rendered separately")
+                let source = try XCTUnwrap(CGImageSourceCreateWithData(variant as CFData, nil), member)
+                let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil), member)
+                XCTAssertEqual(frame.width, 512, member)
+                XCTAssertEqual(frame.height, 512, member)
+            }
+            XCTAssertFalse(modelSettings.contains(#"key="use_ams""#))
+            XCTAssertFalse(modelSettings.contains(#"key="ams_mapping""#))
+            XCTAssertEqual(try sha256(exported.url), package.archiveSHA256)
+            print("X2D_USB_EXPORT \(package.archiveSHA256) \(package.gcodeSHA256) MD5 \(expectedMD5) preview \(solid) nontransparent pixels")
+        }
+        print("ALL_PRINTERS_SLICE \(code) \(printer.name), \(bed), plate 1, SHA256 \(package.archiveSHA256.prefix(12))")
+    }
+
+    private func zipHasObjectFilament(_ id: Int, xml: String) -> Bool {
+        xml.split(separator: "\n").contains { line in
+            line.contains("<filament id=\"\(id)\"") && line.contains("used_for_object=\"true\"")
+        }
+    }
+
     @MainActor
     func testControllerPreparationUsesVerifiedPackageWithoutPresentingFiles() async throws {
         let root = try storageRoot("controller-package")
@@ -412,6 +618,13 @@ final class StudioPackageModelTests: XCTestCase {
         XCTAssertEqual(model.printPackagePlateNumber, 2)
         XCTAssertNotEqual(first?.url, second?.url)
         XCTAssertEqual(try sliceDirectories(root), slicesBefore, "Print on either plate reuses Slice all")
+
+        await model.prepareSlicedPackageExport(plate: 0); try success(model)
+        let saved = try XCTUnwrap(model.packageExportRequest)
+        XCTAssertEqual(try sha256(saved.url), try XCTUnwrap(first).archiveSHA256)
+        XCTAssertEqual(model.plateLayout.active, 1)
+        XCTAssertEqual(model.preview?.id, shownIdentity)
+        XCTAssertEqual(try sliceDirectories(root), slicesBefore, "Saving uses the chosen plate's cached slice")
     }
 
 
@@ -752,7 +965,7 @@ final class StudioPackageModelTests: XCTestCase {
         let model = StudioModel(autosavePolicy: .immediate, storageRoot: root, backgroundActivity: FakeBackgroundActivity().value)
         await model.start()
         XCTAssertTrue(model.initialized)
-        XCTAssertEqual(model.error, "Slicing stopped when Studio closed. Slice again.")
+        XCTAssertEqual(model.error, "Slicing stopped when Polyform Slicer closed. Slice again.")
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("slice-in-progress").path))
         let again = StudioModel(autosavePolicy: .immediate, storageRoot: root, backgroundActivity: FakeBackgroundActivity().value)
         await again.start()
@@ -863,6 +1076,71 @@ final class StudioPackageModelTests: XCTestCase {
         XCTAssertNil(model.error, model.error ?? "", file: file, line: line)
         if let error = model.error { throw NSError(domain: "StudioPackageModelTests", code: 1, userInfo: [NSLocalizedDescriptionKey: error]) }
     }
+    /// Pass the engine's actual output to the normal senders. The simulated
+    /// printer and Companion only replace the authenticated network boundary.
+    @MainActor
+    private func checkPackagePrintRoutes(_ package: StudioPrintPackage, root: URL, model: String, code: String) async throws {
+        let serial = "01P00A000000001", filename = "stock-slice.gcode.3mf"
+        let hash = StudioRemotePrintPolicy.printerSerialSHA256(serial)
+        let transport = AuthorityGraceTransport()
+        transport.acknowledges = true
+        let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+            endpoints: StudioPrinterMemoryEndpoint(), makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+        defer { device.disconnect() }
+        XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial, accessCode: "fixture", remember: false))
+        let rack = StudioRackPrinter(code: code)
+        if let rack { transport.rackReport(rack) } else { transport.fullReport(model: code) }
+        let deadline = Date().addingTimeInterval(3)
+        while device.phase != .connected && Date() < deadline { await Task.yield() }
+        await settleDeviceIdentityFixture(device)
+
+        let rackInventory = try rack.map { try device.rackPrintFeeds(for: $0) }
+        let feed = try rackInventory.map { try XCTUnwrap($0.feeds.first) }
+        let slot = feed.map { StudioBridgePrintSlot(syncSlot: $0.spool, catalog: ProfileCatalogState()) } ??
+            StudioBridgePrintSlot(amsID: 255, slotID: 0, material: "PLA", color: "#EBEBEB", filamentID: "", extruder: 1)
+        let filament = StudioBridgePrintFilament(index: 0, presetName: "Stock PLA", material: slot.material,
+            filamentID: slot.filamentID, color: slot.color, extruder: slot.extruder, slot: slot)
+        let mapping = StudioBridgePrintPlan.mappingArrays(projectFilamentCount: 1, used: [filament])
+        var review: StudioRackPrintReview?
+        if let rack, let rackInventory, let feed {
+            review = .init(printer: rack, binding: rackInventory.binding, archiveSHA256: package.archiveSHA256, plate: 1,
+                           feeds: [feed], v0: mapping.v0, v1: mapping.v1)
+        }
+        let request = StudioLANPrinter.Request(package: package, taskName: "Stock slice", plateIndex: 1,
+            amsMapping: mapping.v0, amsMapping2: mapping.v1, nozzleMapping: nil, useAMS: rack != nil, bedLeveling: 0,
+            flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false,
+            printerSerialSHA256: hash, printerModel: model, rackPrintReview: review)
+        transport.onProjectCommand = { fields in
+            XCTAssertEqual(fields["param"] as? String, "Metadata/plate_1.gcode", code)
+            XCTAssertEqual(fields["ams_mapping"] as? [Int], mapping.v0, code)
+            XCTAssertEqual(fields["ams_mapping2"] as? [[String: Int]], mapping.v1, code)
+        }
+        let direct = StudioLANPrinter(storageRoot: root.appendingPathComponent("direct"), testUpload: { _, _, _ in filename })
+        try await direct.start(request, device: device)
+        XCTAssertEqual(transport.commands, 1, code)
+        XCTAssertEqual(direct.jobs.last?.commandAccepted, true, code)
+
+        let link = FakeMacLink(lan: .init(enabled: true, helper: "ready", blocking_job_id: nil,
+                                         blocking_state: nil, active: nil, printer_serial_sha256: hash))
+        link.proofSerial = hash
+        link.proofModel = code
+        link.verifiedRack = rack
+        link.fake.onSubmit = { submission in
+            XCTAssertEqual(submission.artifactSHA256, package.archiveSHA256, code)
+            XCTAssertEqual(submission.amsMapping, mapping.v0, code)
+            XCTAssertEqual(submission.amsMapping2, mapping.v1, code)
+            XCTAssertEqual(try submission.body()["rack_review"] != nil, rack != nil, code)
+            return .init(job: .init(job_id: submission.jobID, state: "printing", stage: nil, upload_bytes: nil,
+                                    total_bytes: nil, printer_file: filename, error: nil, acknowledged: false), created: true)
+        }
+        let companion = StudioLANPrinter(storageRoot: root.appendingPathComponent("companion"))
+        try await companion.startViaMac(request, link: link)
+        XCTAssertEqual(link.fake.uploads, 1, code)
+        XCTAssertEqual(link.fake.submits, 1, code)
+        XCTAssertEqual(companion.jobs.last?.state, .printing, code)
+        print("SIM_PACKAGE_START \(code) direct=1 companion=1")
+    }
+
     private func storageRoot(_ label: String) throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("StudioPackageModelTests/\(label)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

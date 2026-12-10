@@ -278,6 +278,34 @@ import XCTest
         store.disconnect()
     }
 
+    func testFleetObservationBindsIdentityAndAgeToTheOriginalStateAndDisconnect() async throws {
+        let receipts = H2CReceiptSource(h2cReceipt(100))
+        let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }), store = fixture.store
+        let a = try XCTUnwrap(StudioMobileFleetInventory.Printer(printerA))
+        let b = try XCTUnwrap(StudioMobileFleetInventory.Printer(printerB))
+        XCTAssertTrue(connect(store, to: printerA, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.first)
+        XCTAssertNil(store.fleetObservation(for: a))
+        transport.emit(.subscribed); transport.emit(.message(fullStatus(progress: 1))); await drainCallbacks()
+        XCTAssertEqual(store.fleetObservation(for: a), .init(id: a.id, state: "printing", age_seconds: 0))
+        XCTAssertNil(store.fleetObservation(for: b))
+        fixture.clock.advance(12); receipts.set(h2cReceipt(112))
+        transport.emit(.message(json(#"{"print":{"command":"push_status","msg":1,"bed_temper":30}}"#)))
+        await drainCallbacks()
+        XCTAssertEqual(store.fleetObservation(for: a), .init(id: a.id, state: "printing", age_seconds: 12))
+        fixture.clock.advance(18)
+        XCTAssertNotEqual(store.fleetObservation(for: a)?.state, "printing")
+        receipts.set(h2cReceipt(130))
+        transport.emit(.failed("lost authenticated printer")); await drainCallbacks()
+        XCTAssertEqual(store.fleetObservation(for: a), .init(id: a.id, state: "offline", age_seconds: 0))
+        XCTAssertNil(store.fleetObservation(for: b))
+        fixture.clock.advance(30)
+        XCTAssertNil(store.fleetObservation(for: a))
+        XCTAssertTrue(connect(store, to: printerB, code: codeB))
+        XCTAssertNil(store.fleetObservation(for: a)); XCTAssertNil(store.fleetObservation(for: b))
+        store.disconnect()
+    }
+
     func testDisplayStatusRequiresSubscribedFullReportAndExpiresWithoutTimerTick() async throws {
         let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
         XCTAssertNil(store.localPrinterStatusForDisplay)
@@ -777,6 +805,21 @@ import XCTest
             makeTransport: { factories += 1; return DeviceStoreTransport() }, modelHistory: fixture.modelHistory)
         restored.enteredForeground(); XCTAssertEqual(factories, 0)
         XCTAssertEqual(restored.phase, .disconnected); XCTAssertTrue(restored.savedAccessCodeAvailable)
+    }
+
+    func testMixedCasePrinterKeepsItsVerifiedIdentityThroughLocalConnectionAndSave() async throws {
+        let fixture = DeviceStoreFixture(), store = fixture.store
+        let target = StudioPrinterEndpoint(name: printerA.name, host: printerA.host, serial: "MixedCaseUnit01")
+        XCTAssertTrue(connect(store, to: target, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.first)
+        XCTAssertEqual(transport.connections.first?.serial, target.serial)
+        transport.emit(.subscribed)
+        transport.emit(.message(fullStatus(progress: 21)))
+        await drainCallbacks()
+        XCTAssertEqual(store.phase, .connected)
+        XCTAssertEqual(try fixture.credentials.savedEndpoint(serial: target.serial), target)
+        XCTAssertFalse(store.canHandOffPrinter)
+        XCTAssertNil(store.handoffPrinter())
     }
 
     func testRememberedManualConnectionRetainsRecoveryEndpoint() async throws {
@@ -2469,6 +2512,123 @@ extension StudioDeviceStoreTests {
         XCTAssertTrue(store.statusIsFresh); XCTAssertNil(store.currentTaskIdentity)
         store.disconnect()
     }
+    private func phoneWarning(job: Int = 37, error: Int = 0x0300_8016, model: String = "O1C2", attr: Int = 0) -> Data {
+        let raw: [String: Any] = ["command": "push_status", "msg": 0, "gcode_state": "PAUSE", "printer_type": model,
+            "job_id": job, "gcode_file": "sample.gcode", "hms": [], "print_error": error, "job_attr": attr]
+        return try! JSONSerialization.data(withJSONObject: ["print": raw])
+    }
+
+    // Report delivery, the identity-history lookup, and the user's response task
+    // finish independently. Wait for the actual event without advancing fixture time.
+    private func waitForPhoneAlertFixture(_ event: String, until ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !ready() {
+            guard ContinuousClock.now < deadline else { throw StudioProblem.message("Timed out waiting for " + event) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testPhoneAlertRejectsClearedReraisedReplacedStaleAndDisconnectedWarnings() async throws {
+        for change in ["cleared", "reraised", "job", "selection", "model", "laser", "expired", "disconnect"] {
+            let receipts = H2CReceiptSource(h2cReceipt(100))
+            let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }), store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed); transport.emit(.message(phoneWarning()))
+            try await waitForPhoneAlertFixture("the initial warning before " + change) { store.currentPhoneAlert != nil }
+            let binding = try XCTUnwrap(store.currentPhoneAlert?.binding)
+            var selected = true
+            let requests = transport.fullStatusRequests
+            let result = Task { try await store.respondToPhoneAlert(.resume, for: binding, isSelected: { selected }) }
+            defer { result.cancel() }
+            try await waitForPhoneAlertFixture("the status refresh before " + change) { transport.fullStatusRequests > requests }
+            XCTAssertTrue(transport.commands.isEmpty, change)
+            fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+            switch change {
+            case "cleared": transport.emit(.message(phoneWarning(error: 0)))
+            case "reraised":
+                transport.emit(.message(json(#"{"print":{"command":"push_status","msg":1,"print_error":0}}"#)))
+                transport.emit(.message(phoneWarning()))
+            case "job": transport.emit(.message(phoneWarning(job: 38)))
+            case "selection": selected = false; transport.emit(.message(phoneWarning()))
+            case "model": transport.emit(.message(phoneWarning(model: "N2S")))
+            case "laser": transport.emit(.message(phoneWarning(attr: 32)))
+            case "expired": fixture.clock.advance(16)
+            default: store.disconnect()
+            }
+            if change != "expired" && change != "disconnect" {
+                try await waitForPhoneAlertFixture("the changed report for " + change) {
+                    store.latestJobObservation?.receipt.receivedUptime == 101
+                }
+            }
+            do { try await result.value; XCTFail(change) } catch { XCTAssertTrue(transport.commands.isEmpty, change) }
+            store.disconnect()
+        }
+    }
+
+    func testPhoneAlertFiltersUnsafeOrUnboundResponses() async throws {
+        let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
+        XCTAssertTrue(connect(store, to: printerA, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.first)
+        transport.emit(.subscribed)
+        let cases: [(Int, [StudioPhoneAlertResponse])] = [(0x0300_8044, []), (0x0300_8003, [.stop]), (0x0300_800A, [.resume])]
+        for (error, replies) in cases {
+            transport.emit(.message(phoneWarning(error: error)))
+            try await waitForPhoneAlertFixture("the warning to filter") { store.currentPhoneAlert?.binding.error == error }
+            XCTAssertEqual(store.phoneAlertResponses, replies)
+        }
+        transport.emit(.message(phoneWarning(job: 0)))
+        try await waitForPhoneAlertFixture("the anonymous job to invalidate the warning") { store.currentPhoneAlert == nil }
+        XCTAssertNil(store.currentPhoneAlert); XCTAssertTrue(transport.commands.isEmpty)
+        store.disconnect()
+    }
+
+    func testPhoneAlertRechecksAndRequiresCorrelatedSuccessOnBothRoutes() async throws {
+        for remote in [false, true] {
+            let receipts = H2CReceiptSource(h2cReceipt(100))
+            let fixture = DeviceStoreFixture(receiptClock: { receipts.read() })
+            fixture.usesRemoteAccess = remote
+            let store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed); transport.emit(.message(phoneWarning()))
+            try await waitForPhoneAlertFixture("the initial job-bound warning") { store.currentPhoneAlert != nil }
+            let binding = try XCTUnwrap(store.currentPhoneAlert?.binding)
+            XCTAssertEqual(store.phoneAlertResponses, [.resume, .stop])
+            let response: StudioPhoneAlertResponse = remote ? .stop : .resume
+            let requests = transport.fullStatusRequests
+            let result = Task { try await store.respondToPhoneAlert(response, for: binding, isSelected: { true }) }
+            defer { result.cancel() }
+            try await waitForPhoneAlertFixture("the response's fresh status request") { transport.fullStatusRequests > requests }
+            XCTAssertTrue(transport.commands.isEmpty)
+            fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+            transport.emit(.message(phoneWarning()))
+            try await waitForPhoneAlertFixture("the command after the fresh report") { !transport.commands.isEmpty }
+            let frame = try XCTUnwrap(transport.commands.first)
+            let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: [String: String]])
+            let sent = try XCTUnwrap(envelope["print"]), seq = try XCTUnwrap(sent["sequence_id"])
+            XCTAssertEqual(sent["command"], response.rawValue); XCTAssertEqual(sent["err"], String(binding.error))
+            XCTAssertEqual(sent["job_id"], "37"); XCTAssertEqual(sent["param"], "reserve")
+            func reply(_ command: String, _ sequence: String, _ result: String) throws -> Data {
+                try JSONSerialization.data(withJSONObject: ["print": ["sequence_id": sequence, "command": command,
+                    "result": result, "job_id": binding.jobID, "err": String(binding.error)]])
+            }
+            transport.emit(.delivery(sequence: seq, acknowledged: true))
+            transport.emit(.message(try reply("pause", seq, "success")))
+            transport.emit(.message(try reply(response.rawValue, "unrelated", "success")))
+            await drainCallbacks()
+            XCTAssertEqual(store.controlCommandInFlight, response.rawValue)
+            transport.emit(.message(try reply(response.rawValue, seq, remote ? "unknown" : "success")))
+            do { try await result.value; XCTAssertFalse(remote) } catch { XCTAssertTrue(remote, error.localizedDescription) }
+            XCTAssertEqual(transport.commands.count, 1)
+            do {
+                try await store.respondToPhoneAlert(response, for: binding, isSelected: { true })
+                XCTFail("Duplicate response")
+            } catch { XCTAssertEqual(transport.commands.count, 1) }
+            store.disconnect()
+        }
+    }
+
     func testStopConfirmationCannotFollowAnotherRunningJobOrAnUnidentifiedReport() async throws {
         let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
         XCTAssertTrue(connect(store, to: printerA, code: codeA))
@@ -2534,13 +2694,624 @@ extension StudioDeviceStoreTests {
 }
 
 extension StudioDeviceStoreTests {
-    private func genericSyncCatalog() -> ProfileCatalogState {
+    func testAllPrinterModelsOnDirectAndCompanionTelemetry() async throws {
+        let cases = StudioPrinterAcceptanceCases.catalog + [("Bambu Lab N8", "N8")]
+        XCTAssertEqual(Set(StudioPrinterAcceptanceCases.catalog.filter { StudioRackPrinter(code: $0.code) == nil }.map(\.model)),
+                       StudioPrinterIdentityPolicy.products)
+        for (model, code) in cases {
+            for remote in [false, true] {
+                let route = remote ? "Companion relay" : "Direct"
+                let context = "\(model) [\(code)] \(route)"
+                let fixture = DeviceStoreFixture(receipt: h2cReceipt(100))
+                fixture.usesRemoteAccess = remote
+                let store = fixture.store
+                XCTAssertTrue(connect(store, to: printerA, code: codeA), context)
+                let transport = try XCTUnwrap(fixture.transports.first)
+                transport.emit(.subscribed)
+                transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": [
+                    "command": "push_status", "msg": 0, "printer_type": code, "gcode_state": "IDLE", "bed_temper": 25
+                ]])))
+                await drainCallbacks()
+                XCTAssertTrue(store.statusIsFresh, context)
+                XCTAssertEqual(store.connectionUsesRemoteAccess, remote, context)
+                XCTAssertEqual(store.snapshot?.printerModel, code, context)
+                XCTAssertEqual(store.reportedSetupModel, model, context)
+                let state: StudioPrinterIdentityPolicy.State = StudioRackPrinter(code: code) != nil ? .unsupported :
+                    (code == "N8" ? .monitoring : .supported)
+                XCTAssertEqual(store.printerIdentity, state, context)
+                if state == .supported { await settleDeviceIdentityFixture(store) }
+                XCTAssertEqual(store.projectPrinterModel, state == .supported ? model : nil, context)
+                XCTAssertNil(store.localPrintAccess(), "A status callback alone cannot qualify FTPS: " + context)
+                XCTAssertThrowsError(try StudioDirectFileSender(device: store), context)
+                XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: genericSyncCatalog()), context)
+                // A non-empty chain represents the already verified session at this
+                // seam. Construct the sender only. Its TLS and transfer code never runs.
+                transport.verifiedCertificateChain = [Data([1])]
+                let sender: StudioDirectFileSender?
+                if !remote && state == .supported {
+                    await waitForPositiveFixtureHistory(store)
+                    sender = try StudioDirectFileSender(device: store)
+                    XCTAssertTrue(sender?.isCurrent() == true, context)
+                } else {
+                    XCTAssertThrowsError(try StudioDirectFileSender(device: store), context)
+                    sender = nil
+                }
+                let spool: [String: Any] = ["id": "255", "tray_type": "PLA", "remain": 0]
+                for field in ["vt_tray", "vir_slot"] {
+                    let spoolValue: Any = field == "vir_slot" ? [spool] : spool
+                    transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": [
+                        "command": "push_status", "msg": 1, field: spoolValue
+                    ]])))
+                    await drainCallbacks()
+                    let reported = try XCTUnwrap(store.snapshot?.externalSpools.first, context)
+                    XCTAssertEqual(reported.externalPhysicalExtruderID, 0, context)
+                    XCTAssertNil(reported.isPresent, context)
+                    XCTAssertNil(reported.remainingPercent, context)
+                    XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: genericSyncCatalog()), context)
+                }
+                if state == .supported {
+                    let conflictingProduct = code == "O1C2" ? "Bambu Lab P1S" : "Bambu Lab H2C"
+                    transport.emit(.message(try JSONSerialization.data(withJSONObject: ["info": [
+                        "command": "get_version", "module": [["name": "ota", "product_name": conflictingProduct]]
+                    ]])))
+                    await drainCallbacks()
+                    XCTAssertNil(store.reportedSetupModel, context)
+                    XCTAssertNil(store.projectPrinterModel, context)
+                    if let sender { XCTAssertFalse(sender.isCurrent(), context) }
+                    transport.emit(.message(Data(#"{"info":{"command":"get_version","module":[{"name":"ota","sw_ver":"01.07.02.00"}]}}"#.utf8)))
+                    await drainCallbacks()
+                    XCTAssertNil(store.reportedSetupModel, context)
+                    XCTAssertNil(store.projectPrinterModel, context)
+                    if let sender { XCTAssertFalse(sender.isCurrent(), context) }
+                }
+                fixture.clock.advance(31)
+                store.checkFreshness()
+                XCTAssertFalse(store.statusIsFresh, context)
+                XCTAssertNil(store.reportedSetupModel, context)
+                if let sender { XCTAssertFalse(sender.isCurrent(), context) }
+                XCTAssertThrowsError(try StudioDirectFileSender(device: store), context)
+                XCTAssertTrue(transport.commands.isEmpty, context)
+                store.disconnect()
+                print("ALL_PRINTERS_STATUS \(code) \(route), identity, external spool isolation and expiry")
+            }
+        }
+    }
+
+    func testAllModelRoutesExerciseLoadedPartialAndExternalOnlyAMS() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = StudioModel(autosavePolicy: .immediate, storageRoot: root)
+        await project.start()
+        XCTAssertNil(project.error)
+
+        for (model, code) in StudioPrinterAcceptanceCases.catalog + [("Bambu Lab N8", "N8")] {
+            let type: Int
+            let binding: Int
+            switch code {
+            case "N1", "N2S": (type, binding) = (2, 0)
+            case "N6": (type, binding) = (3, 14) // Unresolved track switch in the redacted X2D report.
+            case "O1D", "O1E": (type, binding) = (3, 1)
+            case "O1C2", "N7", "N9", "O1S": (type, binding) = (3, 0)
+            default: (type, binding) = (1, 0)
+            }
+            let preset = project.catalog.printers.first { $0.name == model + " 0.4 nozzle" && $0.system == true }
+            let tools = preset?.physicalExtruderMap ?? [0]
+            let loaded: [String: Any] = ["ams_exist_bits": "1", "tray_exist_bits": "8", "ams": [
+                ["id": "0", "info": String(format: "%x%02x", binding, type),
+                 "tray": [["id": "3", "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_color": "FF0000FF"]]]
+            ]]
+            let empty: [String: Any] = ["ams_exist_bits": "0", "tray_exist_bits": "0", "ams": []]
+            let partial = loaded.merging(["tray_exist_bits": "c"]) { _, value in value }
+            for remote in [false, true] {
+                let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)); fixture.usesRemoteAccess = remote
+                let store = fixture.store
+                XCTAssertTrue(connect(store, to: printerA, code: codeA), code)
+                defer { store.disconnect() }
+                let transport = try XCTUnwrap(fixture.transports.first)
+                transport.emit(.subscribed)
+                func report(_ inventory: [String: Any]) async throws {
+                    let fields: [String: Any] = ["command": "push_status", "msg": 0, "gcode_state": "IDLE",
+                        "printer_type": code, "fun": "1000000000000000", "nozzle_diameter": "0.4", "ams": inventory,
+                        "device": ["extruder": ["state": 2, "info": tools.map { ["id": $0] }]],
+                        "vir_slot": [["id": "255", "tray_type": "PLA", "tray_color": "FFFFFFFF"]]]
+                    transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": fields])))
+                    await drainCallbacks()
+                }
+                func inventory() throws -> StudioPrinterSyncInventory {
+                    try store.printerSyncInventory(.filaments, catalog: project.catalog)
+                }
+                let unsupported = code == "N8" || StudioRackPrinter(code: code) != nil
+                let unresolved = code == "N6"
+                try await report(loaded)
+                XCTAssertEqual(store.snapshot?.printerModel, code)
+                XCTAssertEqual(store.connectionUsesRemoteAccess, remote)
+                var mapping = "blocked"
+                if unsupported || unresolved {
+                    XCTAssertThrowsError(try inventory(), code)
+                } else {
+                    let observed = try inventory()
+                    XCTAssertEqual(observed.model, model)
+                    XCTAssertEqual(observed.slots.map(\.id), ["0:3"], code)
+                    XCTAssertEqual(observed.slots.map(\.physicalExtruderID), [binding], code)
+                    XCTAssertEqual(observed.slots.map(\.material), ["PLA"], code)
+                    let expectedLogical = try XCTUnwrap(tools.firstIndex(of: binding), code) + 1
+                    XCTAssertEqual(observed.slots.map(\.logicalExtruder), [expectedLogical], code)
+                    mapping = "0:3:tool\(expectedLogical)"
+                }
+                try await report(partial)
+                // H2C uses its separately qualified inventory parser. Its
+                // partial case is covered by the H2C-specific regression tests.
+                if code != "O1C2" { XCTAssertThrowsError(try inventory(), code) }
+                try await report(empty)
+                if unsupported { XCTAssertThrowsError(try inventory(), code) }
+                else { XCTAssertTrue(try inventory().slots.isEmpty, code) }
+                fixture.clock.advance(31)
+                store.checkFreshness()
+                XCTAssertThrowsError(try inventory(), code)
+                XCTAssertTrue(transport.commands.isEmpty, code)
+                print("SIM_AMS \(code) \(remote ? "companion" : "direct") \(mapping) \(code == "O1C2" ? "separateH2cPartial" : "partialBlocked") \(unsupported ? "inventoryGated" : "externalIsolated") staleBlocked")
+            }
+        }
+    }
+
+    private func genericSyncCatalog(model: String = "Bambu Lab A1 mini", physicalExtruders: [Int] = [0]) -> ProfileCatalogState {
         var state = ProfileCatalogState()
-        state.printers = [StudioPreset(name: "Bambu Lab A1 mini 0.4 nozzle", alias: "", compatible: true,
-            nozzleCount: 1, system: true, printerModel: "Bambu Lab A1 mini", nozzleDiameters: [0.4],
-            nozzleCapabilities: [.init(logicalExtruder: 1, maximumCount: 1, defaultVolumeType: 0,
-                flows: [.init(value: 0, label: "Standard", variant: "Direct Drive Standard")])], physicalExtruderMap: [0])]
+        let capabilities = physicalExtruders.indices.map { index in
+            StudioNozzleCapability(logicalExtruder: index + 1, maximumCount: 1, defaultVolumeType: 0,
+                flows: [.init(value: 0, label: "Standard", variant: "Direct Drive Standard")])
+        }
+        state.printers = [StudioPreset(name: model + " 0.4 nozzle", alias: "", compatible: true,
+            nozzleCount: physicalExtruders.count, system: true, printerModel: model,
+            nozzleDiameters: physicalExtruders.map { _ in 0.4 }, nozzleCapabilities: capabilities,
+            physicalExtruderMap: physicalExtruders)]
         return state
+    }
+
+    func testCapturedX2DSwitchTraysStayVisibleWithoutInventingToolMappingOnEitherRoute() async throws {
+        // Allowlisted fields from ioBroker.bambulab #258. The capture does
+        // not contain an exact printer_type. No model or spool IDs unique
+        // to the reporting installation are carried into the replay.
+        let captured = #"""
+        {"command":"push_status","msg":0,"gcode_state":"FINISH","nozzle_diameter":"0.4","nozzle_type":"HS01",
+         "device":{"extruder":{"state":274,"info":[{"id":0,"stat":0},{"id":1,"stat":0}]},
+                   "nozzle":{"info":[{"id":0,"diameter":0.4,"type":"HS01","stat":0},{"id":1,"diameter":0.4,"type":"HS01","stat":0}]},
+                   "fila_switch":{"in":[-1,-1],"out":[0,1],"stat":0}},
+         "ams":{"ams_exist_bits":"3","tray_exist_bits":"ff","ams":[
+           {"id":"0","info":"10001E03","tray":[{"id":"0","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"545454FF"},
+             {"id":"1","tray_type":"ASA","tray_info_idx":"GFB01","tray_color":"8A949EFF"},
+             {"id":"2","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"FFFFFFFF"},
+             {"id":"3","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"00AE42FF"}]},
+           {"id":"1","info":"11001E01","tray":[{"id":"0","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"FF9016FF"},
+             {"id":"1","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"000000FF"},
+             {"id":"2","tray_type":"TPU-AMS","tray_info_idx":"GFU02","tray_color":"000000FF"},
+             {"id":"3","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"F4EE2AFF"}]}]},
+         "vir_slot":[{"id":"254","tray_type":"","tray_color":"00000000"},{"id":"255","tray_type":"","tray_color":"00000000"}]}
+        """#
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(captured.utf8)) as? [String: Any])
+        var typed = wire
+        typed["printer_type"] = "N6" // Synthetic identity at the test boundary only.
+        let model = "Bambu Lab X2D"
+        let catalog = genericSyncCatalog(model: model, physicalExtruders: [0, 1])
+        for remote in [false, true] {
+            let fixture = DeviceStoreFixture(receipt: h2cReceipt(100))
+            fixture.usesRemoteAccess = remote
+            let store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            defer { store.disconnect() }
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed)
+            transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": wire])))
+            await drainCallbacks()
+            XCTAssertTrue(store.statusIsFresh)
+            XCTAssertEqual(store.connectionUsesRemoteAccess, remote)
+            XCTAssertNil(store.snapshot?.printerModel)
+            XCTAssertEqual(store.snapshot?.ams.map(\.id), ["0", "1"])
+            XCTAssertEqual(store.snapshot?.ams.flatMap(\.trays).filter { $0.isPresent == true }.count, 8)
+            XCTAssertEqual(store.snapshot?.nozzles.map(\.id), [0, 1])
+            XCTAssertEqual(store.snapshot?.nozzles.map(\.diameter), [0.4, 0.4])
+            XCTAssertEqual(store.snapshot?.filamentTrackSwitch?.outputs, [0, 1])
+            XCTAssertEqual(store.snapshot?.externalSpools.map(\.id), ["254", "255"])
+            XCTAssertTrue(store.snapshot?.externalSpools.allSatisfy { $0.isPresent == nil } == true)
+            XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog)) { error in
+                guard case StudioPrinterSyncError.unsupportedModel = error else { return XCTFail("\(error)") }
+            }
+
+            transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": typed])))
+            await drainCallbacks()
+            XCTAssertEqual(store.snapshot?.printerModel, "N6")
+            // The switch is reported, but neither AMS has one fixed physical
+            // nozzle. Neither 0xE unit may inherit a side or become a spool proposal.
+            XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog)) { error in
+                guard case StudioPrinterSyncError.incomplete("AMS nozzle binding") = error else { return XCTFail("\(error)") }
+            }
+            await settleDeviceIdentityFixture(store)
+            XCTAssertEqual(store.projectPrinterModel, "Bambu Lab X2D")
+            XCTAssertTrue(transport.commands.isEmpty)
+            print("X2D_CAPTURE \(remote ? "Companion relay" : "Direct"): eight spools, two switch outputs, no inferred nozzle mapping")
+        }
+    }
+
+    func testA2LBothAMSNamespacesAndExternalOnlyAcrossRoutes() async throws {
+        let name = "Bambu Lab A2L"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = StudioModel(autosavePolicy: .immediate, storageRoot: root)
+        await project.start()
+        XCTAssertNil(project.error)
+        let catalog = project.catalog
+        let preset = try XCTUnwrap(catalog.printers.first { $0.system == true && $0.name == name + " 0.4 nozzle" })
+        XCTAssertEqual(preset.printerModel, name)
+        XCTAssertEqual(preset.nozzleDiameters, [0.4])
+        XCTAssertEqual(preset.physicalExtruderMap, [0])
+
+        // The vendor parser assigns bits 0 and 12 to these units and bits
+        // 2 and 26 to their third trays. The IDs and materials are separate
+        // even though both feed the same physical nozzle. Synthetic report.
+        let pro = #"{"id":"0","info":"40000003","tray":[{"id":"2","tray_type":"PETG","tray_info_idx":"GFG00","tray_color":"000000FF"}]}"#
+        let lite = #"{"id":"16","info":"005","tray":[{"id":"2","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"FF0000FF"}]}"#
+        let report = #"""
+        {"print":{"command":"push_status","msg":0,"printer_type":"N9","gcode_state":"IDLE","nozzle_diameter":"0.4",
+         "ams":INVENTORY,"vir_slot":[{"id":"255","tray_type":"PLA","tray_color":"FFFFFFFF","remain":0}]}}
+        """#
+        let mixed = #"{"ams_exist_bits":"1001","tray_exist_bits":"4000004","ams":[\#(pro),\#(lite)]}"#
+        let alias = lite.replacingOccurrences(of: #""id":"16""#, with: #""id":"17""#)
+        let ambiguous = #"{"ams_exist_bits":"1001","tray_exist_bits":"4000004","ams":[\#(pro),\#(lite),\#(alias)]}"#
+        let externalOnly = #"{"ams_exist_bits":"0","tray_exist_bits":"0","ams":[]}"#
+        for remote in [false, true] {
+            let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)); fixture.usesRemoteAccess = remote
+            let store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            defer { store.disconnect() }
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed)
+            func emitInventory(_ inventory: String) async {
+                transport.emit(.message(Data(report.replacingOccurrences(of: "INVENTORY", with: inventory).utf8)))
+                await drainCallbacks()
+            }
+            await emitInventory(mixed)
+            XCTAssertTrue(store.statusIsFresh)
+            XCTAssertEqual(store.connectionUsesRemoteAccess, remote)
+            XCTAssertEqual(store.snapshot?.printerModel, "N9")
+            XCTAssertEqual(store.snapshot?.ams.map(\.id), ["0", "16"])
+            XCTAssertEqual(store.snapshot?.ams.map(\.typeCode), [3, 5])
+            let spools = try store.printerSyncInventory(.filaments, catalog: catalog)
+            XCTAssertEqual(spools.model, name)
+            XCTAssertEqual(spools.slots.map(\.id), ["0:2", "16:2"])
+            XCTAssertEqual(spools.slots.map(\.material), ["PETG", "PLA"])
+            XCTAssertEqual(spools.slots.map(\.physicalExtruderID), [0, 0])
+            XCTAssertEqual(spools.slots.map(\.logicalExtruder), [1, 1])
+
+            await emitInventory(ambiguous)
+            XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog)) { error in
+                guard case StudioPrinterSyncError.incomplete("AMS and spools") = error else { return XCTFail("\(error)") }
+            }
+            await emitInventory(externalOnly)
+            XCTAssertTrue(try store.printerSyncInventory(.filaments, catalog: catalog).slots.isEmpty)
+            XCTAssertEqual(store.snapshot?.externalSpools.first?.id, "255")
+            XCTAssertNil(store.snapshot?.externalSpools.first?.isPresent)
+            XCTAssertNil(store.snapshot?.externalSpools.first?.remainingPercent)
+            XCTAssertTrue(transport.commands.isEmpty)
+            print("A2L_MIXED \(remote ? "Companion relay" : "Direct"): independent 0:2 and 16:2, alias rejected, external spool isolated")
+        }
+    }
+
+    func testH2FamilyMapsAMSUnitsUsingBundledTopologyOnBothRoutes() async throws {
+        // Allowlisted diagnostics from ha-bambulab #2254. The captured H2D
+        // report has a matching OTA label but omits exact printer_type.
+        let capturedH2D = #"""
+        {"command":"push_status","msg":0,"gcode_state":"IDLE","nozzle_diameter":"0.4","nozzle_type":"HS01",
+         "device":{"extruder":{"state":274,"info":[{"id":0,"stat":0},{"id":1,"stat":0}]},
+                   "nozzle":{"info":[{"id":0,"diameter":0.4,"type":"HS01","stat":0},{"id":1,"diameter":0.4,"type":"HS01","stat":0}]}},
+         "ams":{"ams_exist_bits":"11","tray_exist_bits":"1000f","ams":[
+           {"id":"0","info":"51001103","tray":[{"id":"0","tray_type":"PETG","tray_info_idx":"GFG01","tray_color":"00000000"},
+             {"id":"1","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"0086D6FF"},
+             {"id":"2","tray_type":"PLA","tray_info_idx":"GFA10","tray_color":"AFB1AEFF"},
+             {"id":"3","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"D1D3D5FF"}]},
+           {"id":"128","info":"50002004","tray":[{"id":"0","tray_type":"PLA","tray_info_idx":"GFA01","tray_color":"DE4343FF"}]}]}}
+        """#
+        let h2dVersion = #"{"info":{"command":"get_version","module":[{"name":"ota","hw_ver":"N/A","product_name":"Bambu Lab H2D","sw_ver":"01.04.20.00"},{"name":"n3f/0","hw_ver":"N3F05","sw_ver":"05.00.22.22"},{"name":"n3s/128","hw_ver":"N3S05","sw_ver":"05.00.22.19"}]}}"#
+        // H2D and H2D Pro inherit the same two-extruder physical order.
+        // H2S has a single extruder. These report identities and the H2S
+        // binding values below are synthetic, from the pinned vendor parser.
+        let syntheticH2S = capturedH2D
+            .replacingOccurrences(of: #""state":274,"info":[{"id":0,"stat":0},{"id":1,"stat":0}]"#,
+                                  with: #""state":1,"info":[{"id":0,"stat":0}]"#)
+            .replacingOccurrences(of: #",{"id":1,"diameter":0.4,"type":"HS01","stat":0}"#, with: "")
+            .replacingOccurrences(of: "51001103", with: "51001003")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: root)
+        await model.start()
+        XCTAssertNil(model.error)
+        let catalog = model.catalog
+        let cases = [("O1D", "Bambu Lab H2D", capturedH2D, [1, 0]),
+                     ("O1E", "Bambu Lab H2D Pro", capturedH2D, [1, 0]),
+                     ("O1S", "Bambu Lab H2S", syntheticH2S, [0])]
+        for (code, name, report, physicalMap) in cases {
+            let preset = try XCTUnwrap(catalog.printers.first { $0.system == true && $0.name == name + " 0.4 nozzle" })
+            XCTAssertEqual(preset.printerModel, name)
+            XCTAssertEqual(preset.physicalExtruderMap, physicalMap)
+            XCTAssertEqual(preset.nozzleDiameters, physicalMap.map { _ in 0.4 })
+            let untyped = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(report.utf8)) as? [String: Any])
+            var typed = untyped
+            typed["printer_type"] = code
+            for remote in [false, true] {
+                let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)); fixture.usesRemoteAccess = remote
+                let store = fixture.store
+                XCTAssertTrue(connect(store, to: printerA, code: codeA))
+                defer { store.disconnect() }
+                let transport = try XCTUnwrap(fixture.transports.first)
+                transport.emit(.subscribed)
+                if code == "O1D" {
+                    transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": untyped])))
+                    transport.emit(.message(Data(h2dVersion.utf8)))
+                    await drainCallbacks()
+                    XCTAssertTrue(store.statusIsFresh)
+                    XCTAssertNil(store.snapshot?.printerModel)
+                    XCTAssertEqual(store.snapshot?.productName, name)
+                    XCTAssertEqual(store.snapshot?.ams.flatMap(\.trays).filter { $0.isPresent == true }.count, 5)
+                    XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog)) { error in
+                        guard case StudioPrinterSyncError.unsupportedModel = error else { return XCTFail("\(error)") }
+                    }
+                }
+                transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": typed])))
+                await drainCallbacks()
+                XCTAssertEqual(store.connectionUsesRemoteAccess, remote)
+                XCTAssertEqual(store.snapshot?.printerModel, code)
+                XCTAssertEqual(store.snapshot?.ams.map(\.typeCode), [3, 4])
+                XCTAssertEqual(store.snapshot?.ams.map(\.boundExtruderID), [physicalMap[0], 0])
+                let hardware = try store.printerSyncInventory(.printer, catalog: catalog)
+                XCTAssertEqual(hardware.nozzles.compactMap(\.id), physicalMap.sorted())
+                let spools = try store.printerSyncInventory(.filaments, catalog: catalog)
+                XCTAssertEqual(spools.model, name)
+                XCTAssertEqual(spools.slots.map(\.id), ["0:0", "0:1", "0:2", "0:3", "128:0"])
+                XCTAssertEqual(spools.slots.map(\.physicalExtruderID), [physicalMap[0], physicalMap[0], physicalMap[0], physicalMap[0], 0])
+                XCTAssertEqual(spools.slots.map(\.logicalExtruder), [1, 1, 1, 1, physicalMap.count])
+                XCTAssertEqual(spools.slots.first?.color, "#00000000", "A reported material and ID distinguish a configured tray from a cleared one")
+                XCTAssertEqual(spools.slots.first?.material, "PETG")
+                XCTAssertTrue(transport.commands.isEmpty)
+                print("H2_AMS \(code) \(remote ? "Companion relay" : "Direct"): five spools against bundled \(physicalMap) tool order")
+            }
+        }
+    }
+
+    func testCapturedP1SNeedsAuthenticatedBoardAndKeepsOriginalInventoryReceipt() async throws {
+        let catalog = genericSyncCatalog(model: "Bambu Lab P1S")
+        let productOnly = #"{"info":{"command":"get_version","module":[{"name":"ota","product_name":"Bambu Lab P1S"}]}}"#
+        let wrongBoard = StudioDeviceUIFixture.p1sCapturedVersion.replacingOccurrences(of: "AP04", with: "AP05")
+        for remote in [false, true] {
+            for versionFirst in [false, true] {
+                let receipts = H2CReceiptSource(h2cReceipt(100))
+                let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }); fixture.usesRemoteAccess = remote
+                let store = fixture.store
+                XCTAssertTrue(connect(store, to: printerA, code: codeA))
+                defer { store.disconnect() }
+                let transport = try XCTUnwrap(fixture.transports.first)
+                transport.emit(.subscribed)
+                func emit(_ message: String) async {
+                    transport.emit(.message(Data(message.utf8)))
+                    await drainCallbacks()
+                }
+                if versionFirst {
+                    await emit(StudioDeviceUIFixture.p1sCapturedVersion)
+                    XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+                    fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+                    await emit(StudioDeviceUIFixture.p1sCapturedStatus)
+                } else {
+                    await emit(StudioDeviceUIFixture.p1sCapturedStatus)
+                    for version in [productOnly, wrongBoard] {
+                        await emit(version)
+                        XCTAssertTrue(store.statusIsFresh)
+                        XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+                    }
+                    fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+                    await emit(StudioDeviceUIFixture.p1sCapturedVersion)
+                }
+                XCTAssertEqual(store.connectionUsesRemoteAccess, remote)
+                XCTAssertNil(store.snapshot?.printerModel)
+                let spools = try store.printerSyncInventory(.filaments, catalog: catalog)
+                XCTAssertEqual(spools.model, "Bambu Lab P1S")
+                XCTAssertEqual(spools.slots.map(\.id), ["0:0", "0:1", "0:3"])
+                XCTAssertEqual(spools.slots.map(\.material), ["PETG", "PETG", "PLA"])
+                XCTAssertEqual(spools.slots.map(\.physicalExtruderID), [0, 0, 0])
+                let stamp = versionFirst ? 101.0 : 100.0
+                XCTAssertEqual(store.observedPrinterSyncInventory?.ams?.receipt.receivedUptime, stamp)
+                let delta = StudioDeviceUIFixture.p1sCapturedStatus.replacingOccurrences(of: #""msg":0"#, with: #""msg":1"#)
+                fixture.clock.advance(15); receipts.set(h2cReceipt(116))
+                await emit(delta)
+                XCTAssertEqual(store.observedPrinterSyncInventory?.ams?.receipt.receivedUptime, stamp)
+                fixture.clock.advance(16); receipts.set(h2cReceipt(132))
+                await emit(delta)
+                XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog)) { error in
+                    guard case StudioPrinterSyncError.stale = error else { return XCTFail("\(error)") }
+                }
+                XCTAssertTrue(transport.commands.isEmpty)
+                print("P1S_CAPTURE \(remote ? "Companion relay" : "Direct") \(versionFirst ? "version first" : "status first"): three occupied trays, no delta renewal")
+            }
+        }
+    }
+
+    func testLegacyAMSMappingUsesEachBundledPresetOnBothRoutes() async throws {
+        // Allowlisted status fields from ha-bambulab #1441. This X1 Carbon
+        // capture has no raw printer_type. Its OTA label alone stays unqualified.
+        let capture = #"""
+        {"command":"push_status","msg":0,"gcode_state":"RUNNING","nozzle_diameter":"0.4","nozzle_type":"HX01",
+         "ams":{"ams_exist_bits":"1","tray_exist_bits":"d","ams":[{"id":"0","info":"1003","tray":[
+           {"id":"0","tray_type":"PETG","tray_info_idx":"GFG99","tray_color":"000000FF"},{"id":"1"},
+           {"id":"2","tray_type":"PETG","tray_info_idx":"GFG99","tray_color":"000000FF"},
+           {"id":"3","tray_type":"PETG","tray_info_idx":"GFG02","tray_color":"2850E0FF"}]}]},
+         "vt_tray":{"id":"255","tray_type":"","tray_info_idx":"","tray_color":"00000000","remain":0}}
+        """#
+        let x1Version = #"{"info":{"command":"get_version","module":[{"name":"ota","product_name":"Bambu Lab X1-Carbon","hw_ver":"N/A","sw_ver":"01.09.01.00"}]}}"#
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = StudioModel(autosavePolicy: .immediate, storageRoot: root)
+        await project.start()
+        XCTAssertNil(project.error)
+        let catalog = project.catalog
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(capture.utf8)) as? [String: Any])
+        for code in ["C11", "C12", "BL-P001", "BL-P002", "C13"] {
+            let name = try XCTUnwrap(StudioPrinterAcceptanceCases.catalog.first { $0.code == code }?.model)
+            let preset = try XCTUnwrap(catalog.printers.first { $0.system == true && $0.name == name + " 0.4 nozzle" })
+            XCTAssertEqual(preset.printerModel, name)
+            XCTAssertEqual(preset.physicalExtruderMap, [0])
+            XCTAssertEqual(preset.nozzleDiameters, [0.4])
+            var typed = wire
+            typed["printer_type"] = code // Independent synthetic identity on each route.
+            for remote in [false, true] {
+                let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)); fixture.usesRemoteAccess = remote
+                let store = fixture.store
+                XCTAssertTrue(connect(store, to: printerA, code: codeA))
+                defer { store.disconnect() }
+                let transport = try XCTUnwrap(fixture.transports.first)
+                transport.emit(.subscribed)
+                if code == "BL-P001" {
+                    transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": wire])))
+                    transport.emit(.message(Data(x1Version.utf8)))
+                    await drainCallbacks()
+                    XCTAssertTrue(store.statusIsFresh)
+                    XCTAssertNil(store.snapshot?.printerModel)
+                    XCTAssertEqual(store.snapshot?.productName, "Bambu Lab X1-Carbon")
+                    XCTAssertEqual(store.snapshot?.ams.flatMap(\.trays).filter { $0.isPresent == true }.count, 3)
+                    XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+                }
+                transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": typed])))
+                await drainCallbacks()
+                XCTAssertEqual(store.connectionUsesRemoteAccess, remote)
+                XCTAssertEqual(store.snapshot?.printerModel, code)
+                let spools = try store.printerSyncInventory(.filaments, catalog: catalog)
+                XCTAssertEqual(spools.model, name)
+                XCTAssertEqual(spools.slots.map(\.id), ["0:0", "0:2", "0:3"])
+                XCTAssertEqual(spools.slots.map(\.logicalExtruder), [1, 1, 1])
+                XCTAssertEqual(spools.slots.map(\.physicalExtruderID), [0, 0, 0])
+                XCTAssertNil(store.snapshot?.externalSpools.first?.isPresent)
+                XCTAssertTrue(transport.commands.isEmpty)
+                print("LEGACY_AMS \(code) \(remote ? "Companion relay" : "Direct"): three trays mapped by the bundled single-tool preset")
+            }
+        }
+    }
+
+    func testP2SClearedSpoolCannotBecomeAnUnconfiguredBlackPresetOnEitherRoute() async throws {
+        let model = "Bambu Lab P2S", catalog = genericSyncCatalog(model: model)
+        for remote in [false, true] {
+            let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)); fixture.usesRemoteAccess = remote
+            let store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            defer { store.disconnect() }
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed)
+            transport.emit(.message(StudioDeviceUIFixture.p2sSyncStatus(cleared: true)))
+            await drainCallbacks()
+            XCTAssertTrue(store.statusIsFresh)
+            XCTAssertEqual(store.connectionUsesRemoteAccess, remote)
+            XCTAssertEqual(store.snapshot?.printerModel, "N7")
+            XCTAssertEqual(store.snapshot?.ams.first?.trays.first?.isPresent, true)
+            XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("Project filaments are kept"))
+            }
+            transport.emit(.message(StudioDeviceUIFixture.p2sSyncStatus(cleared: false)))
+            await drainCallbacks()
+            let result = try store.printerSyncInventory(.filaments, catalog: catalog)
+            XCTAssertEqual(result.model, model)
+            XCTAssertEqual(result.slots.map(\.id), ["0:0"])
+            XCTAssertEqual(result.slots.map(\.color), ["#000000FF"])
+            XCTAssertEqual(result.slots.map(\.physicalExtruderID), [0])
+            XCTAssertTrue(transport.commands.isEmpty)
+            print("P2S_TRAY \(remote ? "Companion relay" : "Direct"): cleared spool blocks Sync, configured black spool maps")
+        }
+    }
+
+    func testCapturedA1FamilyReportsThroughDirectAndCompanionTelemetry() async throws {
+        let cases = [
+            ("Bambu Lab A1", "N2S", StudioDeviceUIFixture.a1CapturedStatus,
+             StudioDeviceUIFixture.a1CapturedVersion, ["0:0", "0:1"], ["PLA", "PETG"]),
+            ("Bambu Lab A1 mini", "N1", StudioDeviceUIFixture.a1MiniCapturedStatus,
+             StudioDeviceUIFixture.a1MiniCapturedVersion, ["0:0", "0:1", "0:2", "0:3"], ["PLA", "PLA", "PETG", "PLA"])
+        ]
+        for (model, code, report, version, slots, materials) in cases {
+            for remote in [false, true] {
+                for versionFirst in [false, true] {
+                    let receipts = H2CReceiptSource(h2cReceipt(100))
+                    let fixture = DeviceStoreFixture(receiptClock: { receipts.read() })
+                    fixture.usesRemoteAccess = remote
+                    let store = fixture.store
+                    XCTAssertTrue(connect(store, to: printerA, code: codeA))
+                    let transport = try XCTUnwrap(fixture.transports.first)
+                    defer { store.disconnect() }
+                    transport.emit(.subscribed)
+                    func emit(_ message: String) async {
+                        transport.emit(.message(Data(message.utf8)))
+                        await drainCallbacks()
+                    }
+                    let catalog = genericSyncCatalog(model: model)
+                    if versionFirst {
+                        await emit(version)
+                        XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+                        fixture.clock.advance(1)
+                        receipts.set(h2cReceipt(101))
+                        await emit(report)
+                    } else {
+                        await emit(report)
+                        XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+                        fixture.clock.advance(1)
+                        receipts.set(h2cReceipt(101))
+                        await emit(version)
+                    }
+                    let inventory = try store.printerSyncInventory(.filaments, catalog: catalog)
+                    XCTAssertEqual(store.connectionUsesRemoteAccess, remote)
+                    XCTAssertEqual(inventory.model, model)
+                    XCTAssertEqual(inventory.slots.map(\.id), slots)
+                    XCTAssertEqual(inventory.slots.map(\.material), materials)
+                    XCTAssertTrue(inventory.slots.allSatisfy { $0.physicalExtruderID == 0 && $0.logicalExtruder == 1 })
+                    XCTAssertEqual(try store.printerSyncInventory(.printer, catalog: catalog).legacyNozzleDiameter, 0.4)
+                    XCTAssertEqual(store.observedPrinterSyncInventory?.ams?.receipt.receivedUptime, versionFirst ? 101 : 100)
+                    XCTAssertEqual(store.snapshot?.externalSpools.first?.id, "254")
+                    XCTAssertNil(store.snapshot?.externalSpools.first?.remainingPercent)
+                    XCTAssertNil(store.snapshot?.externalSpools.first?.isPresent)
+                    await settleDeviceIdentityFixture(store)
+                    XCTAssertEqual(store.projectPrinterModel, code == "N2S" && remote ? nil : model)
+                    if code == "N2S" {
+                        XCTAssertEqual(store.printerIdentity, .monitoring)
+                        XCTAssertNotNil(store.identityChangeBlock, "A version-only Direct print must keep other printer commands restricted")
+                        XCTAssertNil(store.reportedSetupModel)
+                    }
+                    fixture.clock.advance(31)
+                    receipts.set(h2cReceipt(132))
+                    await emit(version)
+                    XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+                    XCTAssertTrue(transport.commands.isEmpty)
+                    print("A1_CAPTURE \(code) \(remote ? "Companion relay" : "Direct") \(versionFirst ? "version first" : "status first") \(slots.joined(separator: ","))")
+                }
+            }
+        }
+    }
+
+    func testA1ProjectNameAndHardwareMustAgreeBeforeSync() async throws {
+        let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
+        XCTAssertTrue(connect(store, to: printerA, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.first)
+        defer { store.disconnect() }
+        transport.emit(.subscribed)
+        transport.emit(.message(Data(StudioDeviceUIFixture.a1CapturedStatus.utf8)))
+        let catalog = genericSyncCatalog(model: "Bambu Lab A1")
+        let incomplete = #"{"info":{"command":"get_version","module":[{"name":"ota","project_name":"N2S"},{"name":"esp32","hw_ver":"AP05"}]}}"#
+        let contradictory = incomplete.replacingOccurrences(of: #""hw_ver":"AP05""#, with: #""hw_ver":"AP05","project_name":"N1""#)
+        let wrongBoard = StudioDeviceUIFixture.a1CapturedVersion.replacingOccurrences(of: "AP05", with: "AP00")
+        for reply in [incomplete, contradictory, wrongBoard] {
+            transport.emit(.message(Data(reply.utf8)))
+            await drainCallbacks()
+            XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+            XCTAssertNil(store.projectPrinterModel)
+        }
+        transport.emit(.message(Data(StudioDeviceUIFixture.a1CapturedStatus.utf8)))
+        transport.emit(.message(Data(StudioDeviceUIFixture.a1CapturedVersion.utf8)))
+        await drainCallbacks()
+        XCTAssertEqual(try store.printerSyncInventory(.filaments, catalog: catalog).model, "Bambu Lab A1")
+        XCTAssertTrue(transport.commands.isEmpty)
     }
     private var genericSyncFull: Data {
         Data(#"{"print":{"command":"push_status","msg":0,"printer_type":"N1","gcode_state":"IDLE","nozzle_diameter":"0.4","nozzle_type":"hardened_steel","ams":{"ams_exist_bits":"1","tray_exist_bits":"1","ams":[{"id":"0","tray":[{"id":"0","tray_info_idx":"GFA00","tray_type":"PLA","tray_color":"FF0000FF"}]}]}}}"#.utf8)
@@ -2580,15 +3351,124 @@ extension StudioDeviceStoreTests {
 
 
 extension StudioDeviceStoreTests {
+    func testA1MiniVersionEnablesOnlySameSessionFreshCompleteAMSLiteReview() async throws {
+        let receipts = H2CReceiptSource(h2cReceipt(100))
+        let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }), store = fixture.store
+        let catalog = genericSyncCatalog()
+        let report = StudioDeviceUIFixture.a1MiniAMS
+        let version = StudioDeviceUIFixture.a1MiniVersion
+        func emit(_ text: String, to transport: DeviceStoreTransport) async {
+            transport.emit(.message(Data(text.utf8))); await drainCallbacks()
+        }
+        XCTAssertTrue(connect(store, to: printerA, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.last)
+        defer { store.disconnect() }
+        transport.emit(.subscribed)
+        await emit(report, to: transport)
+        XCTAssertEqual(store.snapshot?.ams.first?.trays.count, 4)
+        XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+        await emit(version, to: transport)
+        let good = try store.printerSyncInventory(.filaments, catalog: catalog)
+        XCTAssertEqual(good.slots.map(\.id), ["0:0", "0:1", "0:2", "0:3"])
+        XCTAssertEqual(good.slots.map(\.logicalExtruder), [1, 1, 1, 1])
+        XCTAssertEqual(good.slots[1].color, "#0086D6FF")
+        XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: ProfileCatalogState()))
+        await emit(#"{"print":{"command":"push_status","msg":1,"ams":{"tray_exist_bits":"7"}}}"#, to: transport)
+        XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+        await emit(report.replacingOccurrences(of: "0086D6FF", with: ""), to: transport)
+        XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+        for model in ["FUTURE", "N2S"] {
+            await emit(report.replacingOccurrences(of: #""msg":0"#, with: #""msg":0,"printer_type":"MODEL""#.replacingOccurrences(of: "MODEL", with: model)), to: transport)
+            XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog)) {
+                XCTAssertTrue($0.localizedDescription.contains("conflicting"))
+            }
+        }
+        await emit(report.replacingOccurrences(of: #""msg":0"#, with: #""msg":0,"printer_type":"N1""#), to: transport)
+        XCTAssertNoThrow(try store.printerSyncInventory(.filaments, catalog: catalog))
+        fixture.clock.advance(31)
+        receipts.set(h2cReceipt(131))
+        await emit(version, to: transport)
+        XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+        XCTAssertTrue(transport.commands.isEmpty)
+        store.disconnect()
+        XCTAssertTrue(connect(store, to: printerB, code: codeB))
+        let other = try XCTUnwrap(fixture.transports.last)
+        other.emit(.subscribed)
+        await emit(report, to: other)
+        await emit(version, to: transport)
+        XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+    }
+
+    func testA1MiniSparseTopologyChangeInvalidatesInventoryBeforeOrAfterVersion() async throws {
+        let report = StudioDeviceUIFixture.a1MiniAMS
+        let version = StudioDeviceUIFixture.a1MiniVersion
+        let topologyChange = #"{"print":{"command":"push_status","msg":1,"flag3":"512"}}"#
+        for versionFirst in [true, false] {
+            let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
+            let catalog = genericSyncCatalog()
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed)
+            func emit(_ text: String) async {
+                transport.emit(.message(Data(text.utf8)))
+                await drainCallbacks()
+            }
+            await emit(report)
+            if versionFirst {
+                await emit(version)
+                XCTAssertEqual(try store.printerSyncInventory(.filaments, catalog: catalog).slots.count, 4)
+            }
+            await emit(topologyChange)
+            if !versionFirst { await emit(version) }
+            XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog))
+            await emit(report)
+            XCTAssertEqual(try store.printerSyncInventory(.filaments, catalog: catalog).slots.count, 4)
+            XCTAssertTrue(transport.commands.isEmpty)
+            store.disconnect()
+        }
+    }
+
+    func testA1MiniVersionConflictSurvivesIncompleteVersionReplies() async throws {
+        let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
+        let catalog = genericSyncCatalog()
+        XCTAssertTrue(connect(store, to: printerA, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.first)
+        defer { store.disconnect() }
+        transport.emit(.subscribed)
+        func emit(_ text: String) async {
+            transport.emit(.message(Data(text.utf8)))
+            await drainCallbacks()
+        }
+        await emit(StudioDeviceUIFixture.sync)
+        for reply in [
+            StudioDeviceUIFixture.a1MiniVersion,
+            #"{"info":{"command":"get_version"}}"#,
+            #"{"info":{"command":"get_version","module":[{"name":"ota","sw_ver":"01.07.02.00"}]}}"#,
+            #"{"info":{"command":"get_version","module":[{"name":"ota","product_name":"Bambu Lab A1 mini"}]}}"#,
+            #"{"info":{"command":"get_version","module":[{"name":"ota","product_name":"Bambu Lab H2C"}]}}"#
+        ] {
+            await emit(reply)
+            XCTAssertEqual(store.observedPrinterSyncInventory?.modelConflict, true, reply)
+            XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog)) {
+                XCTAssertTrue($0.localizedDescription.contains("conflicting"))
+            }
+        }
+        await emit(StudioDeviceUIFixture.a1MiniVersion)
+        XCTAssertEqual(store.observedPrinterSyncInventory?.modelConflict, true)
+        await emit(StudioDeviceUIFixture.a1MiniAMS.replacingOccurrences(of: #""msg":0"#, with: #""msg":0,"printer_type":"N1""#))
+        XCTAssertEqual(try store.printerSyncInventory(.filaments, catalog: catalog).slots.count, 4)
+        XCTAssertTrue(transport.commands.isEmpty)
+    }
+
     func testStaleGenericSyncRetainsReadOnlyRefreshContextWithoutAllowingApply() async throws {
         let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
         XCTAssertTrue(connect(store, to: printerA, code: codeA))
         let transport = try XCTUnwrap(fixture.transports.first)
         transport.emit(.subscribed); transport.emit(.message(genericSyncFull)); await drainCallbacks()
-        let before = try XCTUnwrap(store.printerSyncObservation(catalog: genericSyncCatalog()))
+        let before = try XCTUnwrap(store.printerSyncObservation())
         fixture.clock.advance(31); store.checkFreshness()
         XCTAssertEqual(store.phase, .stale)
-        let context = try XCTUnwrap(store.printerSyncObservation(catalog: genericSyncCatalog()))
+        let context = try XCTUnwrap(store.printerSyncObservation())
         XCTAssertEqual(context.binding, before.binding); XCTAssertEqual(context.generation, before.generation)
         XCTAssertEqual(context.nozzleReceipt, before.nozzleReceipt); XCTAssertEqual(context.amsReceipt, before.amsReceipt)
         XCTAssertThrowsError(try store.printerSyncInventory(.printer, catalog: genericSyncCatalog()))

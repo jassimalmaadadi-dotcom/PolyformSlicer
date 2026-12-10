@@ -92,6 +92,17 @@ final class StudioComputerNWPathEvents: StudioComputerPathEvents, @unchecked Sen
 
 @MainActor final class StudioComputerDiscovery: ObservableObject {
     @Published private(set) var computers: [StudioDiscoveredComputer] = []
+    #if targetEnvironment(simulator)
+    private var simulatedDeparture = false
+    func loseFixtureSession(after digits: Int) {
+        let environment = ProcessInfo.processInfo.environment
+        guard !simulatedDeparture, digits == 3,
+              environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:)) != nil,
+              environment["STUDIO_UI_TEST_PAIRING_DEPARTURE"] == "1" else { return }
+        simulatedDeparture = true
+        computers = []
+    }
+    #endif
     @Published private(set) var message: String?
     private var browser: NWBrowser?
     private var generation = UUID()

@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum StudioCameraSetupAction: Equatable { case view, check }
+enum StudioCameraSetupAction: Equatable { case view, check, connection }
 
 /// Whether the camera needs the owner's setup step. The camera rides on the
 /// printer connection: once the printer is connected on any route (home
@@ -76,8 +76,8 @@ struct StudioCameraSetupSheet: View {
                 : ("Not ready yet", "Open Connection to see what needs attention.", "Connection")
         case .pair:
             return StudioPhoneLaunch.isPhone
-                ? ("Set up camera access", "Set up your printer on Wi-Fi or pair with PolyformSlicer Companion for non-local viewing.", "Connection")
-                : ("Connect your computer", "Open Studio Companion on your computer. Use its existing six-digit pairing code to connect your iPad.", "Connect a computer")
+                ? ("Set up camera access", "Set up your printer on Wi-Fi or pair with Polyform Slicer Companion for non-local viewing.", "Connection")
+                : ("Connect your computer", "Open Polyform Slicer Companion on your computer. Use its existing six-digit pairing code to connect your iPad.", "Connect a computer")
         }
     }
 
@@ -102,16 +102,17 @@ struct StudioCameraSetupSheet: View {
                 }.studioFormRow()
                 if next != .view {
                     Section {
-                        Text("Turn on LAN-only Liveview on the printer and close other camera viewers. For a non-local connection, keep Studio Companion running on your computer.")
+                        Text("Turn on LAN-only Liveview on the printer and close other camera viewers. For a non-local connection, keep Polyform Slicer Companion running on your computer.")
                             .studioFont(.body).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("camera.setup.beforeViewing")
                     } header: { StudioFormHeader("Before viewing") }.studioFormRow()
                 }
-                if next == .view || next == .check {
+                if (next == .view || next == .check) && (StudioPhoneLaunch.isPhone || (canCheck && next != .check)) {
                     Section {
                         DisclosureGroup("Advanced") {
-                            Button("Connection") { showsConnections = true }
-                                .frame(minHeight: StudioSize.minimumTarget)
+                            if StudioPhoneLaunch.isPhone {
+                                Button("Connection") { showsConnections = true }.frame(minHeight: StudioSize.minimumTarget)
+                            }
                             if canCheck, next != .check {
                                 Button("Check camera access once") { request(.check) }
                                     .frame(minHeight: StudioSize.minimumTarget)
@@ -132,7 +133,9 @@ struct StudioCameraSetupSheet: View {
                     .accessibilityIdentifier("camera.setup.done")
             } }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button { next.perform(request: request, connections: { showsConnections = true }) } label: {
+                Button { next.perform(request: request, connections: {
+                    if StudioPhoneLaunch.isPhone { showsConnections = true } else { request(.connection) }
+                }) } label: {
                     Text(copy.action).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, minHeight: StudioSize.minimumTarget)

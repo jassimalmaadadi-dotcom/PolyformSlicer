@@ -1,11 +1,157 @@
 import Synchronization
 import Foundation
 import Security
+import UIKit
 import X509
 import XCTest
 @testable import Studio
 
 @MainActor final class StudioControllerClientTests: XCTestCase {
+    func testTwoSimulatorsPublishIndependentPrinterLists() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let role = env["STUDIO_FLEET_ROLE"] else {
+            throw XCTSkip("Requires the two-device Companion HTTPS test")
+        }
+        let presence = try XCTUnwrap(StudioMobilePresence.current)
+        XCTAssertEqual(role, presence.device.rawValue)
+        let installation = UUID()
+        let certificate = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(env["STUDIO_SMOKE_CERT"])))
+        let config = try StudioControllerConfiguration(address: try XCTUnwrap(env["STUDIO_SMOKE_URL"]),
+            certificate: certificate, fingerprint: try XCTUnwrap(env["STUDIO_SMOKE_PIN"]))
+        let session = URLSessionConfiguration.ephemeral
+        session.httpAdditionalHeaders = ["X-Smoke-Client": role]
+        let api = try StudioControllerClient(configuration: config, token: try XCTUnwrap(env["STUDIO_SMOKE_TOKEN"]),
+                                              sessionConfiguration: session)
+        defer { api.invalidate() }
+        let controller = try await api.status().session_id
+        let run = try XCTUnwrap(env["STUDIO_FLEET_RUN"].flatMap(UUID.init(uuidString:)))
+        func checkpoint(_ phase: Int) async throws {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("fleet-\(run.uuidString)-\(phase)")
+            try Data().write(to: file)
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(180))
+            while !FileManager.default.fileExists(atPath: file.appendingPathExtension("next").path) {
+                if clock.now >= deadline { throw URLError(.timedOut) }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        try await checkpoint(0)
+        typealias Inventory = StudioMobileFleetInventory
+        func printer(_ name: String, _ octet: Int) throws -> Inventory.Printer {
+            let address = "192.168.72." + String(octet)
+            return try XCTUnwrap(Inventory.Printer(.init(name: name, host: address, serial: "FLEETTEST" + String(octet))))
+        }
+        let isPad = role == "ipad"
+        let main = try printer("Main", 10), shared = try printer("Shared", 11)
+        let personal = try printer(isPad ? "Pad printer" : "Phone printer", isPad ? 12 : 13)
+        for phase in 1...4 {
+            let printers: [Inventory.Printer]
+            if isPad && phase >= 3 { printers = [] }
+            else if (isPad && phase >= 2) || phase == 4 { printers = [main, personal] }
+            else { printers = [main, shared, personal] }
+            let selected = printers.isEmpty ? nil : ((phase == 1 && isPad) || (phase == 2 && !isPad) ? shared : personal)
+            let states = printers.filter { $0 != main }.map {
+                Inventory.Observation(id: $0.id, state: $0 == shared ? "idle" : isPad ? "paused" : "printing", age_seconds: 0)
+            }
+            let inventory = Inventory(printers: printers, selected: selected?.id, observations: states)
+            try await api.reportFleet(.init(inventory: inventory, presence: presence, installation: installation,
+                                            controllerSession: controller, revision: phase))
+            try await checkpoint(phase)
+        }
+        if !isPad {
+            let released = FileManager.default.temporaryDirectory.appendingPathComponent("fleet-\(run.uuidString)-ipad-offline")
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(80))
+            while !FileManager.default.fileExists(atPath: released.path) {
+                if clock.now >= deadline { throw URLError(.timedOut) }
+                _ = try await api.status()
+                try await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    func testSharedMacCompanionRecoversBothMobileClients() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let role = env["STUDIO_SMOKE_ROLE"] else {
+            throw XCTSkip("Requires the isolated shared Companion HTTPS harness")
+        }
+        XCTAssertEqual(role, UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone")
+        let runID = try XCTUnwrap(env["STUDIO_SMOKE_RUN"].flatMap(UUID.init(uuidString:)))
+        let controller = try XCTUnwrap(env["STUDIO_SMOKE_CONTROLLER"].flatMap(UUID.init(uuidString:)))
+        let certificate = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(env["STUDIO_SMOKE_CERT"])))
+        let config = try StudioControllerConfiguration(address: try XCTUnwrap(env["STUDIO_SMOKE_URL"]),
+            certificate: certificate, fingerprint: try XCTUnwrap(env["STUDIO_SMOKE_PIN"]))
+        let session = URLSessionConfiguration.ephemeral
+        session.httpAdditionalHeaders = ["X-Smoke-Client": role]
+        let api = try StudioControllerClient(configuration: config, token: try XCTUnwrap(env["STUDIO_SMOKE_TOKEN"]),
+                                             sessionConfiguration: session, readTimeout: 3)
+        defer { api.invalidate() }
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("studio-smoke-\(runID.uuidString).json")
+        let start = ProcessInfo.processInfo.systemUptime
+        var milestones: [String: Double] = [:]
+        func record(_ name: String) throws {
+            milestones[name] = ProcessInfo.processInfo.systemUptime - start
+            try JSONEncoder().encode(milestones).write(to: marker, options: .atomic)
+        }
+
+        var firstPrinter: StudioControllerStatus.Printer?
+        var sessionID: UUID?
+        var subscriptionID: UUID?
+        while ProcessInfo.processInfo.systemUptime - start < 240 {
+            if FileManager.default.fileExists(atPath: marker.appendingPathExtension("pause").path) {
+                if milestones["pausedReading"] == nil { try record("pausedReading") }
+                try await Task.sleep(for: .milliseconds(250))
+                continue
+            }
+            do {
+                let health = try await api.health()
+                XCTAssertTrue(health.ok)
+                XCTAssertEqual(health.controller_id, controller)
+                let status = try await api.status()
+                XCTAssertEqual(status.controller_id, controller)
+                XCTAssertTrue(status.worker.connected)
+                if let sessionID { XCTAssertEqual(status.session_id, sessionID) }
+                if firstPrinter == nil, let printer = status.printer {
+                    XCTAssertEqual(printer.state, "idle")
+                    XCTAssertEqual(printer.identity?.source, "lan_authenticated_mqtt")
+                    XCTAssertEqual(printer.identity?.serial_sha256, env["STUDIO_SMOKE_SERIAL_HASH"])
+                    XCTAssertLessThan(abs(printer.observed_at.timeIntervalSinceNow), 12)
+                    sessionID = status.session_id
+                    subscriptionID = try XCTUnwrap(status.printer_model_subscription?.session_id)
+                    firstPrinter = printer
+                    try record("online")
+                } else if firstPrinter != nil, status.printer == nil, milestones["withoutPrinter"] == nil {
+                    XCTAssertNil(status.printer_model_subscription)
+                    try record("withoutPrinter")
+                } else if milestones["offline"] != nil, milestones["restored"] == nil,
+                          let printer = status.printer, let firstPrinter {
+                    XCTAssertEqual(printer.state, "paused")
+                    XCTAssertEqual(printer.id, firstPrinter.id)
+                    XCTAssertEqual(printer.identity, firstPrinter.identity)
+                    XCTAssertGreaterThan(printer.observed_at, firstPrinter.observed_at)
+                    XCTAssertLessThan(abs(printer.observed_at.timeIntervalSinceNow), 12)
+                    XCTAssertNotEqual(try XCTUnwrap(status.printer_model_subscription?.session_id), subscriptionID)
+                    try record("restored")
+                } else if milestones["pausedReading"] != nil, milestones["resumedReading"] == nil {
+                    XCTAssertEqual(status.printer?.state, "paused")
+                    XCTAssertEqual(status.printer?.identity, firstPrinter?.identity)
+                    try record("resumedReading")
+                } else if milestones["restored"] != nil,
+                          FileManager.default.fileExists(atPath: marker.appendingPathExtension("finish").path) {
+                    XCTAssertEqual(status.printer?.state, "paused")
+                    try record("completed")
+                    return
+                }
+            } catch let error as URLError {
+                guard milestones["withoutPrinter"] != nil, [.cannotConnectToHost, .networkConnectionLost,
+                    .notConnectedToInternet, .timedOut].contains(error.code) else { throw error }
+                if milestones["offline"] == nil { try record("offline") }
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTFail("Timed out after milestones \(milestones.keys.sorted())")
+    }
+
     private func motionConfirmation() -> StudioControllerMotionAcknowledgment {
         let review = StudioControllerMotionReview(job_id: UUID(), kind: .home, created_at: Date(timeIntervalSince1970: 1_792_173_600),
             printer_serial_sha256: String(repeating: "a", count: 64), record_sha256: String(repeating: "b", count: 64),
@@ -370,6 +516,77 @@ import XCTest
         }.value
         XCTAssertEqual(results, [true, true, false, false, false])
     }
+    func testFleetReportUsesAuthenticatedScopedEndpointAndExplicitNullSelection() async throws {
+        let device = try XCTUnwrap(StudioMobilePresence.current)
+        let installation = UUID(), companion = UUID()
+        let printer = try XCTUnwrap(StudioMobileFleetInventory.Printer(.init(name: "Workshop",
+            host: "192.168.1.2", serial: "SYNTHETIC0001")))
+        let report = StudioMobileFleetReport(inventory: .init(printers: [printer], selected: nil, observations: []),
+            presence: device, installation: installation, controllerSession: companion, revision: 7)
+        let api = try client { request in
+            XCTAssertEqual(request.url?.path, "/v1/remote/fleet")
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-controller-token")
+            let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: controllerRequestBody(request)) as? [String: Any])
+            XCTAssertEqual(Set(body.keys), ["schema_version", "installation_id", "controller_session_id", "revision",
+                                            "session_id", "device_class", "printers", "selected_printer_id", "observations"])
+            XCTAssertEqual(body["installation_id"] as? String, installation.uuidString.lowercased())
+            XCTAssertEqual(body["session_id"] as? String, device.session.uuidString.lowercased())
+            XCTAssertEqual(body["controller_session_id"] as? String, companion.uuidString.lowercased())
+            XCTAssertEqual(body["device_class"] as? String, device.device.rawValue)
+            XCTAssertEqual(body["revision"] as? Int, 7)
+            XCTAssertTrue(body["selected_printer_id"] is NSNull)
+            XCTAssertEqual(body["printers"] as? [[String: String]], [["id": printer.id, "name": "Workshop", "host": printer.host]])
+            return (200, Data(#"{"schema_version":1,"accepted":true}"#.utf8))
+        }
+        try await api.reportFleet(report)
+        let old = try client { request in
+            XCTAssertEqual(request.url?.path, "/v1/remote/fleet", "No legacy replacement write")
+            return (404, Data())
+        }
+        do { try await old.reportFleet(report); XCTFail("Missing API must be recognized") }
+        catch StudioControllerError.notFound { }
+    }
+
+    func testMobilePresenceTagsOnlyAuthenticatedHealthAndStatusWithOneEphemeralSession() async throws {
+        let expectedClass = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        let ids = Mutex([String]())
+        let controller = controllerID.uuidString
+        let reportedSession = UUID().uuidString
+        let job = UUID()
+        let handle: @Sendable (URLRequest) throws -> (Int, Data) = { request in
+            let path = try XCTUnwrap(request.url?.path)
+            let kind = request.value(forHTTPHeaderField: "X-Polyform-Device-Class")
+            let session = request.value(forHTTPHeaderField: "X-Polyform-Mobile-Session")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-controller-token")
+            XCTAssertEqual(request.httpMethod, "GET")
+            if path.hasPrefix("/v1/jobs/") {
+                XCTAssertNil(kind)
+                XCTAssertNil(session)
+                return (404, Data())
+            }
+            XCTAssertEqual(kind, expectedClass)
+            let value = try XCTUnwrap(session)
+            XCTAssertEqual(try XCTUnwrap(UUID(uuidString: value)).uuidString.lowercased(), value)
+            ids.withLock { $0.append(value) }
+            if path == "/v1/health" {
+                return (200, try JSONSerialization.data(withJSONObject: ["api_version": 1, "controller_id": controller, "ok": true]))
+            }
+            XCTAssertEqual(path, "/v1/status")
+            return (200, try JSONSerialization.data(withJSONObject: ["api_version": 1, "controller_id": controller,
+                "session_id": reportedSession, "worker": ["connected": false], "capabilities": [:]]))
+        }
+        let first = try client(handle), replacement = try client(handle)
+        defer { first.invalidate(); replacement.invalidate() }
+        _ = try await first.health()
+        _ = try await first.status()
+        _ = try? await first.job(id: job)
+        _ = try await replacement.status()
+        let observed = ids.withLock { $0 }
+        XCTAssertEqual(observed.count, 3)
+        XCTAssertEqual(Set(observed).count, 1, "Changing transports in the same app must keep its presence session")
+    }
+
     func testHealthUsesBearerAndExactV1Path() async throws {
         let id = controllerID.uuidString
         let api = try client { request in

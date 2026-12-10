@@ -55,7 +55,7 @@ enum StudioPrinterActivity {
         }
     }
 
-    private static func reportedActivity(_ snapshot: StudioPrinterSnapshot) -> String? {
+    static func reportedActivity(_ snapshot: StudioPrinterSnapshot) -> String? {
         guard ["PREPARE", "RUNNING", "PAUSE"].contains(snapshot.state ?? ""), let stage = snapshot.stage,
               let text = StudioPrinterStage.name(stage),
               text.caseInsensitiveCompare(StudioDevicePresentation.jobState(snapshot.state)) != .orderedSame else { return nil }

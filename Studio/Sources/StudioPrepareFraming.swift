@@ -39,9 +39,7 @@ enum StudioPrepareFraming {
         let free = StudioPreviewFraming.freeRect(size: size, insets: insets)
         let target = minimum / 2 + maximum / 2
         let radius = max(simd_length(maximum - minimum) / 2, 0.5)
-        let towardEye = SIMD3<Float>(cos(yaw) * cos(pitch), sin(yaw) * cos(pitch), sin(pitch))
-        let right = SIMD3<Float>(-sin(yaw), cos(yaw), 0)
-        let up = simd_cross(towardEye, right)
+        let (towardEye, right, up) = StudioViewportNavigation.orbitBasis(yaw: yaw, pitch: pitch)
         let vertical = tan(fieldOfView / 2) * Float(free.height / size.height) * 0.46
         let horizontal = tan(fieldOfView / 2) * ratio * Float(free.width / size.width) * 0.72
         var distance = max(radius + 0.1, 2)

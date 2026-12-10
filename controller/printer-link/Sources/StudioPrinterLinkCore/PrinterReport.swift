@@ -8,6 +8,7 @@ struct PrinterReportState {
     /// StudioLANPrint.swift:85.
     static let idleStates: Set<String> = ["IDLE", "FINISH", "FAILED"]
     static let externalIDs = [254, 255]
+    static let a1Models: Set<String> = ["N1", "N2S"]
 
     private(set) var print: [String: Any] = [:]
     /// Monotonic receipt time of the newest push_status report.
@@ -17,12 +18,105 @@ struct PrinterReportState {
     /// newest report of this session that carried it. The merged value alone
     /// cannot say whether a field is current evidence or left over.
     private(set) var carriedBy: [String: Int] = [:]
+    private(set) var a1FullModel: String?
+    private(set) var a1StartReport: (taskID: String, state: WatchState)?
+    private(set) var a1FullStatus: (code: String?, count: Int, receipt: Double, idle: Bool)?
+    private(set) var a1VersionModel: String?
+    private(set) var a1VersionChecked = false
+    private(set) var a1IdentityConflict = false
+    private var a1LastExplicitModel: String?
+    private(set) var rackFull: (count: Int, receipt: Double, fields: [String: Any])?
+    private(set) var lastRackFullCount = 0
+    private(set) var rackSeen = false
+    private(set) var rackIdle = false
+    private var lastRackIdentity: String?
+    private var rackConflict = false
 
     mutating func apply(_ report: [String: Any], at receipt: Double) {
         Self.merge(&print, report)
         lastReportAt = receipt
         reportCount += 1
         for key in report.keys { carriedBy[key] = reportCount }
+        a1StartReport = nil
+        guard report["result"] == nil else { return }
+        let kind = report["msg"] == nil ? 0 : (report["msg"] as? NSNumber).flatMap { Self.integer($0) }
+        if kind == 0 || kind == 1 { observeRack(report, full: kind == 0, receipt: receipt) }
+        if kind == 0 {
+            let code = report["printer_type"] as? String
+            a1FullModel = code.flatMap { Self.a1Models.contains($0) ? $0 : nil }
+            a1FullStatus = (code, reportCount, receipt, Self.idleStates.contains((report["gcode_state"] as? String ?? "").uppercased()))
+        } else if kind == 1, let model = report["printer_type"], model as? String != a1FullModel {
+            a1FullModel = nil
+        }
+        if (kind == 0 || kind == 1), let raw = report["printer_type"] {
+            let code = raw as? String
+            if code == nil || a1LastExplicitModel.map({ $0 != code }) == true ||
+                a1VersionModel.map({ $0 != code }) == true { a1IdentityConflict = true }
+            a1LastExplicitModel = code
+        }
+        guard kind == 0 || kind == 1, let taskID = Self.a1TaskID(report["subtask_id"]) else { return }
+        switch (report["gcode_state"] as? String)?.uppercased() {
+        case "PREPARE", "SLICING": a1StartReport = (taskID, .preparing)
+        case "RUNNING": a1StartReport = (taskID, .printing)
+        default: break
+        }
+    }
+
+    mutating func requestA1Version() {
+        a1VersionChecked = false
+    }
+
+    mutating func observeA1Version(_ info: [String: Any]) {
+        a1VersionChecked = true
+        guard let model = Self.versionModel(info),
+              a1VersionModel == nil || a1VersionModel == model,
+              a1LastExplicitModel == nil || a1LastExplicitModel == model else {
+            a1IdentityConflict = true
+            return
+        }
+        a1VersionModel = model
+    }
+
+    private static func versionModel(_ info: [String: Any]) -> String? {
+        guard info["result"] == nil || info["result"] as? String == "success",
+              let modules = info["module"] as? [[String: Any]] else { return nil }
+        let ota = modules.filter { $0["name"] as? String == "ota" }
+        let boards = modules.filter { $0["name"] as? String == "esp32" }
+        guard ota.count == 1, boards.count == 1, boards[0]["hw_ver"] as? String == "AP05" else { return nil }
+        let product = ota[0]["product_name"] as? String
+        guard ota[0]["product_name"] == nil || product != nil else { return nil }
+        let rawProjects = (ota + boards).compactMap { $0["project_name"] }
+        let projects = rawProjects.compactMap { $0 as? String }
+        guard rawProjects.count == projects.count else { return nil }
+        if product == "Bambu Lab A1 mini", projects.allSatisfy({ $0 == "N1" }) { return "N1" }
+        if projects == ["N2S", "N2S"], product == nil || product == "Bambu Lab A1" { return "N2S" }
+        return nil
+    }
+
+    private mutating func observeRack(_ report: [String: Any], full: Bool, receipt: Double) {
+        let model = RackPrintModel(code: report["printer_type"] as? String)
+        let device = report["device"] as? [String: Any]
+        let holder = device?["holder"] as? [String: Any]
+        let flags = RackPrintReview.integer(holder?["info2"])
+        if model != nil || flags.map({ [2, 4].contains($0 & 30) }) == true { rackSeen = true }
+        if report["printer_type"] != nil {
+            let identity = model?.rawValue ?? report["printer_type"] as? String
+            if let previous = lastRackIdentity, previous != identity { rackConflict = true }
+            lastRackIdentity = identity
+        }
+        if let state = report["gcode_state"] as? String {
+            rackIdle = Self.idleStates.contains(state.uppercased())
+        } else if full || report["gcode_state"] != nil {
+            rackIdle = false
+        }
+        if full {
+            lastRackFullCount = reportCount
+            rackFull = model != nil && report["gcode_state"] != nil && !rackConflict
+                ? (reportCount, receipt, report) : nil
+        } else if rackConflict || report["ams"] != nil || report["device"] != nil &&
+                    (device == nil || ["holder", "nozzle", "extruder"].contains(where: { device?[$0] != nil })) {
+            rackFull = nil
+        }
     }
 
     /// Whether a report after the first `count` reports of this session
@@ -55,6 +149,13 @@ struct PrinterReportState {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
               !["f", "d"].contains(String(cString: number.objCType)) else { return nil }
         return number.intValue
+    }
+
+    static func a1TaskID(_ value: Any?) -> String? {
+        guard let number = integer(value), (1...Int(Int32.max)).contains(number) else { return nil }
+        let id = String(number)
+        if let raw = value as? String, raw != id { return nil }
+        return id
     }
 
     private static func idText(_ value: Any?) -> String? {

@@ -17,7 +17,7 @@ from .storage import DEFAULT_STORAGE_BUDGET, DEFAULT_FREE_SPACE_RESERVE, Storage
 from .supervisor import SupervisorError, WorkerProcess, WorkerSupervisor
 from .bambu_bridge import BambuBridge, BambuBridgeConfigError, parse_config as parse_bambu_bridge_config
 from .bridge_print import BridgePrintJobs
-from .lan_print import LanPrintError, LanPrintJobs
+from .lan_print import LanPrintError, LanPrintJobs, RACK_REVIEW_HELPER_VERSION
 from .printer_storage import PrinterStorageOperations, PrinterStorageError
 from .printer_link import PrinterLink, PrinterLinkConfigError, launch_config as lan_print_launch_config, parse_config as parse_lan_print_config
 
@@ -159,13 +159,30 @@ def start_lan_print(service, worker):
                            artifacts_root=service.artifacts.resolve())
     serial_sha256 = (hashlib.sha256(worker["expectedPrinterSerial"].encode()).hexdigest()
                      if isinstance(worker.get("expectedPrinterSerial"), str) else None)
+
+    def versioned_helper():
+        return link is not None and getattr(link, "snapshot", lambda: {})().get("version") == RACK_REVIEW_HELPER_VERSION
+
+    def a1_version_model():
+        if versioned_helper():
+            return service.lan_a1_version_printer_type(serial_sha256)
+        return None
+
+    def print_model_block():
+        if versioned_helper():
+            return service.model_write_block(serial_sha256, a1_project=True)
+        return service.model_write_block(serial_sha256)
+
     try:
         jobs = LanPrintJobs(service.root / "lan-prints.sqlite3", link, enabled=config["enabled"],
                             artifact_lookup=service.lan_print_artifact,
-                            fence=lambda: service.model_write_block(serial_sha256) or service.lan_print_fence(serial_sha256),
+                            fence=lambda: print_model_block() or service.lan_print_fence(serial_sha256),
                             controller_id=service.controller_id, session_id=service.session_id,
                             printer_serial_sha256=serial_sha256,
-                            mutation_fence=lambda: service.model_write_block(serial_sha256))
+                            mutation_fence=print_model_block,
+                            rack_printer_model=lambda: service.lan_rack_printer_model(serial_sha256),
+                            rack_fence=lambda: service.lan_print_fence(serial_sha256),
+                            a1_version_printer_type=a1_version_model)
     except LanPrintError:
         raise ControllerError("private_database_required") from None
     service.lan_print = jobs

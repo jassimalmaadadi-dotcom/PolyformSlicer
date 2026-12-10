@@ -214,7 +214,7 @@ struct StudioProjectHistorySheet: View {
                         .accessibilityIdentifier("history.save")
                     Toggle("Show other projects", isOn: $showAllProjects)
                 } footer: {
-                    Text("Studio keeps your automatic and saved versions until you decide what to remove.")
+                    Text("Polyform Slicer keeps your automatic and saved versions until you decide what to remove.")
                 }
                 if let issue { Text(issue).foregroundStyle(StudioColor.dangerText) }
                 if visible.isEmpty {

@@ -6,17 +6,12 @@ import XCTest
 
 private actor BlockingSyntheticUpload {
     private var continuation: CheckedContinuation<String, Error>?
-    private var startWaiter: CheckedContinuation<Void, Never>?
     private var started = false
     func upload() async throws -> String {
-        started = true; startWaiter?.resume(); startWaiter = nil
+        started = true
         return try await withCheckedThrowingContinuation { continuation = $0 }
     }
     func didStart() -> Bool { started }
-    func waitUntilStarted() async {
-        if started { return }
-        await withCheckedContinuation { startWaiter = $0 }
-    }
     func finish() { continuation?.resume(returning: "native-fixture.gcode.3mf"); continuation = nil }
 }
 
@@ -450,6 +445,272 @@ private actor BlockingSyntheticUpload {
         XCTAssertTrue(StudioLANPrinter.backgroundExpiredText.contains("wasn't sent"))
     }
 
+    func testExactProjectPrinterCanStartDirectlyWithoutHardwareQualification() async throws {
+        let (root, package) = try makePackage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (model, code) in StudioPrinterAcceptanceCases.catalog where StudioRackPrinter(code: code) == nil {
+            let printer = StudioLANPrinter(storageRoot: root.appendingPathComponent(code),
+                testUpload: { _, _, _ in "model-start-fixture.gcode.3mf" })
+            let transport = AuthorityGraceTransport()
+            transport.acknowledges = true
+            let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+                endpoints: StudioPrinterMemoryEndpoint(), makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+            defer { device.disconnect() }
+            XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial,
+                                         accessCode: "fixture", remember: false), code)
+            transport.fullReport(model: code)
+            let deadline = Date().addingTimeInterval(3)
+            while device.phase != .connected && Date() < deadline { await Task.yield() }
+            await settleDeviceIdentityFixture(device)
+            var request = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1,
+                amsMapping: [], amsMapping2: [], nozzleMapping: nil, useAMS: false,
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false,
+                printerSerialSHA256: StudioRemotePrintPolicy.printerSerialSHA256(serial), printerModel: model)
+            request.printerModel = model == "Bambu Lab A1" ? "Bambu Lab A1 mini" : "Bambu Lab A1"
+            do {
+                try await printer.start(request, device: device)
+                XCTFail("Mismatched Direct start: " + code)
+            } catch StudioLANPrintError.otherLedger(let message) {
+                XCTAssertTrue(message.contains("Choose it in Prepare"))
+            }
+            request.printerModel = model
+            XCTAssertEqual(transport.commands, 0, code)
+            XCTAssertTrue(printer.jobs.isEmpty, code)
+            try await printer.start(request, device: device)
+            XCTAssertEqual(transport.commands, 1, code)
+            XCTAssertEqual(printer.jobs.last?.commandAccepted, true, code)
+            print("SIM_START \(code) direct acknowledged onePublish")
+        }
+    }
+
+    func testUnknownAndUnsupportedIdentitiesNeverUploadDirectly() async throws {
+        let (root, package) = try makePackage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let printer = StudioLANPrinter(storageRoot: root, testUpload: { _, _, _ in
+            XCTFail("An unknown or unsupported identity reached the upload")
+            throw StudioLANCommandError.unsupportedTopology
+        })
+        for code in ["N10", "N8", "FUTURE"] {
+            let transport = AuthorityGraceTransport()
+            let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+                endpoints: StudioPrinterMemoryEndpoint(), makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+            defer { device.disconnect() }
+            XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial,
+                                         accessCode: "fixture", remember: false))
+            transport.fullReport(model: code)
+            let deadline = Date().addingTimeInterval(3)
+            while device.phase != .connected && Date() < deadline { await Task.yield() }
+            await settleDeviceIdentityFixture(device)
+            let request = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1,
+                amsMapping: [], amsMapping2: [], nozzleMapping: nil, useAMS: false,
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false,
+                printerModel: "Bambu Lab A1 mini")
+            transport.unsolicitedProjectReply(result: "success")
+            do {
+                try await printer.start(request, device: device)
+                XCTFail("Unknown or unsupported Direct start: " + code)
+            } catch StudioLANCommandError.identityMonitoring {}
+            XCTAssertEqual(transport.commands, 0, code)
+            XCTAssertTrue(printer.jobs.isEmpty, code)
+        }
+    }
+
+    func testRackStartRequiresExactSlotAndKeepsGeneralMutationRestricted() async throws {
+        for (model, changesDuringUpload) in [(StudioRackPrinter.h3c, false), (.p3c, false), (.p3c, true)] {
+            let (root, package) = try makePackage()
+            let transport = AuthorityGraceTransport()
+            transport.acknowledges = true
+            let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+                endpoints: StudioPrinterMemoryEndpoint(), makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+            defer { device.disconnect(); try? FileManager.default.removeItem(at: root) }
+            let upload = BlockingSyntheticUpload()
+            let printer = StudioLANPrinter(storageRoot: root, testUpload: { _, _, _ in try await upload.upload() })
+            XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial,
+                                         accessCode: "fixture", remember: false))
+            transport.rackReport(model)
+            let connectedBy = Date().addingTimeInterval(3)
+            while device.phase != .connected && Date() < connectedBy { await Task.yield() }
+            await settleDeviceIdentityFixture(device)
+            XCTAssertNotNil(device.identityChangeBlock)
+            let rack = try device.rackPrintFeeds(for: model)
+            let feed = try XCTUnwrap(rack.feeds.first, model.name)
+            let tray = model.trayBase + 2
+            let station = model == .h3c ? 32 : 33
+            let mapping = [["ams_id": station, "slot_id": 2]]
+            XCTAssertEqual(feed.spool.id, "\(station):2")
+            XCTAssertEqual(feed.spool.legacyTrayID, tray)
+            XCTAssertEqual(feed.nozzleDiameter, 0.4)
+            let review = StudioRackPrintReview(printer: model, binding: rack.binding, archiveSHA256: package.archiveSHA256,
+                plate: 1, feeds: [feed], v0: [tray], v1: mapping)
+            let request = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1,
+                amsMapping: [tray], amsMapping2: mapping, nozzleMapping: nil, useAMS: true,
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false,
+                printerSerialSHA256: rack.binding.deviceKey, printerModel: model.model, rackPrintReview: review)
+            var wrong = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1,
+                amsMapping: [tray], amsMapping2: [["ams_id": station, "slot_id": 1]], nozzleMapping: nil, useAMS: true,
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false,
+                printerSerialSHA256: rack.binding.deviceKey, printerModel: model.model, rackPrintReview: review)
+            do {
+                try await printer.start(wrong, device: device)
+                XCTFail("A different rack slot must be rejected before upload")
+            } catch StudioLANPrintError.otherLedger {}
+            wrong.rackPrintReview = nil
+            do {
+                try await printer.start(wrong, device: device)
+                XCTFail("A rack print must prove its mapping")
+            } catch StudioLANCommandError.identityMonitoring {}
+            XCTAssertTrue(printer.jobs.isEmpty)
+            XCTAssertEqual(transport.commands, 0)
+            let send = Task { try await printer.start(request, device: device) }
+            let uploadDeadline = Date().addingTimeInterval(5)
+            while !(await upload.didStart()) && Date() < uploadDeadline { await Task.yield() }
+            guard await upload.didStart() else {
+                send.cancel()
+                XCTFail("Expected approved synthetic upload on " + model.name)
+                return
+            }
+            if changesDuringUpload {
+                transport.rackReport(model, compatible: false)
+                let changeDeadline = Date().addingTimeInterval(3)
+                while device.matchesRackPrintReview(review) && Date() < changeDeadline { await Task.yield() }
+                XCTAssertFalse(device.matchesRackPrintReview(review))
+            }
+            await upload.finish()
+            try await send.value
+            XCTAssertEqual(transport.commands, changesDuringUpload ? 0 : 1)
+            XCTAssertEqual(printer.jobs.last?.commandAccepted, !changesDuringUpload)
+            XCTAssertNotNil(device.identityChangeBlock)
+        }
+    }
+
+    func testA1MiniWithoutCommandReplyRequiresTheNewLocalTaskToStart() async throws {
+        for scenario in ["running", "versionOnlyA1", "different", "preparedThenDifferent"] {
+            let versionOnly = scenario == "versionOnlyA1"
+            let expectingPrint = scenario == "running" || versionOnly
+            let (root, package) = try makePackage()
+            let transport = AuthorityGraceTransport()
+            transport.acknowledges = true
+            transport.projectReply = { _ in nil }
+            transport.onProjectCommand = { fields in
+                XCTAssertEqual(fields["url"] as? String, "ftp://a1-mini-start.gcode.3mf")
+                XCTAssertEqual(fields["param"] as? String, "Metadata/plate_1.gcode")
+                let taskID = fields["subtask_id"] as? String
+                XCTAssertTrue(taskID.flatMap(Int32.init).map { $0 > 0 } == true)
+                XCTAssertEqual(fields["task_id"] as? String, taskID)
+                XCTAssertEqual(fields["project_id"] as? String, taskID)
+                if scenario == "preparedThenDifferent" {
+                    transport.fullReport(state: "PREPARE", file: "a1-mini-start.gcode.3mf", model: "N1", subtaskID: taskID)
+                }
+                transport.fullReport(state: "RUNNING", file: "a1-mini-start.gcode.3mf",
+                                     model: versionOnly ? "N2S" : "N1", subtaskID: expectingPrint ? taskID : "0")
+            }
+            let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+                endpoints: StudioPrinterMemoryEndpoint(), makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+            defer {
+                transport.onProjectCommand = nil
+                device.disconnect()
+                try? FileManager.default.removeItem(at: root)
+            }
+            let printer = StudioLANPrinter(storageRoot: root, testUpload: { _, _, _ in "a1-mini-start.gcode.3mf" },
+                                           printerReplyTimeout: 0.2)
+            XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial,
+                                         accessCode: "fixture", remember: false))
+            if versionOnly { transport.versionOnlyA1Report() } else { transport.fullReport(model: "N1") }
+            let connectedBy = Date().addingTimeInterval(3)
+            while device.phase != .connected && Date() < connectedBy { await Task.yield() }
+            await settleDeviceIdentityFixture(device)
+            if versionOnly {
+                XCTAssertEqual(device.directVersionA1ProjectModel, "Bambu Lab A1")
+                XCTAssertNotNil(device.identityChangeBlock)
+            }
+            let request = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1,
+                amsMapping: [2], amsMapping2: [["ams_id": 0, "slot_id": 2]], nozzleMapping: nil, useAMS: true,
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false,
+                printerSerialSHA256: StudioRemotePrintPolicy.printerSerialSHA256(serial),
+                printerModel: versionOnly ? "Bambu Lab A1" : "Bambu Lab A1 mini")
+            try await printer.start(request, device: device)
+            if expectingPrint {
+                let runningBy = Date().addingTimeInterval(4)
+                while printer.jobs.last?.state != .printing && Date() < runningBy { await Task.yield() }
+                XCTAssertEqual(printer.jobs.last?.state, .printing)
+                XCTAssertEqual(printer.jobs.last?.commandAccepted, true)
+            } else if scenario == "preparedThenDifferent" {
+                try await Task.sleep(for: .seconds(2.2))
+                XCTAssertEqual(printer.jobs.last?.state, .sent, "A matching PREPARE cannot attribute another task's RUNNING")
+                XCTAssertEqual(printer.jobs.last?.commandAccepted, true)
+            } else {
+                try await Task.sleep(for: .milliseconds(1200))
+                XCTAssertEqual(printer.jobs.last?.state, .sending)
+                XCTAssertEqual(printer.jobs.last?.commandAccepted, false)
+                XCTAssertEqual(printer.jobs.last?.reason, "Waiting for the printer to report this job.")
+                do {
+                    try await printer.start(request, device: device)
+                    XCTFail("An unconfirmed job must keep the print gate closed")
+                } catch StudioLANPrintError.busy {}
+            }
+            XCTAssertEqual(transport.commands, 1)
+        }
+    }
+
+    func testDirectStartRequiresMatchingUnambiguousAcknowledgementAndNeverResends() async throws {
+        for scenario in ["accepted", "refusal", "malformedCode", "absent", "wrongSequence", "commandless"] {
+            let (root, package) = try makePackage()
+            let transport = AuthorityGraceTransport()
+            transport.acknowledges = true
+            transport.projectReply = { sequence in
+                switch scenario {
+                case "accepted": return ["command": "project_file", "sequence_id": sequence, "result": "success"]
+                case "refusal": return ["command": "project_file", "sequence_id": sequence, "result": "fail", "err_code": 175]
+                case "malformedCode": return ["command": "project_file", "sequence_id": sequence, "result": "success", "err_code": false]
+                case "wrongSequence": return ["command": "project_file", "sequence_id": "999", "result": "success"]
+                case "commandless": return ["sequence_id": sequence, "result": "success"]
+                default: return nil
+                }
+            }
+            let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+                makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+            defer { device.disconnect(); try? FileManager.default.removeItem(at: root) }
+            let printer = StudioLANPrinter(storageRoot: root, testUpload: { _, _, _ in "native-ack-fixture.gcode.3mf" })
+            XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial,
+                                         accessCode: "fixture", remember: false))
+            transport.fullReport(model: "O1C2")
+            let connectedBy = Date().addingTimeInterval(3)
+            while device.phase != .connected && Date() < connectedBy { await Task.yield() }
+            await settleDeviceIdentityFixture(device)
+            let request = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1,
+                amsMapping: [], amsMapping2: [], nozzleMapping: [], useAMS: false,
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false, printerModel: "Bambu Lab H2C")
+            let start = Task { try await printer.start(request, device: device) }
+            if ["absent", "wrongSequence", "commandless"].contains(scenario) {
+                let sentBy = Date().addingTimeInterval(3)
+                while transport.commands == 0 && Date() < sentBy { await Task.yield() }
+                for _ in 0..<100 { await Task.yield() }
+                XCTAssertEqual(printer.jobs.last?.state, .sending, scenario)
+                device.disconnect()
+            }
+            try await start.value
+            if scenario == "accepted" {
+                XCTAssertEqual(printer.jobs.last?.commandAccepted, true)
+                XCTAssertNotNil(printer.watchingJob)
+                transport.fullReport(state: "RUNNING", file: "other.gcode.3mf", model: "O1C2")
+                for _ in 0..<100 { await Task.yield() }
+                XCTAssertNotEqual(printer.jobs.last?.state, .printing)
+                transport.fullReport(state: "RUNNING", file: "native-ack-fixture.gcode.3mf", model: "O1C2")
+                let runningBy = Date().addingTimeInterval(3)
+                while printer.jobs.last?.state != .printing && Date() < runningBy { await Task.yield() }
+                XCTAssertEqual(printer.jobs.last?.state, .printing)
+                XCTAssertEqual(transport.commands, 1)
+                print("SIM_START O1C2 direct accepted matchingJob onePublish")
+                continue
+            }
+            XCTAssertEqual(printer.jobs.last?.state, scenario == "refusal" ? .failed : .uncertain, scenario)
+            XCTAssertNotEqual(printer.jobs.last?.commandAccepted, true, scenario)
+            XCTAssertEqual(transport.commands, 1, scenario)
+            XCTAssertNil(printer.watchingJob)
+            print("SIM_START O1C2 direct \(scenario) \(scenario == "refusal" ? "failed" : "uncertain") onePublish")
+        }
+    }
+
     func testBackgroundUploadFinalCommandRequiresFreshFullReport() async throws {
         for scenario in ["noFull", "freshFull", "freshWatch", "sessionEnded", "foregroundWithoutFull"] {
             let fresh = scenario == "freshFull" || scenario == "freshWatch"
@@ -463,20 +724,26 @@ private actor BlockingSyntheticUpload {
                 testUpload: { _, _, _ in try await gate.upload() })
             XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial,
                                          accessCode: "fixture", remember: false))
-            transport.fullReport()
+            transport.fullReport(model: "O1C2")
             let deadline = Date().addingTimeInterval(8)
             while device.phase != .connected && Date() < deadline { await Task.yield() }
             XCTAssertEqual(device.phase, .connected)
             await settleDeviceIdentityFixture(device)
             let request = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1,
                 amsMapping: [], amsMapping2: [], nozzleMapping: [], useAMS: false,
-                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false)
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false, printerModel: "Bambu Lab H2C")
             let send = Task { try await printer.start(request, device: device) }
-            await gate.waitUntilStarted()
+            let uploadDeadline = Date().addingTimeInterval(8)
+            while !(await gate.didStart()) && Date() < uploadDeadline { await Task.yield() }
+            guard await gate.didStart() else {
+                send.cancel()
+                XCTFail("The H2C fixture did not reach its synthetic upload: " + scenario)
+                return
+            }
             device.sceneEnteredBackground()
             XCTAssertFalse(device.canSendControlCommands)
             if fresh {
-                transport.fullReport()
+                transport.fullReport(model: "O1C2")
                 let limit = Date().addingTimeInterval(8)
                 while printer.startingJob.map({ !device.canFinishBackgroundPrint($0.id, session: device.existingLocalPrintSession() ?? UUID()) }) ?? true {
                     if Date() >= limit { XCTFail("Fresh full report not accepted"); break }
@@ -501,7 +768,7 @@ private actor BlockingSyntheticUpload {
                 XCTAssertEqual(device.phase, .suspended)
             }
             if scenario == "freshWatch" {
-                transport.fullReport(state: "RUNNING", file: "native-fixture.gcode.3mf")
+                transport.fullReport(state: "RUNNING", file: "native-fixture.gcode.3mf", model: "O1C2")
                 let limit = Date().addingTimeInterval(8)
                 while printer.jobs.last?.state != .printing && Date() < limit {
                     try await Task.sleep(for: .milliseconds(20))
@@ -565,7 +832,7 @@ private actor BlockingSyntheticUpload {
             await settleDeviceIdentityFixture(device)
             let request = StudioLANPrinter.Request(package: package, taskName: "Mapped H2C", plateIndex: 1,
                 amsMapping: [3], amsMapping2: [["ams_id": 0, "slot_id": 3]], nozzleMapping: [0], useAMS: true,
-                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false)
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false, printerModel: "Bambu Lab H2C")
             var reviewChecks = 0
             let send = Task { try await printer.start(request, device: device, blockedElsewhere: {
                 reviewChecks += 1

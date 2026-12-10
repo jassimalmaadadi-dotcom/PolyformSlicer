@@ -9,6 +9,7 @@ struct StudioPrinterSyncSheet: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var baselineRevision: UInt64
     @State private var inventory: StudioPrinterSyncInventory?
+    @State private var latestObservation: StudioPrinterSyncObservation?
     @State private var choices = ProfileCatalogState()
     @State private var targetPrinter: StudioPreset?
     @State private var diameter = 0.4
@@ -189,7 +190,9 @@ struct StudioPrinterSyncSheet: View {
                 isVisible = false; latestFullReport = nil
                 invalidateReview("Review closed. Refresh the printer report before applying.")
             }
-            .onReceive(device.$snapshot.dropFirst()) { _ in
+            .onReceive(device.groupingInventoryChanges) { _ in
+                let observation = device.printerSyncObservation()
+                if latestObservation != observation { latestObservation = observation }
                 if inventory == nil && !loading && pendingRefresh == nil && refreshFailure == nil { Task { await load() } }
             }
             .onReceive(device.jobObservations) { observation in
@@ -374,6 +377,7 @@ struct StudioPrinterSyncSheet: View {
     }
 
     private var inventoryIssue: String? {
+        _ = latestObservation
         guard let inventory else { return nil }
         do {
             guard try device.printerSyncInventory(kind, catalog: model.catalog) == inventory else { throw StudioPrinterSyncError.changed }
@@ -399,13 +403,9 @@ struct StudioPrinterSyncSheet: View {
         guard isVisible, scenePhase == .active, !stale, !loading, !model.busy,
               pendingRefresh == nil, !applying else { return }
         guard [.connected, .stale].contains(device.phase),
-              let observed = device.printerSyncObservation(catalog: model.catalog) else {
-            if device.phase == .awaitingStatus {
-                notice = "Waiting for the printer's first status report."
-                refreshFailure = nil
-            } else {
-                refreshFailure = "Connect to the printer before refreshing its report."
-            }
+              let observed = device.printerSyncObservation() else {
+            notice = device.hasSession ? device.phase.title : StudioPrinterSyncError.needsConnection.localizedDescription
+            refreshFailure = nil
             return
         }
         let binding = observed.binding
@@ -447,19 +447,20 @@ struct StudioPrinterSyncSheet: View {
     private func refreshContextMatches(_ token: PendingRefresh) -> Bool {
         isVisible && scenePhase == .active && !stale && model.profileRevision == token.revision
             && [.connected, .stale].contains(device.phase)
-            && device.printerSyncObservation(catalog: model.catalog)?.binding == token.binding
+            && device.printerSyncObservation()?.binding == token.binding
     }
     @MainActor private func rememberFullReport(_ observation: StudioDeviceStore.JobObservation?) {
         // This publisher follows raw printer inventory consumption. Capture its exact
         // generation now, then validate after receive finishes phase updates.
         guard isVisible, scenePhase == .active, let observation, observation.report.messageKind == .full,
-              let observed = device.printerSyncObservation(catalog: model.catalog),
+              let observed = device.printerSyncObservation(),
               observation.transportSessionID == observed.binding.transportSessionID,
               observation.printerSerialSHA256 == observed.binding.deviceKey else { return }
         let binding = observed.binding
         let full = FullReport(binding: binding, generation: observed.generation, observation: observation)
         Task { @MainActor in
-            guard isVisible, scenePhase == .active, currentInventory(matching: full) != nil else { return }
+            guard isVisible, scenePhase == .active,
+                  device.printerSyncObservation()?.binding == binding else { return }
             // Observation only: no catalog load, adoption or failure clearing.
             latestFullReport = full
         }
@@ -471,15 +472,15 @@ struct StudioPrinterSyncSheet: View {
     }
     private func currentInventory(matching full: FullReport) -> StudioPrinterSyncInventory? {
         guard full.observation.report.messageKind == .full,
-              let observed = device.printerSyncObservation(catalog: model.catalog), observed.binding == full.binding,
-              observed.generation == full.generation,
+              let observed = device.printerSyncObservation(), observed.binding == full.binding,
+              observed.generation == full.generation || observed.usesVersionIdentity,
               full.observation.transportSessionID == full.binding.transportSessionID,
               full.observation.printerSerialSHA256 == full.binding.deviceKey else { return nil }
         let receipt = full.observation.receipt
         func matches(_ value: StudioH2CObservationReceipt?) -> Bool {
             value?.receivedAt == receipt.receivedAt && value?.receivedUptime == receipt.receivedUptime
         }
-        guard matches(observed.identityReceipt),
+        guard matches(observed.identityReceipt) || observed.usesVersionIdentity,
               (kind == .filaments ? matches(observed.amsReceipt) : matches(observed.nozzleReceipt)) else { return nil }
         // Full-report observation is evidence, not a causally correlated reply
         // or permission. The existing projector owns binding/completeness/age.
@@ -493,7 +494,7 @@ struct StudioPrinterSyncSheet: View {
             guard ProcessInfo.processInfo.systemUptime < token.deadline else {
                 stopRefresh(pendingRefresh?.checkingCatalog == true
                     ? "Timed out. Refresh to try again; your choices are kept."
-                    : "No update from the printer. Your choices are kept."); return
+                    : refreshTimeoutMessage(token)); return
             }
             if pendingRefresh?.checkingCatalog == false, !loading, !model.busy, let next = candidate(for: token) {
                 pendingRefresh?.checkingCatalog = true
@@ -503,6 +504,13 @@ struct StudioPrinterSyncSheet: View {
             }
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
+    }
+    private func refreshTimeoutMessage(_ token: PendingRefresh) -> String {
+        if let full = latestFullReport, full.binding == token.binding, full.generation > token.inventoryGeneration {
+            do { _ = try device.printerSyncInventory(kind, catalog: model.catalog) }
+            catch { return error.localizedDescription }
+        }
+        return "No update from the printer with a complete report. Your choices are kept."
     }
     @MainActor private func load() async {
         guard isVisible, scenePhase == .active, !loading, !model.busy, !stale,
@@ -577,7 +585,16 @@ struct StudioPrinterSyncSheet: View {
                     if retained[slot.id] != nil { nextNotes[slot.id] = notes[slot.id]; continue }
                     let current = model.selection.filaments.indices.contains(index) ? model.selection.filaments[index] : nil
                     let matches = StudioPrinterSync.candidates(for: slot, catalog: available)
-                    if matches.count == 1 { nextSelected[slot.id] = matches[0].name }
+                    if StudioPrinterSyncObservedInventory.a1FamilyModels.contains(next.model) {
+                        if let current, !slot.material.isEmpty,
+                           available.filaments.contains(where: { $0.name == current && $0.compatible && $0.matchTrayType == slot.material }) {
+                            nextSelected[slot.id] = current
+                            nextNotes[slot.id] = "Your compatible project preset is kept."
+                        } else {
+                            let consistent = matches.filter { slot.material.isEmpty || $0.matchTrayType == slot.material }
+                            nextSelected[slot.id] = consistent.count == 1 ? consistent[0].name : nil
+                        }
+                    } else if matches.count == 1 { nextSelected[slot.id] = matches[0].name }
                     else if let current, matches.contains(where: { $0.name == current }) {
                         nextSelected[slot.id] = current
                     } else if matches.isEmpty,
@@ -592,7 +609,7 @@ struct StudioPrinterSyncSheet: View {
             // visible throughout; changed report B cannot inherit A's choice.
             inventory = next; choices = available; targetPrinter = nextTarget
             diameter = nextDiameter; selected = nextSelected; notes = nextNotes; selectionInventory = next
-            reviewedInventoryGeneration = device.printerSyncObservation(catalog: model.catalog)?.generation
+            reviewedInventoryGeneration = device.printerSyncObservation()?.generation
             refreshFailure = nil; pendingRefresh = nil
         } catch {
             guard stillCurrent() else { return }

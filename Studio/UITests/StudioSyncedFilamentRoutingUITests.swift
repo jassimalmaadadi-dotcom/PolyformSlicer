@@ -77,11 +77,8 @@ import XCTest
         XCTAssertTrue(afterGrouping.contains("Loaded"), afterGrouping)
         if accessibilityLarge { ready(app.navigationBars["Print setup"].buttons["Done"]).tap() }
         ready(app.buttons["workspace.device"]).tap()
-        ready(app.buttons["device.details.open"]).tap()
-        ready(app.buttons["device.details.connection"]).tap()
-        // Printer details › Connection: Disconnect is on the Manual tab, beside the printer's fields.
-        let manual = ready(app.segmentedControls.buttons["Manual"])
-        if !manual.isSelected { manual.tap() }
+        ready(app.buttons["app.settings.open"]).tap()
+        ready(app.buttons["app.settings.connection"]).tap()
         let disconnect = app.buttons["device.disconnect"]
         XCTAssertTrue(disconnect.waitForExistence(timeout: 10))
         for _ in 0..<4 where !disconnect.isHittable { app.swipeUp() }

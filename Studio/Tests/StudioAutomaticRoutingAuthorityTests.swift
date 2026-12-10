@@ -27,7 +27,23 @@ import XCTest
         for (name, keyPath) in blockers {
             var state = idle; state[keyPath: keyPath] = true
             XCTAssertFalse(state.allowsRouteChange, name + " must retain its safety veto")
+            XCTAssertNotNil(state.resetWork, name + " should explain what blocks Reset")
         }
+    }
+
+    func testReviewBeforePrintingHasNoActiveJobToWaitForDuringReset() {
+        var report = StudioControllerLanPrintStatus(enabled: true, helper: "ready", blocking_job_id: nil,
+            blocking_state: nil, active: nil, admission_blocker: .init(code: "printer_action_unresolved", motion_review: nil))
+        XCTAssertTrue(report.blocks)
+        XCTAssertTrue(report.onlyNeedsPreprintReview)
+        report.admission_blocker = .init(code: "print_job_in_progress", motion_review: nil)
+        XCTAssertFalse(report.onlyNeedsPreprintReview)
+        XCTAssertFalse(StudioControllerLanPrintStatus.unreadableSection.onlyNeedsPreprintReview)
+        var state = StudioAutomaticConnectionRouting.IdleState(deviceCanYield: true, controllerCanYield: true, pendingPrintReview: true)
+        XCTAssertTrue(state.allowsPairing)
+        XCTAssertFalse(state.allowsRouteChange)
+        state.sendInFlight = true
+        XCTAssertFalse(state.allowsPairing)
     }
 
     func testInstalledFixtureProofReachesLocalValidationWithoutTransportOrCommands() throws {

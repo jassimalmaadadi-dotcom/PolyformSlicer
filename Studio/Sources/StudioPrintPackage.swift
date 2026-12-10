@@ -1,12 +1,42 @@
 import Foundation
 import CryptoKit
 import CoreFoundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// A local, immutable package copy. The system Files picker owns destination
 /// permissions and copying; the app does not load an entire archive into Data.
-struct StudioPackageExportRequest: Identifiable {
+struct StudioPackageExportRequest: Identifiable, Sendable {
     let id = UUID()
     let url: URL
+    let x2dPlatePreview: Data?
+    let x2dHotends: [Int]
+
+    init(url: URL) {
+        self.url = url
+        x2dPlatePreview = nil
+        x2dHotends = []
+    }
+
+    init(url: URL, x2dPlate: Int, hotends: [Int]) throws {
+        self.url = url
+        x2dHotends = hotends
+        let stem = "Metadata/plate_\(x2dPlate)"
+        guard let archive = try? StudioStorageZip(url: url),
+              let preview = try? archive.data(stem + ".png", limit: 2 << 20),
+              let small = try? archive.data(stem + "_small.png", limit: 256 << 10),
+              Self.isPlatePNG(preview, dimension: 512), Self.isPlatePNG(small, dimension: 128) else {
+            throw StudioPrintPackageError.invalidPlatePreview
+        }
+        x2dPlatePreview = preview
+    }
+
+    private static func isPlatePNG(_ data: Data, dimension: Int) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == UTType.png.identifier,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
+        return image.width == dimension && image.height == dimension
+    }
 
     static func filename(for title: String) -> String {
         let cleaned = title.unicodeScalars.map { scalar -> String in
@@ -189,18 +219,18 @@ struct StudioPrintPackageFailurePresentation {
                 + "slice again, then print. Nothing was sent."
             technicalDetails = raw
         } else if raw == Self.paintedSurfaceError {
-            message = "PolyformSlicer couldn't make a print file from this painted model. Your model and colors are unchanged."
+            message = "Polyform Slicer couldn't make a print file from this painted model. Your model and colors are unchanged."
             technicalDetails = raw
         } else if Self.concernsPlateImage(raw) {
-            message = "PolyformSlicer couldn’t create the plate image needed for the print file."
+            message = "Polyform Slicer couldn’t create the plate image needed for the print file."
             technicalDetails = raw
         } else if raw.hasPrefix("3MF print setup: ") || raw == "Expanded project has ambiguous material row extents" {
-            message = "PolyformSlicer couldn't read this project's saved filament settings or nozzle setup. "
+            message = "Polyform Slicer couldn't read this project's saved filament settings or nozzle setup. "
                 + "Review its print setup in Bambu Studio. Your original 3MF is unchanged."
             technicalDetails = raw
         } else if raw.hasPrefix("3MF round-trip verification failed at "),
                   let end = raw.range(of: "; destination untouched") {
-            message = "PolyformSlicer couldn't verify that the saved copy matches the project. No file was replaced."
+            message = "Polyform Slicer couldn't verify that the saved copy matches the project. No file was replaced."
             technicalDetails = String(raw[..<end.lowerBound])
         } else {
             message = raw
@@ -210,13 +240,14 @@ struct StudioPrintPackageFailurePresentation {
 }
 
 enum StudioPrintPackageError: LocalizedError {
-    case invalidReceipt, invalidDestination, missingArtifact, changedArtifact
+    case invalidReceipt, invalidDestination, missingArtifact, changedArtifact, invalidPlatePreview
     var errorDescription: String? {
         switch self {
         case .invalidReceipt: return "The sliced package could not be verified. Slice again to create a new package."
         case .invalidDestination: return "A valid local export filename is required."
         case .missingArtifact: return "The sliced package is missing or unreadable. Slice again to create a new package."
         case .changedArtifact: return "The sliced package changed after verification. Slice again before exporting it."
+        case .invalidPlatePreview: return "The X2D plate preview could not be verified. Slice again before saving to USB."
         }
     }
 }

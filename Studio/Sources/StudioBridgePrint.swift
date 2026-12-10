@@ -56,7 +56,7 @@ struct StudioBridgePrintJob: Decodable, Equatable, Sendable {
         case "failed":
             return "Nothing was printed. " + (error.map { "Reason: \(Self.reason($0, code: return_code))." } ?? "")
         case "uncertain":
-            return "The job may have reached the printer, but its result is unknown. Check the printer's screen or Bambu Handy before sending again; Studio will not resend it."
+            return "The job may have reached the printer, but its result is unknown. Check the printer's screen or Bambu Handy before sending again; Polyform Slicer will not resend it."
         default: return nil
         }
     }
@@ -101,6 +101,7 @@ struct StudioBridgePrintSlot: Identifiable, Equatable {
     let filamentID: String
     /// 1 = left nozzle, 2 = right nozzle (slicer numbering).
     let extruder: Int
+    var legacyTrayID: Int? = nil
     var id: String { "\(amsID):\(slotID)" }
     var isExternal: Bool { amsID == 254 || amsID == 255 }
     /// Bambu's ams_mapping number for a tray (DevMapping / AmsMappingPopup:
@@ -109,10 +110,14 @@ struct StudioBridgePrintSlot: Identifiable, Equatable {
     /// (The 16+ numbering is only the slot-present bit position, not this.)
     var trayID: Int {
         if isExternal { return -1 }
-        return amsID >= 128 ? amsID + slotID : amsID * 4 + slotID
+        return legacyTrayID ?? (amsID >= 128 ? amsID + slotID : amsID * 4 + slotID)
     }
     var label: String {
         if isExternal { return "Ext" }
+        if let legacyTrayID {
+            let printer: StudioRackPrinter = legacyTrayID >= StudioRackPrinter.p3c.trayBase ? .p3c : .h3c
+            return "\(printer.amsName) · Slot \(slotID + 1)"
+        }
         if (0..<4).contains(amsID) { return String(UnicodeScalar(65 + amsID)!) + "\(slotID + 1)" }
         if amsID >= 128 { return "HT-" + String(UnicodeScalar(65 + amsID - 128)!) }
         return "AMS \(amsID) · \(slotID + 1)"
@@ -123,7 +128,8 @@ extension StudioBridgePrintSlot {
     init(syncSlot: StudioPrinterSyncSlot, catalog: ProfileCatalogState) {
         self.init(amsID: syncSlot.amsID, slotID: syncSlot.trayID,
                   material: StudioPrinterSync.trayType(of: syncSlot, catalog: catalog),
-                  color: syncSlot.color, filamentID: syncSlot.filamentID, extruder: syncSlot.logicalExtruder)
+                  color: syncSlot.color, filamentID: syncSlot.filamentID, extruder: syncSlot.logicalExtruder,
+                  legacyTrayID: syncSlot.legacyTrayID)
     }
 }
 
@@ -250,20 +256,37 @@ enum StudioBridgePrintPlan {
     /// beats filament ID and tray reuse. Fallback colours remain reviewable.
     static func autoMap(_ filaments: [StudioBridgePrintFilament], slots: [StudioBridgePrintSlot],
                         syncedSlots: [Int: StudioBridgePrintSlot] = [:],
-                        manualChoices: [Int: StudioBridgePrintFilament] = [:]) -> [StudioBridgePrintFilament] {
+                        manualChoices: [Int: StudioBridgePrintFilament] = [:],
+                        uniqueSlots: Bool = false,
+                        acceptsSlot: (StudioBridgePrintFilament, StudioBridgePrintSlot) -> Bool = { _, _ in true })
+        -> [StudioBridgePrintFilament] {
+        let reviewed = Dictionary(filaments.compactMap { filament -> (Int, StudioBridgePrintFilament)? in
+            guard let manual = manualChoices[filament.index] else { return nil }
+            var current = filament
+            current.slot = manual.slot
+            guard current == manual else { return nil }
+            if let slot = manual.slot {
+                guard slots.contains(slot), acceptsSlot(filament, slot),
+                      slot.extruder == filament.extruder, !slot.material.isEmpty,
+                      slot.material.caseInsensitiveCompare(filament.material) == .orderedSame else { return nil }
+            } else if !uniqueSlots { return nil }
+            return (filament.index, manual)
+        }, uniquingKeysWith: { first, _ in first })
+        let reserved = uniqueSlots ? Dictionary(filaments.compactMap { filament in
+            reviewed[filament.index].flatMap(\.slot).map { ($0.id, filament.index) }
+        }, uniquingKeysWith: { first, _ in first }) : [:]
         var used = Set<String>()
         return filaments.map { filament in
-            var result = filament
-            if let manual = manualChoices[filament.index], let slot = manual.slot, slots.contains(slot),
-               slot.extruder == filament.extruder, !slot.material.isEmpty,
-               slot.material.caseInsensitiveCompare(filament.material) == .orderedSame {
-                result.slot = slot
-                if result == manual {
-                    used.insert(slot.id)
-                    return result
-                }
+            if let manual = reviewed[filament.index],
+               manual.slot.map({ !uniqueSlots || reserved[$0.id] == filament.index }) ?? true {
+                if let slot = manual.slot { used.insert(slot.id) }
+                return manual
             }
-            result.slot = StudioProjectSpoolMatcher.match(filament, slots: slots, used: used,
+            var result = filament
+            let compatible = slots.filter {
+                (!uniqueSlots || (!used.contains($0.id) && reserved[$0.id] == nil)) && acceptsSlot(filament, $0)
+            }
+            result.slot = StudioProjectSpoolMatcher.match(filament, slots: compatible, used: used,
                 syncedSlot: syncedSlots[filament.index]).slot
             if let slot = result.slot { used.insert(slot.id) }
             return result

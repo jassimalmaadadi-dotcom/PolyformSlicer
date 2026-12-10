@@ -202,7 +202,7 @@ import Security
               StudioPrinterTrust.validSerial(serial),
               // The one policy every printer connection passes, with this name as the expected identity.
               StudioPrinterTrust.evaluate(trust, serial: serial, anchors: anchors, verificationDate: verificationDate) else { return nil }
-        return serial.uppercased()
+        return serial
     }
 
     private nonisolated static let queue = DispatchQueue(label: "org.polyform.studio.printer.finder", attributes: .concurrent)

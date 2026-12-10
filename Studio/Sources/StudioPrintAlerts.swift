@@ -85,20 +85,20 @@ struct StudioPrintAlertContent: Equatable, Sendable {
         case .finished:
             return .init(title: "Print finished", body: "\(print) finished\(on).")
         case .failed(let error):
-            return .init(title: "Print failed", body: "\(print) stopped" + (error.map { " with error \($0)" } ?? "") + ". Open Studio for details.")
+            return .init(title: "Print failed", body: "\(print) stopped" + (error.map { " with error \($0)" } ?? "") + ". Open Polyform Slicer for details.")
         case .paused(let reason):
             return .init(title: "Print paused", body: "\(print) paused" + (reason.map { ": \($0)" } ?? "") + ".")
         case .runout:
             return .init(title: "Filament ran out", body: "\(print) paused because the filament ran out. Load filament to continue.")
         case .attention(let entry):
-            return .init(title: "Printer needs attention", body: (notice ?? "Notice \(entry.text).") + " Open Studio for details.")
+            return .init(title: "Printer needs attention", body: (notice ?? "Notice \(entry.text).") + " Open Polyform Slicer for details.")
         }
     }
 
     /// The estimated-finish reminder: it never claims the print finished.
     static func reminder(job: String?) -> StudioPrintAlertContent {
         let print = job.flatMap { $0.isEmpty ? nil : $0 } ?? "Your print"
-        return .init(title: "Print may be done", body: "\(print) was expected to finish around now. Open Studio to check.")
+        return .init(title: "Print may be done", body: "\(print) was expected to finish around now. Open Polyform Slicer to check.")
     }
 }
 
@@ -471,11 +471,11 @@ struct StudioPrintAlertsDeniedNotice: ViewModifier {
     @Environment(\.openURL) private var openURL
 
     func body(content: Content) -> some View {
-        content.alert("Notifications are off for Studio", isPresented: $alerts.notificationsDenied) {
+        content.alert("Notifications are off for Polyform Slicer", isPresented: $alerts.notificationsDenied) {
             Button("Open Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Turn on notifications for Studio in Settings to get print alerts.")
+            Text("Turn on notifications for Polyform Slicer in Settings to get print alerts.")
         }
     }
 }

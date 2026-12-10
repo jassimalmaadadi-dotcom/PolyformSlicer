@@ -116,6 +116,7 @@ struct StudioView: View {
     @State private var selectedPrimeTower: Int?
     @State private var importerOpen = false
     @State private var opensPrinterSetupAfterDismissal = false
+    @State private var slicedExportAfterDismissal: (plate: Int, project: UUID)?
     /// The Files picker is open for a G-code file (desktop's preview-only G-code).
     @State private var gcodeImport = false
     /// Files dragged over the canvas (desktop's drop on the 3D view).
@@ -155,6 +156,7 @@ struct StudioView: View {
     }
     /// One-shot: the next App Settings sheet opens on its backup page.
     @State private var appSettingsOpensBackup = false
+    @State private var appSettingsOpensConnection = false
     @State private var printPlateIntent: UUID?
     @State private var claimedPrintPlateIntent: UUID?
     /// A slice started only because Preview was opened (spec 2.4). Leaving
@@ -280,6 +282,25 @@ struct StudioView: View {
         }
         .background(StudioColor.window)
         .background { openingPrinterCheck(wide: wide) }
+        .onReceive(device.$showsConnection.removeDuplicates().filter { $0 }) { _ in
+            // The store also receives setup requests from the printer picker and sidebar.
+            Task { @MainActor in
+                device.showsConnection = false
+                if sheet != nil && sheet != .appSettings {
+                    opensPrinterSetupAfterDismissal = true; sheet = nil
+                } else {
+                    appSettingsOpensConnection = true; sheet = .appSettings
+                }
+            }
+        }
+    }
+
+    private func appSettings(size: CGSize) -> some View {
+        StudioAppSettings(model: model, device: device, controller: controller, parentColorScheme: rootColorScheme, close: { sheet = nil }, startOnBackup: $appSettingsOpensBackup, startOnConnection: $appSettingsOpensConnection)
+        .presentationSizing(StudioSettingsPresentationSizing(availableSize: size))
+        .presentationBackground(StudioColor.window)
+        // Links, switches and row icons in the app's accent, as in the other sheets.
+        .tint(StudioPalette.accentForeground)
     }
 
     private func openingPrinterCheck(wide: Bool) -> StudioOpeningPrinterCheck {
@@ -362,8 +383,14 @@ struct StudioView: View {
                 finishNavigatorImportAfterDismissal()
                 if opensPrinterSetupAfterDismissal {
                     opensPrinterSetupAfterDismissal = false
-                    model.workspace = .device
-                    device.showsConnection = true
+                    appSettingsOpensConnection = true; sheet = .appSettings
+                }
+                if let export = slicedExportAfterDismissal {
+                    slicedExportAfterDismissal = nil
+                    Task {
+                        guard model.historyProjectID == export.project else { return }
+                        await model.prepareSlicedPackageExport(plate: export.plate)
+                    }
                 }
             }) { item in
                 switch item {
@@ -419,11 +446,7 @@ struct StudioView: View {
                     }
                 #endif
                 case .appSettings:
-                    StudioAppSettings(model: model, device: device, controller: controller, parentColorScheme: rootColorScheme, close: { sheet = nil }, startOnBackup: $appSettingsOpensBackup)
-                    .presentationSizing(StudioSettingsPresentationSizing(availableSize: geometry.size))
-                    .presentationBackground(StudioColor.window)
-                    // Links, switches and row icons in the app's accent, as in the other sheets.
-                    .tint(StudioPalette.accentForeground)
+                    appSettings(size: geometry.size)
                 case .controller:
                     NavigationStack {
                         controllerPanelContent
@@ -437,7 +460,11 @@ struct StudioView: View {
                 case .bridgePrint:
                     StudioPrintSheet(model: model, device: device, lan: lanPrinter, controller: controller,
                                      close: { sheet = nil }, showPrinter: { model.workspace = .device },
-                                     openSetup: { opensPrinterSetupAfterDismissal = true })
+                                     openSetup: { opensPrinterSetupAfterDismissal = true },
+                                     saveSlicedFile: { index in
+                                         slicedExportAfterDismissal = (index, model.historyProjectID)
+                                         sheet = nil
+                                     })
                         .presentationSizing(StudioPrintPresentationSizing(availableSize: geometry.size))
                         .tint(StudioPalette.accentForeground)
                 case .plateSettings:
@@ -541,7 +568,7 @@ struct StudioView: View {
                     Task {
                         if conflict.purpose == .exportAll {
                             await model.prepareAllPlatesSlicedPackageExport(confirmedConflict: conflict)
-                        } else { await model.prepareSlicedPackageExport(confirmedConflict: conflict) }
+                        } else { await model.prepareSlicedPackageExport(plate: conflict.plate, confirmedConflict: conflict) }
                     }
                 }
                 Button("Cancel", role: .cancel) { model.packageConflict = nil }
@@ -1640,7 +1667,7 @@ struct StudioView: View {
             var urls: [URL] = []
             for provider in accepted { if let url = await copyDropped(provider, into: folder) { urls.append(url) } }
             guard urls.contains(where: { !StudioImportFile.isCompanion($0) }) else {
-                model.error = "Studio couldn't read the dropped file."; return
+                model.error = "Polyform Slicer couldn't read the dropped file."; return
             }
             importChosen(urls, append: model.hasObjects)
         }
@@ -2146,13 +2173,14 @@ struct StudioView: View {
             Button("Isometric", systemImage: "cube") { cameraCommand = .init(action: .isometric) }
             Button("Top", systemImage: "square") { cameraCommand = .init(action: .top) }
             Button("Front", systemImage: "rectangle") { cameraCommand = .init(action: .front) }
+            Button("Underside", systemImage: "cube") { cameraCommand = .init(action: .underside) }
             Divider()
             Button("Zoom in", systemImage: "plus.magnifyingglass") { cameraCommand = .init(action: .zoomIn) }
             Button("Zoom out", systemImage: "minus.magnifyingglass") { cameraCommand = .init(action: .zoomOut) }
             Divider()
             Picker("Drag to", selection: $navigationMode) {
-                Text("Orbit").tag(StudioNavigationMode.orbit)
-                Text("Pan").tag(StudioNavigationMode.pan)
+                Text("Orbit view").tag(StudioNavigationMode.orbit)
+                Text("Pan view").tag(StudioNavigationMode.pan)
             }
             Divider()
             // Desktop's View › Show Overhang: faces past the support angle in red.
@@ -2335,7 +2363,7 @@ struct StudioView: View {
                     if sheet != nil {
                         opensPrinterSetupAfterDismissal = true; sheet = nil
                     } else {
-                        model.workspace = .device; device.showsConnection = true
+                        appSettingsOpensConnection = true; sheet = .appSettings
                     }
                 },
                 resizeSidebar: wideLayout && model.workspace == .prepare && sheet != .inspector && dynamicTypeSize <= .large ? {
@@ -2531,17 +2559,17 @@ struct StudioView: View {
             // The connected printer's preset for the nozzle size being calibrated: the engine builds the test for it.
             guard let printer = StudioFilamentPrinterProfile.resolve(snapshot: device.snapshot, printers: model.catalog.printers,
                                                                      diameter: plan.diameter) else {
-                throw StudioFlowDynamicsError.message("Studio couldn't match this printer's nozzle to a printer profile.")
+                throw StudioFlowDynamicsError.message("Polyform Slicer couldn't match this printer's nozzle to a printer profile.")
             }
             var presets: [String] = []
             for slot in plan.slots {
                 guard let preset = await model.flowDynamicsPreset(filamentID: slot.filamentID, settingID: slot.settingID, printer: printer) else {
-                    throw StudioFlowDynamicsError.message("Studio has no filament profile for \(slot.filamentName) in \(slot.label).")
+                    throw StudioFlowDynamicsError.message("Polyform Slicer has no filament profile for \(slot.filamentName) in \(slot.label).")
                 }
                 presets.append(preset)
             }
             guard let request = StudioFlowDynamicsEngine.request(for: plan, presets: presets, printer: printer) else {
-                throw StudioFlowDynamicsError.message("This nozzle can't be calibrated from Studio yet.")
+                throw StudioFlowDynamicsError.message("This nozzle can't be calibrated from Polyform Slicer yet.")
             }
             return try await model.prepareFlowDynamicsCalibration(request, plan: plan)
         }, lanPrinter: lanPrinter, projectHasWork: { [model] in model.hasObjects }, blockedElsewhere: { [controller] in
@@ -2969,7 +2997,7 @@ private struct StudioDocumentTitleMenu: View, Equatable {
                     .accessibilityIdentifier("document.print-plate")
             }
             Section {
-                Button("About PolyformSlicer", systemImage: "info.circle") { showsVersion = true }
+                Button("About Polyform Slicer", systemImage: "info.circle") { showsVersion = true }
                     .accessibilityIdentifier("app.version")
             }
         } label: {

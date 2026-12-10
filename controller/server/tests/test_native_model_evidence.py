@@ -9,6 +9,47 @@ from controller.server.native_server import NativeReportSink
 from controller.server.task_observation import TaskStreamReceipt
 
 class NativeModelEvidenceTests(unittest.TestCase):
+    def test_rack_proof_is_scoped_to_current_serial_full_report_and_subscription(self):
+        from controller.server.service import ControllerService
+        service = ControllerService.__new__(ControllerService)
+        service.lock = threading.RLock(); service.wall = time.time
+        offset = 0
+        service.clock = lambda: time.monotonic() + offset
+        service.motion_controls = None; service.worker = None
+        service.model_restrictions = SimpleNamespace(restricted=lambda _: True, remember=lambda _: True, failed=False)
+        serial = 'a' * 64
+        for code, model in (("N10", "Bambu Lab H3C"), ("N11-V2", "Bambu Lab P3C")):
+            with self.subTest(code=code):
+                session = str(uuid.uuid4())
+                sink = NativeReportSink(service, 'synthetic', session, serial)
+                def report(sequence, **fields):
+                    sink.receive(json.dumps({"print": {"command": "push_status", "gcode_state": "IDLE", **fields}}).encode(),
+                                 TaskStreamReceipt(session, serial, sequence, time.time(), time.monotonic()))
+                sink.receive(json.dumps({"info": {"command": "get_version", "module": [
+                    {"name": "ota", "product_name": model}]}}).encode(),
+                    TaskStreamReceipt(session, serial, 1, time.time(), time.monotonic()))
+                self.assertIsNone(service.lan_rack_printer_model(serial))
+                report(2, msg=1, printer_type=code)
+                self.assertIsNone(service.lan_rack_printer_model(serial))
+                report(3, msg=0, printer_type=code)
+                self.assertEqual(service.lan_rack_printer_model(serial), model)
+                subscription, evidence = sink.model_status()
+                self.assertTrue(subscription["unqualified_observed"])
+                self.assertEqual(evidence["printer_type"], code)
+                self.assertIsNone(service.lan_rack_printer_model("b" * 64))
+                self.assertIsNotNone(service.model_write_block(serial))
+                offset = 31
+                report(4, msg=1)
+                self.assertIsNone(service.lan_rack_printer_model(serial))
+                offset = 0
+                report(5, msg=0, printer_type=code)
+                self.assertEqual(service.lan_rack_printer_model(serial), model)
+                report(6, msg=1, printer_type="O1C2")
+                report(7, msg=0, printer_type=code)
+                self.assertIsNone(service.lan_rack_printer_model(serial))
+                sink.disconnect()
+                self.assertIsNone(service.lan_rack_printer_model(serial))
+
     def test_new_session_version_cannot_use_old_session_printer_status(self):
         from controller.server.service import ControllerService
         service = ControllerService.__new__(ControllerService)

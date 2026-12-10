@@ -24,7 +24,7 @@ if __package__ in (None, ""):
 
 from controller.release_version import release_version
 
-NAME = "PolyformSlicer Companion"
+NAME = "Polyform Slicer Companion"
 OPENSSL_VERSION = "3.5.9"
 WIN_RUNTIME_IGNORES = shutil.ignore_patterns("*.pdb", "*.pyc", "__pycache__", "pip", "pip-*.dist-info",
                                              "Scripts", "test", "tests", "idlelib", "ensurepip")
@@ -48,8 +48,42 @@ def locked_wheels(directory):
     return wheels
 
 
+def copy_release_notices(folder, wheels):
+    source = wheels / "zeroconf-0.154.0.tar.gz"
+    if sha256_file(source) != "830315497af9bbd75924c2218cd3b64f0bde0e808ee316aabb5d9288836c0c43":
+        raise ValueError("zeroconf_source_hash_mismatch")
+    notices = folder / "notices"
+    shutil.copytree(WINDOWS / "notices", notices)
+    shutil.copyfile(source, notices / source.name)
+    for name in ("CORRESPONDING-SOURCE.md", "RUNTIME-NOTICES.md"):
+        shutil.copyfile(WINDOWS / name, folder / name)
+    shutil.copyfile(NATIVE / "LICENSE", folder / "LICENSE")
+    project = NATIVE / "THIRD_PARTY_NOTICES.md"
+    shutil.copyfile(project, notices / "PROJECT-THIRD-PARTY-NOTICES.md")
+    tag = "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer"
+    version = "v1.1.0-beta.12470"
+
+    def project_link(match):
+        path = match.group(1)
+        if path == "LICENSE" or path.startswith(("https://", "http://", "#")):
+            return match.group(0)
+        target = NATIVE / path
+        if not target.exists():
+            raise ValueError("unresolved_project_notice_link")
+        kind = "tree" if target.is_dir() else "blob"
+        return f"]({tag}/{kind}/{version}/{path})"
+
+    index = re.sub(r"\]\(([^)]+)\)", project_link, project.read_text(encoding="utf-8"))
+    (folder / "THIRD_PARTY_NOTICES.md").write_text(index, encoding="utf-8")
+
+
+def windows_release_version():
+    version, display = release_version()
+    return f"{version}.12470", f"{display} (124.70)"
+
+
 def launcher_resources(version, display):
-    number = version.replace(".", ",") + ",1"
+    number = version.replace(".", ",")
     return f'''1 ICON "companion.ico"
 1 VERSIONINFO
 FILEVERSION {number}
@@ -119,7 +153,7 @@ def build(args):
     if not re.search(r'^#\s*define\s+OPENSSL_VERSION_STR\s+"' + re.escape(OPENSSL_VERSION) + r'"$', version_header, re.MULTILINE):
         raise ValueError("openssl_version_does_not_match_build_pin")
     wheels = locked_wheels(args.wheels)
-    version, display = release_version()
+    version, display = windows_release_version()
     if len(args.relay_host) > 253 or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", args.relay_host) or not re.search(r"[a-z]", args.relay_host.rsplit(".", 1)[1]):
         raise ValueError("relay_host_must_be_a_dns_hostname")
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -130,6 +164,7 @@ def build(args):
         folder = scratch / NAME
         folder.mkdir()
         copy_source(folder)
+        copy_release_notices(folder, args.wheels)
         (folder / "controller/windows/relay-host.txt").write_text(args.relay_host + "\n", encoding="ascii")
         shutil.copytree(args.python, folder / "runtime", ignore=WIN_RUNTIME_IGNORES)
         shutil.copy2(args.openssl / "LICENSE.txt", folder / "OpenSSL-LICENSE.txt")

@@ -89,7 +89,7 @@ enum StudioPairingCameraPermission: Equatable, Sendable { case allowed, denied }
         switch admit(raw) {
         case .success(let payload):
             finish { [accepted] in accepted(payload) }
-        case .failure(.invalid): showNotice("That isn’t a Studio pairing code.")
+        case .failure(.invalid): showNotice("That isn’t a Polyform Slicer pairing code.")
         case .failure(.stale): showNotice("Your computer has a new code. Scan again.")
         case .failure(.notReady): showNotice("That didn’t work. Scan the code again.")
         }

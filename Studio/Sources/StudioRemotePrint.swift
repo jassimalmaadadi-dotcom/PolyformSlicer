@@ -51,10 +51,16 @@ struct StudioRemotePrintModelProof: Equatable {
     let printerSubscription: UUID
     var printerModel: String? = nil
     var printerProduct: String? = nil
+
+    var exactModel: String? {
+        StudioPrinterIdentityPolicy.exactSupportedModel(code: printerModel, product: printerProduct)
+    }
 }
 
 @MainActor protocol StudioRemotePrintLink: AnyObject, Sendable {
     var remotePrintModelProof: StudioRemotePrintModelProof? { get }
+    var remoteProjectPrintModelProof: StudioRemotePrintModelProof? { get }
+    func remoteRackPrintModelProof(for printer: StudioRackPrinter) -> StudioRemotePrintModelProof?
     var remotePrintStatus: StudioControllerStatus? { get }
     var remotePrintStatusIsFresh: Bool { get }
     /// The controller's current client, or nil while it isn't connected.
@@ -64,11 +70,13 @@ struct StudioRemotePrintModelProof: Equatable {
 extension StudioRemotePrintLink {
     // Legacy and test links cannot silently authorize a write.
     var remotePrintModelProof: StudioRemotePrintModelProof? { nil }
+    var remoteProjectPrintModelProof: StudioRemotePrintModelProof? { remotePrintModelProof }
+    func remoteRackPrintModelProof(for printer: StudioRackPrinter) -> StudioRemotePrintModelProof? { nil }
     var remotePrintReadiness: StudioRemotePrintReadiness {
         guard remotePrintAPI != nil, remotePrintStatusIsFresh, let status = remotePrintStatus else {
             return .unavailable("Your computer isn't connected right now.")
         }
-        guard let lan = status.lan_print else { return .unavailable("Studio Companion on your computer can't print over its network link yet.") }
+        guard let lan = status.lan_print else { return .unavailable("Polyform Slicer Companion on your computer can't print over its network link yet.") }
         guard !lan.unreadable else { return .unavailable("Your computer's print status couldn't be read.") }
         guard lan.enabled else { return .unavailable("Printing through your computer is turned off on the computer.") }
         if let blocker = lan.admission_blocker { return .unavailable(StudioRemotePrintText.admissionIssue(blocker)) }
@@ -100,10 +108,10 @@ extension StudioRemotePrintLink {
         let readiness = remotePrintReadiness
         guard readiness.isReady else { return readiness }
         guard let expected, StudioControllerReviewValidation.digest(expected) else {
-            return .unavailable("Studio doesn't know which printer the filaments were matched against. Open the printer on the Device tab, then open this sheet again.")
+            return .unavailable("Polyform Slicer doesn't know which printer the filaments were matched against. Open the printer on the Device tab, then open this sheet again.")
         }
         guard let macPrinter = remotePrintStatus?.lan_print?.printer_serial_sha256 else {
-            return .unavailable("Your computer didn't say which printer it prints to, so Studio can't check that it's this printer. Update PolyformSlicer Companion on your computer.")
+            return .unavailable("Your computer didn't say which printer it prints to, so Polyform Slicer can't check that it's this printer. Update Polyform Slicer Companion on your computer.")
         }
         guard macPrinter == expected else {
             return .unavailable("Your computer prints to a different printer than the one the filaments were matched against.")
@@ -125,7 +133,15 @@ extension StudioRemotePrintLink {
     init(_ controller: StudioControllerStore) { self.controller = controller }
 
     var remotePrintModelProof: StudioRemotePrintModelProof? {
-        guard controller.modelIdentityChangeBlock == nil, let status = controller.status,
+        controller.modelIdentityChangeBlock == nil ? printerModelProof : nil
+    }
+
+    var remoteProjectPrintModelProof: StudioRemotePrintModelProof? {
+        controller.a1ProjectModelEvidence ?? remotePrintModelProof
+    }
+
+    private var printerModelProof: StudioRemotePrintModelProof? {
+        guard let status = controller.status,
               let serial = status.printer?.identity?.serial_sha256,
               let subscription = status.printer_model_subscription,
               let evidence = status.printer_model_evidence,
@@ -134,6 +150,9 @@ extension StudioRemotePrintLink {
                      connectionGeneration: controller.recoveryConnectionGeneration,
                      printerSerialSHA256: serial, printerSubscription: subscription.session_id,
                      printerModel: evidence.printer_type, printerProduct: evidence.product_name)
+    }
+    func remoteRackPrintModelProof(for printer: StudioRackPrinter) -> StudioRemotePrintModelProof? {
+        controller.rackProjectModelEvidence(for: printer)
     }
     var remotePrintStatus: StudioControllerStatus? { controller.status }
     /// Connected, /v1/status under 15 s old, same controller and session.
@@ -226,7 +245,7 @@ enum StudioRemotePrintText {
         if let failure = error as? StudioControllerError {
             switch failure {
             case .changedArtifact, .rejected: return base + " Your computer didn't accept the print file. Slice the plate again."
-            case .denied: return base + " Your computer rejected Studio's authorization."
+            case .denied: return base + " Your computer rejected Polyform Slicer's authorization."
             default: break
             }
         }
@@ -253,7 +272,7 @@ enum StudioRemotePrintText {
         guard let error, !error.isEmpty else { return nil }
         switch error {
         // Written by the controller.
-        case "controller_restarted": return "Studio Companion on your computer restarted."
+        case "controller_restarted": return "Polyform Slicer Companion on your computer restarted."
         case "helper_stopped": return "The printer link on your computer stopped."
         case "upload_timeout": return "The upload to the printer took too long."
         case "result_timeout": return "The printer didn't answer the print command in time."
@@ -267,6 +286,8 @@ enum StudioRemotePrintText {
         case "busy": return "The printer link on your computer was busy with another print."
         case "printer_busy": return "The printer was busy."
         case "printer_status_stale": return "Your computer had no current report from the printer."
+        case "rack_review_changed", "rack_review_unavailable", "rack_review_required":
+            return "Refresh the printer and review the hotends and filament assignments again."
         case "printer_unreachable", "connection_closed", "connection_lost", "keepalive_timeout":
             return "Your computer couldn't reach the printer."
         case "local_network_denied": return "Your computer isn't allowed to use the local network. Check its Local Network privacy setting."

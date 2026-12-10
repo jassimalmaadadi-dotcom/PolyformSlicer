@@ -125,6 +125,24 @@ std::string png_rgba_digest(const std::string& png, unsigned dimension) {
     }
     return hash(pixels.data(), pixels.size());
 }
+
+void verify_plate_previews(const std::map<std::string, std::string>& files, const json& metadata,
+                           const json& expected_digests, std::size_t plate_number,
+                           std::vector<std::string>& required) {
+    for (const auto& preview : {no_light_preview, top_preview, pick_preview}) {
+        const std::string member = preview_member_path(preview, plate_number);
+        if (!expected_digests.contains(member)) {
+            require(!metadata.contains(preview.metadata_key) && !files.count(member),
+                    "unexpected plate preview variant: " + member);
+            continue;
+        }
+        require(metadata.value(preview.metadata_key, "") == member && files.count(member),
+                "plate preview variant reference is missing or incorrect: " + member);
+        require(png_rgba_digest(files.at(member), 512) == expected_digests.at(member),
+                "plate preview variant pixels differ from the completed slice: " + member);
+        required.push_back(member);
+    }
+}
 json sorted(json values) { std::sort(values.begin(), values.end(), [](const auto& a, const auto& b) { return a.dump() < b.dump(); }); return values; }
 void finite_json(const json& value) {
     if (value.is_number_float()) require(std::isfinite(value.get<double>()), "non-finite JSON number");
@@ -312,6 +330,7 @@ nlohmann::json verify_archive(const fs::path& path, const json& expected, const 
             require(model_records[i] == plate.at("model_metadata"), "collection model settings differ on plate " + std::to_string(i + 1));
             for (const auto& [suffix, dimension] : std::vector<std::pair<std::string, unsigned>>{{".png", 512}, {"_small.png", 128}})
                 require(png_rgba_digest(content.at(part + suffix), dimension) == plate.at("thumbnail_rgba_sha256").at(part + suffix), "collection thumbnail differs from its plate");
+            verify_plate_previews(content, model_records[i], plate.at("thumbnail_rgba_sha256"), i + 1, required);
             json receipt = {{"plate_index", i}, {"plate_number", i + 1}, {"name", model_records[i].at("plater_name")}, {"sliced", plate.at("sliced")}};
             if (plate.at("sliced").get<bool>()) {
                 const auto& actual = gcodes.at(part + ".gcode");
@@ -364,6 +383,7 @@ nlohmann::json verify_archive(const fs::path& path, const json& expected, const 
         require(record.value("plater_id", "") == std::to_string(earlier + 1), "model-settings plate records are out of order");
         for (const auto* key : {"gcode_file", "thumbnail_file", "thumbnail_no_light_file", "top_file", "pick_file", "pattern_bbox_file"})
             require(record.value(key, "").empty(), "an unsliced earlier plate references derived assets");
+        verify_plate_previews(content, record, json::object(), std::size_t(earlier + 1), required);
     }
     // Retained-slice publication refreshes authoring metadata. When supplied,
     // compare every record exactly, including earlier unsliced name/lock/settings;
@@ -388,6 +408,7 @@ nlohmann::json verify_archive(const fs::path& path, const json& expected, const 
     for (const auto& [name, dimension] : std::vector<std::pair<std::string, unsigned>>{{stem + ".png", 512}, {stem + "_small.png", 128}}) {
         check(); require(png_rgba_digest(content.at(name), dimension) == expected.at("thumbnail_rgba_sha256").at(name), "thumbnail pixels/orientation differ from revision-bound RGBA");
     }
+    verify_plate_previews(content, model_metadata, expected.at("thumbnail_rgba_sha256"), plate_index + 1, required);
     check(); return {{"schema_version", 1}, {"structurally_verified", true}, {"physical_print_qualified", false}, {"source_sha", source_sha},
         {"source_version", expected.at("source_version")}, {"config_sha256", expected.at("config_sha256")}, {"archive_sha256", hash_file(path, checkpoint)}, {"gcode_sha256", gcode_sha},
         {"gcode_md5", gcode_md5}, {"required_members", required}, {"archive_member_count", count}, {"expanded_bytes", total}, {"omissions", expected.at("omissions")}};

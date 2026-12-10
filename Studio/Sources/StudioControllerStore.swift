@@ -224,6 +224,7 @@ import Foundation
     private var pendingNetworkWake = false
     @Published private(set) var connectionUsesRemoteAccess = false
     var automaticRouteChangeAllowed: () -> Bool = { false }
+    var canPairWithPendingPrintReview: (StudioDeviceStore?) -> Bool = { _ in false }
     var canYieldAutomaticRoute: Bool {
         !isBusy && client?.hasActiveRequests != true && pendingPrintSubmissionID == nil && pendingDeviceControlReviewID == nil &&
             attempt == nil && taskControlAttempt == nil && lampAcknowledgmentPending == nil && printAcknowledgmentPending == nil &&
@@ -314,14 +315,18 @@ import Foundation
     var clientInstanceID: UUID? { clientIdentity?.id }
     var supportsPrintNotifications: Bool { phase == .connected && status?.capabilities["print_notifications"] == true }
 
-    /// Tells the paired Mac which further printers this iPad holds, so its pipe reaches
-    /// them away from home. Addresses only: no access code, no printer command.
-    func registerFurtherPrinters(hosts: [String]) async throws -> [String] {
-        guard phase == .connected, let api = client else { throw StudioControllerError.incompatibleAPI }
-        let epoch = generation
-        let result = try await api.registerFurtherPrinters(hosts: hosts)
-        guard generation == epoch else { throw StudioControllerError.invalidResponse }
-        return result
+    private var fleetInstallationID: UUID?
+
+    /// Bind a dashboard update to this paired connection and the current Companion process.
+    func reportFleet(_ inventory: StudioMobileFleetInventory, presence: StudioMobilePresence) async throws {
+        guard phase == .connected, let api = client, let report = status,
+              report.controller_id == controllerID, report.session_id == selectionSession,
+              let localID = clientInstanceID else { throw StudioControllerError.unavailable }
+        let installation = try fleetInstallationID ?? StudioMobileFleetReport.installationID(for: localID)
+        fleetInstallationID = installation
+        let revision = try StudioMobileFleetReport.nextRevision(for: installation)
+        try await api.reportFleet(.init(inventory: inventory, presence: presence, installation: installation,
+                                       controllerSession: report.session_id, revision: revision))
     }
 
     /// Registration only; no printer control, print submission or credential discovery.
@@ -438,7 +443,60 @@ import Foundation
         }
     }
 
-    static let macHasNotIdentifiedPrinter = "Your computer has not identified this printer yet. If this stays, update Studio Companion on your computer."
+    /// Narrow model authority for a project file on a reviewed rack feed.
+    /// Ordinary Companion commands continue to honor the rack restriction.
+    func rackProjectModelEvidence(for printer: StudioRackPrinter) -> StudioRemotePrintModelProof? {
+        guard statusIsFresh, let report = status, let lan = report.lan_print, lan.helperReady,
+              lan.rack_print_review == 1, lan.rack_printer_model == printer.model,
+              let identity = report.printer?.identity, identity.isValid,
+              identity.serial_sha256 == lan.printer_serial_sha256,
+              expectedPrinterSerialSHA256 == nil || expectedPrinterSerialSHA256 == identity.serial_sha256,
+              let subscription = report.printer_model_subscription,
+              subscription.printer_serial_sha256 == identity.serial_sha256,
+              let evidence = report.printer_model_evidence, evidence.session_id == subscription.session_id,
+              evidence.printer_serial_sha256 == identity.serial_sha256,
+              let receipt = printerModelReceipt, receipt.generation == generation,
+              receipt.subscription == subscription.session_id, receipt.serial == identity.serial_sha256,
+              receipt.observedAt == evidence.observed_at, receipt.subscribedAt == subscription.subscribed_at,
+              receipt.model == evidence.printer_type, receipt.product == evidence.product_name,
+              uptime() >= receipt.receivedUptime, now().timeIntervalSince(receipt.observedAt) >= -5,
+              StudioRackPrinter(code: receipt.model) == printer,
+              !StudioPrinterIdentityPolicy.hasConflictingProduct(model: receipt.model, product: receipt.product) else {
+            return nil
+        }
+        return .init(controllerID: report.controller_id, controllerSession: report.session_id,
+                     connectionGeneration: recoveryConnectionGeneration, printerSerialSHA256: identity.serial_sha256,
+                     printerSubscription: subscription.session_id, printerModel: receipt.model, printerProduct: receipt.product)
+    }
+
+    static let macHasNotIdentifiedPrinter = "Your computer has not identified this printer yet. If this stays, update Polyform Slicer Companion on your computer."
+
+    /// A1 firmware can identify the model in the authenticated version
+    /// command only. Companion attests that proof separately for project files.
+    var a1ProjectModelEvidence: StudioRemotePrintModelProof? {
+        guard statusIsFresh, let report = status, let lan = report.lan_print, lan.helperReady,
+              let code = lan.a1_version_printer_type, ["N1", "N2S"].contains(code),
+              let identity = report.printer?.identity, identity.isValid, identity.source == "lan_authenticated_mqtt",
+              identity.serial_sha256 == lan.printer_serial_sha256,
+              expectedPrinterSerialSHA256 == nil || expectedPrinterSerialSHA256 == identity.serial_sha256,
+              let subscription = report.printer_model_subscription, !subscription.unqualified_observed,
+              subscription.printer_serial_sha256 == identity.serial_sha256,
+              !unqualifiedModelSerials.contains(identity.serial_sha256),
+              modelHistory.allowsCurrentIdentity(serialHash: identity.serial_sha256, h3cQualified: false),
+              now().timeIntervalSince(subscription.subscribed_at) >= -5 else { return nil }
+        if let evidence = report.printer_model_evidence {
+            guard evidence.session_id == subscription.session_id, evidence.printer_serial_sha256 == identity.serial_sha256,
+                  evidence.printer_type == nil || evidence.printer_type == code,
+                  !StudioPrinterIdentityPolicy.hasConflictingProduct(model: code, product: evidence.product_name) else { return nil }
+        }
+        return .init(controllerID: report.controller_id, controllerSession: report.session_id,
+                     connectionGeneration: recoveryConnectionGeneration, printerSerialSHA256: identity.serial_sha256,
+                     printerSubscription: subscription.session_id, printerModel: code)
+    }
+
+    var projectPrintIdentityChangeBlock: String? {
+        a1ProjectModelEvidence != nil ? nil : modelIdentityChangeBlock
+    }
 
     var modelIdentityChangeBlock: String? {
         let selectedSerial = expectedPrinterSerialSHA256 ?? status?.printer?.identity?.serial_sha256
@@ -795,7 +853,7 @@ import Foundation
     /// Manual fields/import may replace the Mac session or its target. Require
     /// the composed app-wide idle fence; GET-only recovery keeps using connect.
     func connectEditedConfiguration(_ selected: StudioControllerConfiguration, token: String, remember: Bool) async -> Bool {
-        guard canYieldAutomaticRoute, automaticRouteChangeAllowed() else {
+        guard canYieldAutomaticRoute, automaticRouteChangeAllowed() || (configuration == nil && canPairWithPendingPrintReview(nil)) else {
             message = StudioSetupError.busy.localizedDescription; return false
         }
         let intent = UUID()
@@ -838,6 +896,20 @@ import Foundation
         if generation == g { setBusy(false) }
     }
 
+    /// A newly committed pairing can report in the foreground even when its first
+    /// printer is offline. Explicit Disconnect clears the saved reconnect preference.
+    var canStartPairedMonitoring: Bool {
+        configuration != nil && savedTokenAvailable && reconnectAutomatically == true &&
+            connectionIntentID == nil && connectionRecovery == .stopped && phase == .disconnected &&
+            !isBusy && !setupRecoveryRequired && !persistenceBroken
+    }
+
+    func startPairedMonitoring() {
+        guard canStartPairedMonitoring else { return }
+        reconnectConfiguration = configuration
+        connectionIntentID = UUID()
+    }
+
     /// Restores this paired transport only. It never prepares, reconciles,
     /// authorizes or resubmits an existing operation.
     func reconnectSavedConnection() async {
@@ -862,7 +934,7 @@ import Foundation
             do { try persist() }
             catch {
                 persistenceBroken = true
-                message = "Couldn't save the disconnect. Auto-reconnect is off until Studio restarts; saved commands are kept."
+                message = "Couldn't save the disconnect. Auto-reconnect is off until Polyform Slicer restarts; saved commands are kept."
             }
         }
     }
@@ -1070,6 +1142,7 @@ import Foundation
         suspendedCompletedPreparation = nil
         homeSubnetWasLikely = routeRace?.localRouteLikely(selected.baseURL.host ?? "")
         setPhase(.connected); lastConnectionError = nil
+        StudioUsageMilestones.shared.record(.companionConnection)
         acceptMotionStatus(report, arrival: motionArrival)
         await observeTaskControl(using: api, generation: g)
         setMessage(attempt != nil ? StudioControllerError.unresolvedAttempt.localizedDescription
@@ -1834,7 +1907,7 @@ import Foundation
             else if status?.capabilities[StudioControllerCommand.preparePrint.rawValue] != true {
                 message = "Your computer has not enabled preparing print files. Refresh its status before trying again."
             } else {
-                message = "Studio needs a current status from your computer and the selected printer to prepare this print file. Refresh and try again."
+                message = "Polyform Slicer needs a current status from your computer and the selected printer to prepare this print file. Refresh and try again."
             }
             return nil
         }

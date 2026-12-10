@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <string_view>
 #include <limits>
 #include <map>
 #include <optional>
@@ -63,10 +64,11 @@ void check_purge_defaults(const Studio::EffectiveProfile& profile, std::size_t m
 }
 }
 
-// Usage: Studio_profile_tests <upstream resources directory> <private output directory>
+// The staged app adds P3C to the engine's pinned base catalog.
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::cerr << "usage: profile_catalog_tests <resources> <output-directory>\n";
+    const bool expect_p3c = argc == 4 && std::string_view(argv[3]) == "--with-p3c";
+    if (argc != 3 && !expect_p3c) {
+        std::cerr << "usage: profile_catalog_tests <resources> <output-directory> [--with-p3c]\n";
         return 2;
     }
     const std::filesystem::path resources = std::filesystem::canonical(argv[1]);
@@ -111,8 +113,15 @@ int main(int argc, char** argv) {
             check(catalog.printer_vendor_id(known) == "BBL" && !catalog.printer_model_id(known).empty(), "known vendor model did not resolve");
             known_models.insert(row.at("printer_model").get<std::string>());
         }
-        // 2.9.1 adds the Bambu Lab H3C to the 14 models of the 2.8.4 pin.
-        check(known_models.size() == 15 && known_models.count("Bambu Lab H3C") == 1, "trusted BBL model coverage changed");
+        std::set<std::string> expected_models{
+            "Bambu Lab A1 mini", "Bambu Lab A1", "Bambu Lab A2L",
+            "Bambu Lab P1P", "Bambu Lab P1S", "Bambu Lab P2S",
+            "Bambu Lab X1", "Bambu Lab X1 Carbon", "Bambu Lab X1E", "Bambu Lab X2D",
+            "Bambu Lab H2S", "Bambu Lab H2D", "Bambu Lab H2D Pro", "Bambu Lab H2C", "Bambu Lab H3C"
+        };
+        if (expect_p3c) expected_models.insert("Bambu Lab P3C");
+        check(known_models == expected_models, "trusted BBL model coverage changed");
+        record("exact BBL model coverage for the selected resource bundle");
         auto custom_identity = generic.config;
         custom_identity.set_key_value("printer_settings_id", new Slic3r::ConfigOptionString("My inherited custom printer"));
         check(catalog.printer_vendor_id(custom_identity) == "BBL", "custom display name lost canonical model vendor");

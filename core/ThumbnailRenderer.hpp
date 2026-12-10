@@ -52,6 +52,17 @@ struct ThumbnailMaterialColor {
 ThumbnailMaterialColor validate_thumbnail_material(const Slic3r::DynamicPrintConfig& config, std::size_t material,
                                                     const std::function<void()>& check);
 
+using PreviewTriangle = std::array<Slic3r::Vec3d, 3>;
+using PreviewTriangleConsumer = std::function<void(const PreviewTriangle&, bool reflected,
+                                                   const std::array<unsigned char, 3>&, std::size_t material,
+                                                   std::size_t instance_id)>;
+using PreviewTriangleSource = std::function<void(const PreviewTriangleConsumer&, const std::function<void()>&)>;
+
+PlatePreviewVariants render_x2d_plate_previews(const Slic3r::DynamicPrintConfig& config,
+    const std::function<Slic3r::Vec3d(const Slic3r::Vec3d&)>& iso_projection,
+    const Slic3r::Vec3d& iso_center, double iso_scale, const PreviewTriangleSource& triangles,
+    const std::function<void()>& checkpoint);
+
 // Resolved surfaces are in object coordinates so every completed instance of
 // a part can share one subtraction. Missing entries keep the authoring mesh.
 struct ThumbnailCuts {

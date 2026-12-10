@@ -130,7 +130,7 @@ struct StudioPresetSaveSheet: View {
                             .studioFont(.caption).foregroundStyle(StudioColor.textSecondary)
                             .accessibilityIdentifier("preset.save.builtin")
                     } else {
-                        Text("Saved in Files › On My iPad › Studio › Presets, in Bambu Studio's format.")
+                        Text("Saved in Files › On My iPad › Polyform Slicer › Presets, in Bambu Studio's format.")
                             .studioFont(.caption).foregroundStyle(StudioColor.textTertiary)
                     }
                 }
@@ -239,7 +239,7 @@ struct StudioNewFilamentSheet: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: StudioSpace.x8) {
                         Label("Built-in presets stay unchanged.", systemImage: "lock")
-                        Text("Your name and settings stay in Studio. The AMS uses the starting material, such as Generic PLA.")
+                        Text("Your name and settings stay in Polyform Slicer. The AMS uses the starting material, such as Generic PLA.")
                     }
                 }
                 .studioFormRow()

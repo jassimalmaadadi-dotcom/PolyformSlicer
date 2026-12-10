@@ -515,7 +515,7 @@ private enum StudioRecoveryProject {
     @Published private(set) var packagePickerPresentedID: UUID?
     @Published private(set) var needsDocumentRefresh = false
     private var openCommitUnresolved = false
-    private static let unresolvedOpenMessage = "The active project could not be confirmed. Close and reopen PolyformSlicer before editing or saving."
+    private static let unresolvedOpenMessage = "The active project could not be confirmed. Close and reopen Polyform Slicer before editing or saving."
     /// A settings read failed after the core had already changed. The next edit
     /// reads them again before it builds on what is on screen.
     private var settingsRefreshPending = false
@@ -1532,7 +1532,7 @@ private enum StudioRecoveryProject {
     private func reportInterruptedSlice() {
         guard FileManager.default.fileExists(atPath: interruptedSliceMarker.path) else { return }
         try? FileManager.default.removeItem(at: interruptedSliceMarker)
-        error = "Slicing stopped when Studio closed. Slice again."
+        error = "Slicing stopped when Polyform Slicer closed. Slice again."
     }
 
     func choices(printer: String, process: String = "") async -> ProfileCatalogState? {
@@ -1992,6 +1992,26 @@ private enum StudioRecoveryProject {
         return StudioPresetEdits(value, definitions: settingDefinitions)
     }
 
+    func applyX2DUSBAMS(_ setup: StudioNozzleGrouping.X2DUSBAMS, routing: ProfileSelection,
+                        expectedRevision: UInt64, plate: Int) async -> Bool {
+        var applied = false
+        await perform("Applying USB AMS setup…") {
+            guard revision == expectedRevision, plateLayout.active == plate else {
+                throw StudioProblem.message("The plate changed. Open AMS for USB again.")
+            }
+            guard routingState.editable, !routingState.globalRequiresRepair else {
+                throw StudioProblem.message(routingState.issue ?? "Select a plate with a valid print setup first.")
+            }
+            _ = try await command(["command": "routing", "selection": routing.commandValue,
+                                   "expected_revision": revision, "x2d_usb_ams": setup.commandValue,
+                                   "mesh": false])
+            try await reloadSettings()
+            try await saveRecovery()
+            applied = true
+        }
+        return applied
+    }
+
     /// `keeping` carries applied edits onto the new presets (the "Keep
     /// changes" answer); nil uses the new presets' own values.
     /// `rebase` describes the change as an edit (one chip, one colour): it is
@@ -2319,7 +2339,7 @@ private enum StudioRecoveryProject {
         guard project == historyProjectID, selection == expected,
               effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode) == colors,
               (try? device.printerSyncInventory(.filaments, catalog: catalog)) == inventory,
-              let observation = device.printerSyncObservation(catalog: catalog) else { return }
+              let observation = device.printerSyncObservation() else { return }
         syncedFilamentOrigin = StudioSyncedFilamentOrigin(project: project, revision: revision, selection: expected,
             colors: colors, inventory: inventory, observation: observation, selected: selected)
     }
@@ -2332,7 +2352,7 @@ private enum StudioRecoveryProject {
               inventory.binding == current.binding, inventory.model == current.model,
               StudioProjectSpoolMatcher.printerMatches(selection: expected, catalog: catalog, inventory: current),
               let chosen = slots[chosenIndex], current.slots.contains(chosen),
-              let observation = device.printerSyncObservation(catalog: catalog) else { return }
+              let observation = device.printerSyncObservation() else { return }
         let retained = slots.filter { current.slots.contains($0.value) }
         guard let origin = StudioSyncedFilamentOrigin(project: project, revision: revision, selection: expected,
             colors: colors, inventory: current, observation: observation, slotsByIndex: retained) else { return }
@@ -2351,7 +2371,7 @@ private enum StudioRecoveryProject {
         guard let current = try? device.printerSyncInventory(.filaments, catalog: catalog),
               let colors = effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode),
               StudioProjectSpoolMatcher.printerMatches(selection: selection, catalog: catalog, inventory: current),
-              let observation = device.printerSyncObservation(catalog: catalog) else {
+              let observation = device.printerSyncObservation() else {
             syncedFilamentOrigin = nil
             return [:]
         }
@@ -4276,6 +4296,24 @@ private enum StudioRecoveryProject {
         var setup = environment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] == "native-package-workflow-no-owner" ||
             StudioDeviceUIFixture.activeName == "print-hotends"
             ? StudioPackageUITestFixture.controllerH2CSetup : StudioPackageUITestFixture.singleNozzleSetup
+        if let fixture = StudioDeviceUIFixture.activeName, fixture.hasPrefix("sync-h3c-rack") || fixture.hasPrefix("sync-p3c-rack") {
+            let rack: StudioRackPrinter = fixture.hasPrefix("sync-h3c-rack") ? .h3c : .p3c
+            guard let printer = catalog.printers.first(where: { $0.name == rack.model + " 0.4 nozzle" }),
+                  let available = await choices(printer: printer.name, process: printer.defaultProcess),
+                  let filament = available.filaments.first(where: { $0.origin == .system && $0.compatible && $0.name.hasPrefix("Bambu PLA Basic") })
+            else {
+                error = "The simulator could not find the test printer's stock profile."
+                return
+            }
+            setup.printer = printer.name
+            setup.process = printer.defaultProcess
+            setup.filaments = [filament.name]
+            setup.nozzleConfiguration = StudioProfileChoice.defaultNozzles(for: printer)
+            setup.nozzleVolumeTypes = StudioProfileChoice.defaultNozzleModes(for: printer)
+            setup.bedType = "Textured PEI Plate"
+            setup = StudioProfileChoice.adaptingRoutes(setup,
+                previousPrinter: catalog.printers.first { $0.name == selection.printer }, printer: printer, choices: available)
+        }
         if environment["STUDIO_UI_TEST_PRIME_TOWER"] == "1" {
             setup.filaments = ["Generic PLA", "Generic PLA"]
             setup.filamentMap = [1, 1]; setup.filamentVolumeMap = [0, 0]
@@ -6140,9 +6178,10 @@ private enum StudioRecoveryProject {
         }
     }
 
-    func prepareSlicedPackageExport(confirmedConflict: StudioPackageConflict? = nil) async {
+    func prepareSlicedPackageExport(plate: Int? = nil, confirmedConflict: StudioPackageConflict? = nil) async {
         guard canExportSlicedPackage, await applyPendingSettings(), canExportSlicedPackage else { return }
-        let target = plateLayout.active
+        let target = plate ?? plateLayout.active
+        guard plateLayout.nonEmptyPlates.contains(where: { $0.index == target }) else { return }
         await perform("Preparing sliced 3MF…", kind: .slice) {
             let acceptConflicts = try acceptPackageConflict(confirmedConflict, plate: target, purpose: .export)
             let expected = revision
@@ -6165,14 +6204,23 @@ private enum StudioRecoveryProject {
             try checkSliceOperation(token, revision: expected)
             let exports = root.appendingPathComponent("PackageExports", isDirectory: true)
             let filename = StudioPackageExportRequest.filename(for: exportName(plate: target))
-            let copy = try await Task.detached(priority: .userInitiated) {
-                try package.prepareExport(in: exports, filename: filename)
+            let isX2D = catalog.printers.first { $0.name == selection.printer }?.printerModel == "Bambu Lab X2D"
+            let completed = staged?.routing ?? plateCache[target]?.routing
+            let hotends = isX2D ? Set(completed?.materials.flatMap { $0.nozzles.map(\.extruder) } ?? []).sorted() : []
+            let request = try await Task.detached(priority: .userInitiated) {
+                let copy = try package.prepareExport(in: exports, filename: filename)
+                guard isX2D else { return StudioPackageExportRequest(url: copy) }
+                do { return try StudioPackageExportRequest(url: copy, x2dPlate: target + 1, hotends: hotends) }
+                catch {
+                    try? FileManager.default.removeItem(at: copy.deletingLastPathComponent())
+                    throw error
+                }
             }.value
             do { try checkSliceOperation(token, revision: expected) }
             catch {
                 // This is only the new presentation copy, never a committed core
                 // artifact. Cancellation cannot remove the completed slice.
-                try? await Task.detached { try FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }.value
+                try? await Task.detached { try FileManager.default.removeItem(at: request.url.deletingLastPathComponent()) }.value
                 throw error
             }
             do {
@@ -6182,12 +6230,12 @@ private enum StudioRecoveryProject {
                 }
             }
             catch {
-                try? await Task.detached { try FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }.value
+                try? await Task.detached { try FileManager.default.removeItem(at: request.url.deletingLastPathComponent()) }.value
                 throw error
             }
             if let staged { remember(staged); adoptIfCurrent(staged, owner: previewOwner) }
             let sliceWarnings = staged?.warnings ?? plateCache[target]?.warnings ?? []
-            presentOfflineExport(.package(StudioPackageExportRequest(url: copy)),
+            presentOfflineExport(.package(request),
                                  needsReview: sliceWarnings.contains(Self.offlineToolWarning))
         }
     }
@@ -6536,6 +6584,7 @@ private enum StudioRecoveryProject {
                 warningTargets[message] = target
             }
         }
+        if Self.jsonBoolean(result["reused"]) != true { StudioUsageMilestones.shared.record(.slice) }
         return StudioPreparedSlice(preview: preparedPreview, previewURL: previewURL, reducedOverviewForUITest: reduceOverview,
             summary: SliceSummary(estimatedSeconds: estimate.doubleValue, layers: loaded.layerHeights.count, toolCount: tools.count,
                                   statisticsJSON: (report["statistics"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }),
@@ -6872,7 +6921,7 @@ private enum StudioRecoveryProject {
     /// a suspended slice resumes in the foreground. If iPadOS later closes
     /// Studio instead, the next launch says so (reportInterruptedSlice).
     private func backgroundTimeExpired() {
-        if slicing { status = "Slicing pauses while Studio is in the background…" }
+        if slicing { status = "Slicing pauses while Polyform Slicer is in the background…" }
         releaseBackgroundTime()
     }
     private func releaseBackgroundTime() {
@@ -7416,13 +7465,13 @@ private enum StudioRecoveryProject {
         guard settingDefinitions.isEmpty else { return }
         let response = try await command(["command": "settings_schema"])
         guard let value = response["schema"] as? [String: Any] else {
-            throw StudioProblem.message("Settings couldn't load. Reinstall Studio.")
+            throw StudioProblem.message("Settings couldn't load. Reinstall Polyform Slicer.")
         }
         let encoded = try JSONSerialization.data(withJSONObject: value)
         // Decoding ~1,000 definitions is the slow part: off the main actor.
         let schema = try await Task.detached(priority: .userInitiated) { try JSONDecoder().decode(StudioSettingsSchema.self, from: encoded) }.value
         guard (1...2).contains(schema.version), !schema.definitions.isEmpty else {
-            throw StudioProblem.message("Settings couldn't load. Reinstall Studio.")
+            throw StudioProblem.message("Settings couldn't load. Reinstall Polyform Slicer.")
         }
         settingDefinitions = schema.definitions
         let scopes = response["model_scopes"] as? [String: Any] ?? [:]
@@ -7800,7 +7849,7 @@ struct StudioImportNote: Equatable, Identifiable, Sendable {
     /// Why settings are listed at all, for a note that left some out or reset them.
     var explanation: String? {
         if settings.contains(where: { $0.change == .preservedUnapplied }) {
-            return "PolyformSlicer keeps these settings in the project file. Review them in the slicer that created the file if they matter to your print."
+            return "Polyform Slicer keeps these settings in the project file. Review them in the slicer that created the file if they matter to your print."
         }
         guard settings.contains(where: { $0.change != .fromPresets }) else { return nil }
         return "Bambu Studio adds and changes settings between versions. These settings couldn't be used as saved."

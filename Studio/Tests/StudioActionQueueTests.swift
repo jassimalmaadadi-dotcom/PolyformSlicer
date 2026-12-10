@@ -422,7 +422,7 @@ import Combine
         XCTAssertNil(StudioImportFile.problem(with: URL(fileURLWithPath: "/a/Bracket.step")), "STEP opens")
         XCTAssertNil(StudioImportFile.problem(with: URL(fileURLWithPath: "/a/Bracket.STP")))
         XCTAssertEqual(StudioImportFile.problem(with: URL(fileURLWithPath: "/a/notes.txt")),
-                       "Studio opens 3MF, STL, STEP, OBJ, AMF, SVG, glTF, FBX, USD, PLY and Alembic files.")
+                       "Polyform Slicer opens 3MF, STL, STEP, OBJ, AMF, SVG, glTF, FBX, USD, PLY and Alembic files.")
         XCTAssertEqual(UTType.studioProject.identifier, "com.bambulab.3mf")
         let declared = Bundle.main.object(forInfoDictionaryKey: "UTImportedTypeDeclarations") as? [[String: Any]] ?? []
         let identifiers = declared.compactMap { $0["UTTypeIdentifier"] as? String }

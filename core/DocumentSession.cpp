@@ -460,7 +460,13 @@ void retain_unchanged_profile_values(const DynamicPrintConfig& previous, Dynamic
     const auto includes = [](const std::vector<std::string>& keys, const std::string& key) {
         return std::find(keys.begin(), keys.end(), key) != keys.end();
     };
+    const bool same_printer_model = same("printer_model");
     const auto scope_unchanged = [&](const std::string& key) {
+        // Desktop stores this list under a separate project key, but it
+        // describes the chosen process preset, not a project-wide override.
+        if (key == "print_compatible_printers") return same_process;
+        if (key == "extruder_ams_count" || key == "has_filament_switcher" || key == "enable_filament_dynamic_map")
+            return same_printer_model;
         if (includes(Preset::filament_options(), key)) return same_materials;
         if (includes(Preset::printer_options(), key)) return same_printer;
         if (includes(Preset::print_options(), key)) return same_process;
@@ -5636,7 +5642,8 @@ void DocumentSession::apply_profile_edit(const DynamicPrintConfig& config, const
     state_->changed();
 }
 
-void DocumentSession::apply_active_plate_routing(const DynamicPrintConfig& routing, std::uint64_t expected_revision, bool edit_global_nozzle_groups) {
+void DocumentSession::apply_active_plate_routing(const DynamicPrintConfig& routing, std::uint64_t expected_revision,
+                                                  bool edit_global_nozzle_groups, std::optional<X2DUSBAMS> usb_ams) {
     std::lock_guard<std::mutex> lock(core_mutex);
     if (expected_revision != UINT64_MAX && expected_revision != revision()) throw std::runtime_error("The project changed before routing could apply; reopen print setup");
     for (const auto* key : {"printer_settings_id", "print_settings_id", "filament_settings_id", "nozzle_diameter", "nozzle_volume_type"}) {
@@ -5650,6 +5657,25 @@ void DocumentSession::apply_active_plate_routing(const DynamicPrintConfig& routi
     auto staged = editable_plates(*state_->document);
     const auto active = active_index(*state_->document);
     DynamicPrintConfig candidate = state_->document->config;
+    bool ams_changed = false;
+    if (usb_ams) {
+        const auto* switcher = candidate.option<ConfigOptionBool>("has_filament_switcher");
+        const auto* dynamic = candidate.option<ConfigOptionBool>("enable_filament_dynamic_map");
+        if (state_->catalog().printer_model_id(candidate) != "N6" ||
+            (switcher && switcher->value) || (dynamic && dynamic->value))
+            throw std::runtime_error("USB AMS setup requires an X2D with AMS units connected directly to its hotends");
+        const auto valid_counts = [](const std::array<int, 2>& units, int limit) {
+            return units[0] >= 0 && units[0] <= limit && units[1] >= 0 && units[1] <= limit - units[0];
+        };
+        if (!valid_counts(usb_ams->single_slot, 8) || !valid_counts(usb_ams->four_slot, 4))
+            throw std::runtime_error("The X2D supports up to four 4-slot AMS units and eight AMS HT units");
+        std::vector<std::string> counts;
+        for (std::size_t side = 0; side < 2; ++side)
+            counts.push_back("1#" + std::to_string(usb_ams->single_slot[side]) + "|4#" + std::to_string(usb_ams->four_slot[side]));
+        const auto* current = candidate.option<ConfigOptionStrings>("extruder_ams_count");
+        ams_changed = !current || current->values != counts;
+        if (ams_changed) candidate.set_key_value("extruder_ams_count", new ConfigOptionStrings(std::move(counts)));
+    }
     const auto* old_groups = candidate.option<ConfigOptionInts>("filament_nozzle_map");
     const auto* new_groups = routing.option<ConfigOptionInts>("filament_nozzle_map");
     const bool groups_changed = old_groups && new_groups && old_groups->values != new_groups->values;
@@ -5672,7 +5698,7 @@ void DocumentSession::apply_active_plate_routing(const DynamicPrintConfig& routi
     }
     stage_plate_routing(candidate, staged[active]->config, routing);
     for (std::size_t p = 0; p < staged.size(); ++p) {
-        if (!groups_changed && p != active) continue;
+        if (!ams_changed && !groups_changed && p != active) continue;
         auto effective = state_->active_configuration(candidate, &staged[p]->config);
         try {
             ProfileCatalog::validate_cardinalities(effective, effective.option<ConfigOptionStrings>("filament_type")->size());
@@ -5681,8 +5707,8 @@ void DocumentSession::apply_active_plate_routing(const DynamicPrintConfig& routi
             throw std::runtime_error("Plate " + std::to_string(p + 1) + ": " + error.what() + "; project unchanged");
         }
     }
-    if (!groups_changed && !state_->document->plates.empty() && options(staged[active]->config) == options(state_->document->plates[active]->config)) return;
-    for (std::size_t p = 0; p < staged.size(); ++p) if (groups_changed || p == active) invalidate_plate_artifacts(*staged[p]);
+    if (!ams_changed && !groups_changed && !state_->document->plates.empty() && options(staged[active]->config) == options(state_->document->plates[active]->config)) return;
+    for (std::size_t p = 0; p < staged.size(); ++p) if (ams_changed || groups_changed || p == active) invalidate_plate_artifacts(*staged[p]);
     state_->checkpoint(); state_->document->config = std::move(candidate); state_->document->plates.swap(staged); state_->changed();
 }
 

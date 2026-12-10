@@ -32,7 +32,7 @@ enum StudioStorageCommand {
     /// command); browsing, download and delete travel over FTPS, not MQTT.
     static let routes: Set<String> = ["print.project_file"]
     static let downloadLimit: Int64 = PrinterStorageClient.defaultDownloadLimit
-    static let unavailableText = "Printer storage is unavailable. Check the printer connection or PolyformSlicer Companion on your computer."
+    static let unavailableText = "Printer storage is unavailable. Check the printer connection or Polyform Slicer Companion on your computer."
     static let deleteMessage = "This can't be undone."
     static func deleteTitle(_ name: String) -> String { "Delete \(name) from the USB stick?" }
     static func deleteConfirmationMessage(printerName: String?) -> String {
@@ -630,7 +630,7 @@ struct StudioStoragePrintPlan {
     /// button can become available. Do not make that review unreachable.
     var canReview: Bool { problems.allSatisfy { $0 == Self.hotendText } }
 
-    static let inFolderText = "Print from storage isn't available yet for files in folders. Studio only starts files at the top of the USB stick, the place it has confirmed the printer accepts."
+    static let inFolderText = "Print from storage isn't available yet for files in folders. Polyform Slicer only starts files at the top of the USB stick, the place it has confirmed the printer accepts."
     static let hotendText = "Ask the printer to assign compatible hotends for this stored plate."
     static let noGcodeText = "This file has no G-code. Slice it and export it again."
 
@@ -1191,7 +1191,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-        } catch { notice = Notice(text: "Studio couldn't prepare space for the download.", isError: true); return }
+        } catch { notice = Notice(text: "Polyform Slicer couldn't prepare space for the download.", isError: true); return }
         notice = nil
         transfer = Transfer(path: item.path, received: 0, total: item.size)
         let partial = directory.appendingPathComponent("download.part"), path = item.path
@@ -1240,7 +1240,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
     private func downloadFailed(_ item: StudioStorageItem, error: Error) {
         transfer = nil; transferTask = nil
         if hasRetainedRemoteDownload(item.path) {
-            notice = Notice(text: "Download paused. Resume download continues the same saved copy, even after reopening Studio. The printer request is not repeated.", isError: !Self.isCancellation(error)); return
+            notice = Notice(text: "Download paused. Resume download continues the same saved copy, even after reopening Polyform Slicer. The printer request is not repeated.", isError: !Self.isCancellation(error)); return
         }
         if Self.isCancellation(error) { notice = Notice(text: "Download stopped.", isError: false); return }
         notice = Notice(text: StudioStorageText.transferFailure(error, name: item.name), isError: true)
@@ -1383,8 +1383,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
         let browserCurrent = browser?.isCurrent(for: device) ?? false
         context.homeNetwork = browserCurrent && printBinding(device) != nil
         context.idle = StudioLANPrinter.idleStates.contains((snapshot?.state ?? "").uppercased())
-        if let model = snapshot?.printerModel { context.printerIsH2C = StudioStorageCommand.h2cModels.contains(model) }
-        else if let product = snapshot?.productName { context.printerIsH2C = product == "Bambu Lab H2C" }
+        context.printerIsH2C = device.projectPrinterModel == "Bambu Lab H2C"
         context.slots = (try? device.printerSyncInventory(.filaments))?.slots.map { slot in
             StudioBridgePrintSlot(amsID: slot.amsID, slotID: slot.trayID, material: slot.material, color: slot.color,
                                   filamentID: slot.filamentID, extruder: slot.logicalExtruder)
@@ -1511,7 +1510,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
             return nil
         } catch {
             if Self.isCancellation(error) || Task.isCancelled { return "Print canceled. Nothing was sent to the printer." }
-            return "Studio couldn't confirm the file on the USB stick, so nothing was sent. " +
+            return "Polyform Slicer couldn't confirm the file on the USB stick, so nothing was sent. " +
                 StudioStorageText.transferFailure(error, name: path.name ?? "")
         }
     }
@@ -1563,17 +1562,18 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
         }
         printJob = pending
         let baseline = StudioLANStartWatch.Report(device.snapshot)
+        let startedAt = Date()
         // The durable sending record now exists. This is the sole submission;
         // a later launch restores uncertainty and cannot replay this command.
         do {
             let reply = try await device.sendControlCommand(StudioStorageCommand.projectFile(plan), envelope: "print", timeout: 20)
             guard (reply["result"] as? String)?.lowercased() == "success" else {
-                updateJob(id, .uncertain, "The printer's answer wasn't a clear yes. Check the printer's screen; Studio won't resend it.")
+                updateJob(id, .uncertain, "The printer's answer wasn't a clear yes. Check the printer's screen; Polyform Slicer won't resend it.")
                 return
             }
             updateJob(id, .accepted, "Waiting for the printer to report it's printing this file…")
             watch(id, path: item.path, taskName: StudioStorageCommand.taskName(item.name), baseline: baseline,
-                  binding: admission, device: device)
+                  binding: admission, device: device, startedAt: startedAt)
         } catch let error as StudioFilamentCommandError {
             switch error {
             case .busy: updateJob(id, .notSent, error.errorDescription)
@@ -1585,7 +1585,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
             // iPad. Only the explicit update guard is known to run before send.
             updateJob(id, error == .printerUpdating ? .notSent : .uncertain, error.errorDescription)
         } catch {
-            updateJob(id, .uncertain, "The print command may have reached the printer. Check its screen; Studio won't resend it.")
+            updateJob(id, .uncertain, "The print command may have reached the printer. Check its screen; Polyform Slicer won't resend it.")
         }
     }
 
@@ -1611,7 +1611,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
     /// (StudioLANStartWatch). Only reports from the printer and session the
     /// command went to count, and only a gcode_file naming exactly this file.
     private func watch(_ id: UUID, path: PrinterStoragePath, taskName: String, baseline: StudioLANStartWatch.Report,
-                       binding: StudioStoragePrintBinding, device: StudioDeviceStore) {
+                       binding: StudioStoragePrintBinding, device: StudioDeviceStore, startedAt: Date) {
         watchTask?.cancel()
         let marker = path.relativePath
         watchTask = Task { [weak self, weak device] in
@@ -1620,7 +1620,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, let device, self.printJob?.id == id else { return }
                 guard device.endpoint.map({ StudioRemotePrintPolicy.printerSerialSHA256($0.serial) }) == binding.printerSHA256 else {
-                    self.updateJob(id, .uncertain, "Studio switched to another printer, so it can't see whether this print started. Check the printer's screen; Studio won't resend it.")
+                    self.updateJob(id, .uncertain, "Polyform Slicer switched to another printer, so it can't see whether this print started. Check the printer's screen; Polyform Slicer won't resend it.")
                     return
                 }
                 guard self.printBinding(device) == binding else { continue }
@@ -1629,6 +1629,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
                 if let reported = snapshot.gcodeFile { report.gcodeFile = Self.reportNamesFile(reported, path: path) ? marker : "" }
                 switch watch.observe(report) {
                 case .printing?:
+                    StudioUsageMilestones.shared.record(.printStarted, startedAt: startedAt)
                     self.updateJob(id, .printing, "Seen in the printer's report: it's running this file.")
                     return
                 case .attention(let what)?:
@@ -1668,7 +1669,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
 // MARK: - Text
 
 enum StudioStorageText {
-    static let tooLargeText = "This file is larger than 200 MB, the most Studio downloads from the printer."
+    static let tooLargeText = "This file is larger than 200 MB, the most Polyform Slicer downloads from the printer."
     static let storageUnavailableText = "Can't read the USB stick. Check it's inserted.\nIf it still can't be read, try formatting it on the printer."
 
     static func size(_ bytes: Int64?) -> String {
@@ -1796,7 +1797,7 @@ enum StudioStorageAvailabilityPresentation {
                 return "Your computer's storage connection belongs to a different printer. Check connection settings."
             }
             if !context.storageReported || !context.storageUsable {
-                return "Connected via your computer, but this Studio Companion does not provide ready printer storage. Update PolyformSlicer Companion or connect on the printer’s Wi-Fi."
+                return "Connected via your computer, but this Polyform Slicer Companion does not provide ready printer storage. Update Polyform Slicer Companion or connect on the printer’s Wi-Fi."
             }
             if !context.macAPIAvailable {
                 return "The computer storage connection is updating. Wait for it to reconnect, then refresh."
@@ -1810,7 +1811,7 @@ enum StudioStorageAvailabilityPresentation {
             return "Printer storage is waiting for the connection to finish reconnecting."
         }
         if context.monitoringConnected && context.monitoringUsesRemoteAccess {
-            return "Connected via your computer for printer status. Storage needs a ready Studio Companion connection."
+            return "Connected via your computer for printer status. Storage needs a ready Polyform Slicer Companion connection."
         }
         if context.macConfigured {
             return "Connect your computer to browse printer storage, or connect on the printer’s Wi-Fi."
@@ -2067,7 +2068,7 @@ struct StudioStoragePage: View {
                 Text("Only \(store.tab.rawValue.lowercased()) files and folders are shown.")
                     .accessibilityIdentifier("storage.hidden")
             }
-            Text("Downloads stay until Studio closes. Share to keep a copy.")
+            Text("Downloads stay until Polyform Slicer closes. Share to keep a copy.")
                 .accessibilityIdentifier("storage.note")
         }
         .font(.subheadline).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 300, alignment: .leading)
@@ -2278,7 +2279,7 @@ struct StudioStoragePage: View {
                 .font(labelFont).foregroundStyle(StudioColor.textSecondary)
                 .accessibilityIdentifier("storage.hidden")
         }
-        Text("Downloads stay until Studio closes. Share to keep a copy.")
+        Text("Downloads stay until Polyform Slicer closes. Share to keep a copy.")
             .font(labelFont).foregroundStyle(StudioColor.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("storage.note")

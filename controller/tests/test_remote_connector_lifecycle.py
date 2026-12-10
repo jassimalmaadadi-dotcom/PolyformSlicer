@@ -96,6 +96,41 @@ class ConnectorSlotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(state), {'build_id', 'ready', 'pid', 'updated'})
             self.assertEqual([p.name for p in health.parent.iterdir()], [health.name])
 
+    async def test_live_health_publishes_mobile_tunnels_even_without_a_ready_relay_carrier(self):
+        import time
+        import uuid
+        from controller.server.service import MobileConnections
+        presence = MobileConnections(time.monotonic)
+        handle = presence.open_tunnel('ipad',str(uuid.uuid4()))
+        presence.flowing(handle)
+        with tempfile.TemporaryDirectory() as directory:
+            health = Path(directory).resolve() / 'connector-health.json'
+            client = connector.WebSocketConnector('wss://fixture.example/studio/v1/host',
+                'Basic Zml4dHVyZTpwYXNz',12345,pool_size=1,health_path=health,mobile_connections=presence)
+            gate = asyncio.Event()
+            async def stand_by(*_):
+                await gate.wait()
+            with patch.object(client,'serve_one',new=stand_by):
+                task = asyncio.create_task(client.run())
+                try:
+                    for _ in range(100):
+                        if health.exists(): break
+                        await asyncio.sleep(.02)
+                    active = json.loads(health.read_bytes())
+                    self.assertFalse(active['ready'])
+                    self.assertEqual(active['mobile_connections']['ipad']['state'],'connected')
+                    self.assertEqual(active['mobile_connections']['iphone']['state'],'unreported')
+                    presence.close_tunnel(handle)
+                    for _ in range(65):
+                        await asyncio.sleep(.1)
+                        active = json.loads(health.read_bytes())
+                        if active['mobile_connections']['ipad']['state'] == 'not_connected': break
+                    self.assertEqual(active['mobile_connections']['ipad']['state'],'not_connected')
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            self.assertNotIn('mobile_connections',json.loads(health.read_bytes()))
+
     async def test_serve_one_reports_served_stream_and_closes_local_writer(self):
         client = connector.WebSocketConnector('wss://fixture.example/studio/v1/host',
                                                'Basic Zml4dHVyZTpwYXNz', 12345, pool_size=1)

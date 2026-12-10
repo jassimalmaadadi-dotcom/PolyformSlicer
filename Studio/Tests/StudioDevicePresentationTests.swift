@@ -98,9 +98,15 @@ final class StudioDevicePresentationTests: XCTestCase {
     func testFixtureSelectionRequiresIsolatedSessionAndExactBuiltInName() {
         let environment = ["STUDIO_UI_TEST_DEVICE_FIXTURE": "monitoring"]
         XCTAssertNil(StudioDeviceUIFixture.selectedName(testSession: nil, environment: environment))
+        let expiring = ["STUDIO_UI_TEST_DEVICE_FIXTURE": "monitoring-expiring"]
+        XCTAssertNil(StudioDeviceUIFixture.selectedName(testSession: nil, environment: expiring))
+        #if targetEnvironment(simulator)
         XCTAssertEqual(StudioDeviceUIFixture.selectedName(testSession: UUID(), environment: environment), "monitoring")
-        XCTAssertNil(StudioDeviceUIFixture.selectedName(testSession: nil, environment: ["STUDIO_UI_TEST_DEVICE_FIXTURE": "monitoring-expiring"]))
-        XCTAssertEqual(StudioDeviceUIFixture.selectedName(testSession: UUID(), environment: ["STUDIO_UI_TEST_DEVICE_FIXTURE": "monitoring-expiring"]), "monitoring-expiring")
+        XCTAssertEqual(StudioDeviceUIFixture.selectedName(testSession: UUID(), environment: expiring), "monitoring-expiring")
+        #else
+        XCTAssertNil(StudioDeviceUIFixture.selectedName(testSession: UUID(), environment: environment))
+        XCTAssertNil(StudioDeviceUIFixture.selectedName(testSession: UUID(), environment: expiring))
+        #endif
         XCTAssertNil(StudioDeviceUIFixture.selectedName(testSession: UUID(), environment: ["STUDIO_UI_TEST_DEVICE_FIXTURE": "/tmp/status.json"]))
         XCTAssertNil(StudioDeviceUIFixture.selectedName(testSession: UUID(), environment: [:]))
     }
@@ -356,7 +362,8 @@ final class StudioDevicePresentationTests: XCTestCase {
         }
         XCTAssertEqual(action(nil), "Connect")
         XCTAssertEqual(action(endpoint), "Reconnect", "Retained target intent is the same whether connected or disconnected.")
-        XCTAssertEqual(action(endpoint, name: " Studio printer ", host: " 192.168.1.12\n", serial: "testprinter01 "), "Reconnect")
+        XCTAssertEqual(action(endpoint, name: " Studio printer ", host: " 192.168.1.12\n", serial: "TESTPRINTER01 "), "Reconnect")
+        XCTAssertEqual(action(endpoint, serial: "testprinter01"), "Update connection")
         XCTAssertEqual(action(endpoint, host: "192.168.1.13"), "Update connection")
         XCTAssertEqual(action(endpoint, serial: "TESTPRINTER02"), "Update connection")
         XCTAssertEqual(action(endpoint, name: "Other name"), "Update connection")

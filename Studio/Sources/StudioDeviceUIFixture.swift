@@ -15,17 +15,21 @@ import Combine
 /// an exact built-in fixture name are both required. No file paths, credentials,
 /// network connection, or user documents can supply a fixture.
 enum StudioDeviceUIFixture {
+    static let phoneAlertAck = "phase3-alert-ack"
     static let names = ["monitoring", "monitoring-expiring", "unknown", "sync", "task-controls"] + delayedSyncNames + motionFixtureNames + dropdownFixtureNames + phase3Names
     private static var phase3Names: [String] {
         #if targetEnvironment(simulator)
-        return ["phase3-printing", "phase3-overnight-printing", "phase3-paused", "phase3-idle", "phase3-finished", "phase3-remote-printing", "phase3-storage-endpoint", "saved-no-report", "phone-awaiting-report"]
+        return ["phase3-alert", phoneAlertAck, "phase3-printing", "phase3-overnight-printing", "phase3-paused", "phase3-idle", "phase3-finished", "phase3-remote-printing", "phase3-storage-endpoint", "saved-no-report", "phone-awaiting-report", "phone-printer-rejected", "first-local-setup"]
         #else
         return []
         #endif
     }
     private static var dropdownFixtureNames: [String] {
         #if targetEnvironment(simulator)
-        return ["dropdown-stream", "print-hotends", "sync-mixed-nozzles", "sync-active-p1s"]
+        return ["dropdown-stream", "print-hotends", "sync-mixed-nozzles", "sync-active-p1s", "sync-a1-mini",
+                "sync-a1-mini-companion", "sync-a1-mini-conflict", "sync-a1-mini-external", "sync-a1-capture", "sync-a1-capture-companion",
+                "sync-p2s-cleared", "sync-p1s-capture", "sync-h3c-rack", "sync-h3c-rack-mismatch",
+                "sync-p3c-rack", "sync-p3c-rack-unloaded"]
         #else
         return []
         #endif
@@ -46,10 +50,14 @@ enum StudioDeviceUIFixture {
     }
 
     static func selectedName(testSession: UUID?, environment: [String: String]) -> String? {
+        #if targetEnvironment(simulator)
         guard testSession != nil, let name = environment["STUDIO_UI_TEST_DEVICE_FIXTURE"],
               names.contains(name) else { return nil }
         if name == "dropdown-stream", environment["STUDIO_UI_TEST_DROPDOWN_REPORTS"] != "1" { return nil }
         return name
+        #else
+        return nil
+        #endif
     }
 
     static var activeName: String? {
@@ -58,9 +66,20 @@ enum StudioDeviceUIFixture {
                             environment: environment)
     }
 
+    #if targetEnvironment(simulator)
+    static let syntheticProjectStarts = ["sync-a1-mini-external", "sync-h3c-rack", "sync-p3c-rack"]
+    static let a1MiniExternal = #"""
+    {"print":{"command":"push_status","msg":0,"gcode_state":"IDLE","nozzle_diameter":"0.4",
+      "ams":{"ams_exist_bits":"0","tray_exist_bits":"0","ams":[]},"vt_tray":{"id":"255","remain":0}}}
+    """#
+
     @MainActor static func application(testSession: UUID?, modelHistory: StudioModelRestrictionHistory) -> StudioDeviceStore? {
         guard let testSession, let name = selectedName(testSession: testSession, environment: ProcessInfo.processInfo.environment) else { return nil }
         #if targetEnvironment(simulator)
+        if name == "first-local-setup" {
+            return StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+                makeTransport: { StudioDeviceFixtureTransport(name: "monitoring") }, modelHistory: modelHistory)
+        }
         if name == "phase3-storage-endpoint" || name == "saved-no-report" {
             let endpoints = StudioPrinterMemoryEndpoint()
             try? endpoints.saveSetup(.init(name: "Synthetic UI printer", host: "192.0.2.20", serial: "STUDIOTEST0001"), reconnect: false)
@@ -76,7 +95,8 @@ enum StudioDeviceUIFixture {
         let checksDryingReplies = name == "filament" &&
             (environment["STUDIO_UI_TEST_AMS_HT_DRYING_BLOCK"] == "1" ||
              environment["STUDIO_UI_TEST_AMS_HT_DRYING_CHECKING"] == "1")
-        let expires = name == "monitoring-expiring" || name == "task-controls" || name == "dropdown-stream" || checksDryingReplies
+        let expires = name == "monitoring-expiring" || name == "task-controls" || name == "dropdown-stream"
+            || name == phoneAlertAck || checksDryingReplies
         let clock: @Sendable () -> StudioDeviceStore.TransportReceipt = {
             expires ? .init(receivedAt: Date(), receivedUptime: ProcessInfo.processInfo.systemUptime)
                 : .init(receivedAt: fixtureDate, receivedUptime: 0)
@@ -85,14 +105,13 @@ enum StudioDeviceUIFixture {
             makeTransport: { StudioDeviceFixtureTransport(name: name == "monitoring-expiring" ? "monitoring" : name) },
             uptime: { clock().receivedUptime }, date: { clock().receivedAt }, receiptClock: clock,
             modelHistory: modelHistory)
-        _ = store.connect(name: "Studio test printer", host: "192.168.1.20", serial: "STUDIOTEST0001",
+        _ = store.connect(name: "Studio test printer", host: "192.168.1.20", serial: ["phase3-alert", phoneAlertAck].contains(name) ? "31BTEST000001" : "STUDIOTEST0001",
                       accessCode: "synthetic-ui-fixture", remember: true)
         return store
     }
 
-    #if targetEnvironment(simulator)
     @MainActor static let savedNoReportEvidence = StudioSavedNoReportFixtureEvidence()
-    @MainActor static let phoneAwaitingReportEvidence = StudioSavedNoReportFixtureEvidence()
+    @MainActor static let phoneTransportEvidence = StudioSavedNoReportFixtureEvidence()
 
     /// STUDIO_UI_TEST_SECOND_PRINTER=1: a second synthetic printer, for the printer menu.
     static let additionalID = UUID(uuidString: "00000000-0000-0000-0000-0000000000B2")!
@@ -418,8 +437,8 @@ enum StudioDeviceUIFixture {
     #endif
 
     #if targetEnvironment(simulator)
-    /// Phase 3 layout reports keep their clock frozen. Every value is synthetic;
-    /// missing speed remains missing and no real endpoint supplies any fields.
+    /// Every field is synthetic. The acknowledgment scenario republishes this
+    /// same paused job when the app requests fresh status.
     static func phase3Report(_ name: String) -> Data {
         let idle = name == "phase3-idle" || name == "phase3-finished"
         var body = try! JSONSerialization.jsonObject(with: idle ? motionIdle : Data(monitoring.utf8)) as! [String: Any]
@@ -437,6 +456,13 @@ enum StudioDeviceUIFixture {
             report["mc_remaining_time"] = Int(ceil(finish.timeIntervalSince(now) / 60))
             report["layer_num"] = 9864
             report["total_layer_num"] = 12000
+        }
+        if name == "phase3-alert" || name == phoneAlertAck {
+            report["gcode_state"] = "PAUSE"
+            report["printer_type"] = "O1C2"
+            report["print_error"] = 0x0300_8016
+            report["job_attr"] = 0
+            report["hms"] = []
         }
         if name == "phase3-paused" { report["gcode_state"] = "PAUSE" }
         if name == "phase3-finished" {
@@ -465,7 +491,83 @@ enum StudioDeviceUIFixture {
     {"print":{"command":"push_status","msg":0,"printer_type":"O1C2","gcode_state":"IDLE","device":{"extruder":{"state":2,"info":[{"id":0},{"id":1}]},"nozzle":{"info":[{"id":0,"diameter":0.4,"type":"HS01","stat":0},{"id":1,"diameter":0.4,"type":"HS01","stat":0},{"id":16,"diameter":0.4,"type":"HS01","stat":0}]}},"ams":{"ams_exist_bits":"1","tray_exist_bits":"1","ams":[{"id":"0","info":"40800023","tray":[{"id":"0","tray_type":"PLA","tray_info_idx":"GFA00","setting_id":"GFSA00_22","tray_color":"218959FF"}]}]}}}
     """#
 
+    // Allowlisted telemetry fields from ha-bambulab #834 and bambu-rs pushall-n1-idle.json.
+    // Endpoints, identifiers, job details and all other device metadata are excluded.
+    static let a1CapturedVersion = #"{"info":{"command":"get_version","module":[{"name":"ota","hw_ver":"OTA","sw_ver":"01.04.00.00","project_name":"N2S"},{"name":"esp32","hw_ver":"AP05","sw_ver":"01.11.33.55","project_name":"N2S"}]}}"#
+    static let a1CapturedStatus = #"""
+    {"print":{"command":"push_status","msg":0,"gcode_state":"RUNNING","sdcard":true,"nozzle_diameter":"0.4","nozzle_type":"hardened_steel","flag3":15,"ams":{"ams_exist_bits":"1","tray_exist_bits":"3","ams":[{"id":"0","tray":[{"id":"0","tray_type":"PLA","tray_info_idx":"GFL99","tray_color":"BCBCBCFF","remain":100},{"id":"1","tray_type":"PETG","tray_info_idx":"GFG99","tray_color":"D3B7A7FF","remain":100},{"id":"2"},{"id":"3"}]}]},"vt_tray":{"id":"254","tray_type":"PETG","tray_info_idx":"GFG02","tray_color":"FFFFFFFF","remain":0}}}
+    """#
+    static let a1MiniCapturedStatus = #"""
+    {"print":{"command":"push_status","msg":0,"gcode_state":"IDLE","sdcard":true,"nozzle_diameter":"0.4","nozzle_type":"stainless_steel","flag3":8863,"ams":{"ams_exist_bits":"1","tray_exist_bits":"f","ams":[{"id":"0","info":"1002","tray":[{"id":"0","tray_type":"PLA","tray_info_idx":"GFA01","tray_color":"DE4343FF","remain":0},{"id":"1","tray_type":"PLA","tray_info_idx":"GFA16","tray_color":"918669FF","remain":0},{"id":"2","tray_type":"PETG","tray_info_idx":"GFG01","tray_color":"D6ABFF80","remain":0},{"id":"3","tray_type":"PLA","tray_info_idx":"GFA01","tray_color":"000000FF","remain":0}]}]},"vt_tray":{"id":"254","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"161616FF","remain":0}}}
+    """#
+    static let a1MiniCapturedVersion = #"{"info":{"command":"get_version","module":[{"name":"ota","hw_ver":"OTA","sw_ver":"01.07.02.00","product_name":"Bambu Lab A1 mini"},{"name":"esp32","hw_ver":"AP05","sw_ver":"01.16.39.58","product_name":""},{"name":"ams_f1/0","hw_ver":"AMS_F102","sw_ver":"00.00.08.15","product_name":"AMS Lite"}]}}"#
+
+    // Allowlisted fields from ha-bambulab #1476. The report omits the
+    // printer_type and includes one empty tray and an external placeholder.
+    static let p1sCapturedStatus = #"""
+    {"print":{"command":"push_status","msg":0,"gcode_state":"RUNNING","nozzle_diameter":"0.4","nozzle_type":"stainless_steel",
+     "ams":{"ams_exist_bits":"1","tray_exist_bits":"b","ams":[{"id":"0","info":"2003","tray":[
+       {"id":"0","tray_type":"PETG","tray_color":"161616FF"},{"id":"1","tray_type":"PETG","tray_color":"FFFFFFFF"},
+       {"id":"2"},{"id":"3","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"FFFFFFFF"}]}]},
+     "vt_tray":{"id":"254","tray_type":"","tray_info_idx":"","tray_color":"00000000","remain":0}}}
+    """#
+    static let p1sCapturedVersion = #"{"info":{"command":"get_version","module":[{"name":"ota","hw_ver":"OTA","product_name":"Bambu Lab P1S","sw_ver":"01.08.02.00"},{"name":"esp32","hw_ver":"AP04","product_name":"","sw_ver":"01.11.35.64"}]}}"#
+
+    // The public P2S AMS field notes document the cleared fields. The model,
+    // envelope and configured-spool comparison are synthetic.
+    static func p2sSyncStatus(cleared: Bool) -> Data {
+        let tray = cleared
+            ? #"{"id":"0","state":11,"tray_type":"","tray_info_idx":"","tray_color":"00000000"}"#
+            : #"{"id":"0","state":11,"tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"000000FF"}"#
+        return Data(#"""
+        {"print":{"command":"push_status","msg":0,"printer_type":"N7","gcode_state":"IDLE","nozzle_diameter":"0.4",
+         "ams":{"ams_exist_bits":"1","tray_exist_bits":"1","ams":[{"id":"0","info":"1003","tray":[\#(tray)]}]}}}
+        """#.utf8)
+    }
+
+    // Synthetic values. Identity fields match the published A1 mini version capture.
+    static let a1MiniVersion = #"{"info":{"command":"get_version","module":[{"name":"ota","product_name":"Bambu Lab A1 mini","sw_ver":"01.07.02.00"},{"name":"esp32","hw_ver":"AP05"}]}}"#
+    static let a1MiniAMS = #"""
+    {"print":{"command":"push_status","msg":0,"gcode_state":"IDLE","nozzle_diameter":"0.4","ams":{"ams_exist_bits":"1","tray_exist_bits":"f","ams":[{"id":"0","tray":[{"id":"0","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"EBEBEBFF"},{"id":"1","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"0086D6FF"},{"id":"2","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"D85A05FF"},{"id":"3","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"218959FF"}]}]}}}
+    """#
+
     #if targetEnvironment(simulator)
+    fileprivate static func rackStationID(for printer: StudioRackPrinter) -> Int {
+        printer == .h3c ? 32 : 33
+    }
+
+    static func rackReport(printer: StudioRackPrinter, compatible: Bool) -> Data {
+        let code = printer == .h3c ? "N10" : "N11-V2"
+        let holder = printer == .h3c ? 131 : 133
+        let state = printer == .h3c ? 32 : compatible ? 128 : 0
+        let station = rackStationID(for: printer)
+        let occupant = (station << 8) | (compatible ? 2 : 3)
+        let amsBits = printer == .h3c ? "2000" : "4000"
+        let trayBits = printer == .h3c ? "40000000" : "8000000000"
+        let amsInfo = printer == .h3c ? "e06" : "e07"
+        return Data(#"""
+        {"print":{"command":"push_status","msg":0,"printer_type":"\#(code)","gcode_state":"IDLE",
+          "device":{"holder":{"stat":0,"info2":\#(holder)},"extruder":{"state":1,"info":[{"id":0}]},
+          "nozzle":{"exist":262144,"hc":4,"state":0,"info":[{"id":18,"addr_id":2,"diameter":0.4,"type":"HS01","stat":\#(state),"snow":\#(occupant)}]}},
+          "ams":{"ams_exist_bits":"\#(amsBits)","tray_exist_bits":"\#(trayBits)",
+          "ams":[{"id":"\#(station)","info":"\#(amsInfo)","tray":[{"id":"2","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"EBEBEBFF"}]}]}}}
+        """#.utf8)
+    }
+
+    static func rackReport(fixture: String) -> Data? {
+        switch fixture {
+        case "sync-h3c-rack": return rackReport(printer: .h3c, compatible: true)
+        case "sync-h3c-rack-mismatch": return rackReport(printer: .h3c, compatible: false)
+        case "sync-p3c-rack": return rackReport(printer: .p3c, compatible: true)
+        case "sync-p3c-rack-unloaded": return rackReport(printer: .p3c, compatible: false)
+        default: return nil
+        }
+    }
+
+    fileprivate static var conflictingA1MiniStatus: String {
+        a1MiniAMS.replacingOccurrences(of: #""msg":0"#, with: #""msg":0,"printer_type":"O1C2""#)
+    }
+
     /// Synthetic exact full report; no network or printer commands.
     static var syncRouting: String {
         sync.replacingOccurrences(of: #"{"id":0},{"id":1}"#,
@@ -486,7 +588,7 @@ enum StudioDeviceUIFixture {
     #endif
 }
 
-private final class StudioDeviceFixtureTransport: StudioLANTransport {
+final class StudioDeviceFixtureTransport: StudioLANTransport {
     private let name: String
     private let taskFixtureID = UUID()
     private var printEvent: (@Sendable (StudioLANEvent) -> Void)?
@@ -496,19 +598,25 @@ private final class StudioDeviceFixtureTransport: StudioLANTransport {
     private var fixtureGeneration = UUID()
     private var useFixtureLimiter: Bool { ProcessInfo.processInfo.environment["STUDIO_UI_TEST_STATUS_LIMITER"] == "p1" }
     init(name: String) { self.name = name }
+    #if targetEnvironment(simulator)
+    private var pairingSetup: StudioSetupBundle?
+    convenience init(pairingSetup: StudioSetupBundle) {
+        self.init(name: "phase3-idle")
+        self.pairingSetup = pairingSetup
+    }
+    #endif
     var usesRemoteAccess: Bool {
         #if targetEnvironment(simulator)
-        return name == "phase3-remote-printing"
+        return ["phase3-remote-printing", "sync-a1-mini-companion", "sync-a1-capture-companion"].contains(name)
         #else
         return false
         #endif
     }
-    /// The flow-dynamics fixture prints through the direct-print path, which
-    /// needs a verified chain: a synthetic one (simulator only). The upload is
-    /// the UI-test stand-in; no network transport exists here.
+    /// Isolated print fixtures use an in-memory upload with a synthetic chain.
     var verifiedCertificateChain: [Data]? {
         #if targetEnvironment(simulator)
-        return name == "flow-dynamics" ? [Data("synthetic-flow-dynamics-fixture".utf8)] : nil
+        return name == "flow-dynamics" || StudioDeviceUIFixture.syntheticProjectStarts.contains(name)
+            ? [Data("synthetic-print-fixture".utf8)] : nil
         #else
         return nil
         #endif
@@ -517,9 +625,18 @@ private final class StudioDeviceFixtureTransport: StudioLANTransport {
 
     func connect(host: String, serial: String, accessCode: String, event: @escaping @Sendable (StudioLANEvent) -> Void) {
         #if targetEnvironment(simulator)
+        if let expected = pairingSetup,
+           host != expected.printer.host || serial != expected.printer.serial || accessCode != expected.accessCode {
+            event(.failed("The simulated printer rejected the connection."))
+            return
+        }
         // Even an accidental reconnect cannot turn this identity-only fixture
         // into a telemetry connection or construct a real network transport.
         if name == "phase3-storage-endpoint" || name == "saved-no-report" { return }
+        if name == "phone-printer-rejected" {
+            event(.failed("The printer declined the access code."))
+            return
+        }
         #endif
         event(.connecting)
         event(.authenticating)
@@ -528,7 +645,42 @@ private final class StudioDeviceFixtureTransport: StudioLANTransport {
         if name == "phone-awaiting-report" {
             // Frozen clock, fake transport, and deliberately no full report.
             // Opening Connection must not restart this session or send a command.
-            Task { @MainActor in StudioDeviceUIFixture.phoneAwaitingReportEvidence.recordConnection() }
+            Task { @MainActor in StudioDeviceUIFixture.phoneTransportEvidence.recordConnection() }
+            return
+        }
+        #endif
+        #if targetEnvironment(simulator)
+        if let report = StudioDeviceUIFixture.rackReport(fixture: name) {
+            printEvent = event
+            event(.message(report))
+            return
+        }
+        if ["sync-a1-mini", "sync-a1-mini-companion", "sync-a1-mini-conflict", "sync-a1-mini-external"].contains(name) {
+            printEvent = event
+            let report = name == "sync-a1-mini-external" ? StudioDeviceUIFixture.a1MiniExternal :
+                name == "sync-a1-mini-conflict" ? StudioDeviceUIFixture.conflictingA1MiniStatus : StudioDeviceUIFixture.a1MiniAMS
+            event(.message(Data(report.utf8)))
+            event(.message(Data(StudioDeviceUIFixture.a1MiniVersion.utf8)))
+            if name == "sync-a1-mini-conflict" {
+                event(.message(Data(#"{"info":{"command":"get_version","module":[{"name":"ota","sw_ver":"01.07.02.00"}]}}"#.utf8)))
+            }
+            return
+        }
+        if ["sync-a1-capture", "sync-a1-capture-companion"].contains(name) {
+            printEvent = event
+            event(.message(Data(StudioDeviceUIFixture.a1CapturedStatus.utf8)))
+            event(.message(Data(StudioDeviceUIFixture.a1CapturedVersion.utf8)))
+            return
+        }
+        if name == "sync-p2s-cleared" {
+            printEvent = event
+            event(.message(StudioDeviceUIFixture.p2sSyncStatus(cleared: true)))
+            return
+        }
+        if name == "sync-p1s-capture" {
+            printEvent = event
+            event(.message(Data(StudioDeviceUIFixture.p1sCapturedStatus.utf8)))
+            event(.message(Data(StudioDeviceUIFixture.p1sCapturedVersion.utf8)))
             return
         }
         #endif
@@ -536,6 +688,10 @@ private final class StudioDeviceFixtureTransport: StudioLANTransport {
         if name != "unknown" { event(.message(Data(StudioDeviceUIFixture.version.utf8))) }
         #if targetEnvironment(simulator)
         if name.hasPrefix("phase3-") {
+            if name == StudioDeviceUIFixture.phoneAlertAck {
+                printEvent = event
+                Task { @MainActor in StudioDeviceUIFixture.phoneTransportEvidence.recordConnection() }
+            }
             event(.message(StudioDeviceUIFixture.phase3Report(name)))
             return
         }
@@ -605,11 +761,29 @@ private final class StudioDeviceFixtureTransport: StudioLANTransport {
     #if targetEnvironment(simulator)
     func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) {
         if name == "phone-awaiting-report" {
-            Task { @MainActor in StudioDeviceUIFixture.phoneAwaitingReportEvidence.recordAttempt(); completion(false) }
+            Task { @MainActor in StudioDeviceUIFixture.phoneTransportEvidence.recordAttempt(); completion(false) }
+            return
+        }
+        if name == StudioDeviceUIFixture.phoneAlertAck {
+            Task { @MainActor in StudioDeviceUIFixture.phoneTransportEvidence.recordAttempt() }
+            guard let printEvent, let envelope = try? JSONDecoder().decode([String: [String: String]].self, from: json),
+                  envelope.count == 1, let body = envelope["print"], let sequence = body["sequence_id"],
+                  UInt32(sequence) != nil, let command = body["command"], command == "resume",
+                  let job = body["job_id"], job == "37", let error = body["err"], error == String(0x0300_8016),
+                  body["param"] == "reserve", body.count == 5 else { completion(false); return }
+            let reply = ["print": ["command": command, "sequence_id": sequence, "result": "success",
+                                   "job_id": job, "err": error]]
+            guard let data = try? JSONEncoder().encode(reply) else { completion(false); return }
+            completion(true)
+            printEvent(.message(data))
             return
         }
         if name == "saved-no-report" {
             Task { @MainActor in StudioDeviceUIFixture.savedNoReportEvidence.recordAttempt(); completion(false) }
+            return
+        }
+        if StudioDeviceUIFixture.syntheticProjectStarts.contains(name) {
+            sendSyntheticProject(json, completion: completion)
             return
         }
         if name == "print-hotends" {
@@ -633,6 +807,31 @@ private final class StudioDeviceFixtureTransport: StudioLANTransport {
         }
         guard ["filament", "filament-track-switch", "flow-dynamics"].contains(name) else { completion(false); return }
         Task { @MainActor in completion(StudioFilamentUIFixture.shared.receive(json)) }
+    }
+
+    private func sendSyntheticProject(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) {
+        let model = name == "sync-h3c-rack" ? "N10" : name == "sync-p3c-rack" ? "N11-V2" : "N1"
+        let rack = StudioRackPrinter(code: model)
+        let mapping = rack.map { ["ams_id": StudioDeviceUIFixture.rackStationID(for: $0), "slot_id": 2] } ??
+            ["ams_id": 255, "slot_id": 0]
+        let tray = rack.map { $0.trayBase + 2 } ?? -1
+        guard let printEvent,
+              let envelope = try? JSONSerialization.jsonObject(with: json) as? [String: [String: Any]],
+              let fields = envelope["print"], let sequence = fields["sequence_id"] as? String,
+              fields["command"] as? String == "project_file", fields["param"] as? String == "Metadata/plate_1.gcode",
+              fields["file"] as? String == "synthetic-project.gcode.3mf", fields["use_ams"] as? Bool == (model != "N1"),
+              fields["ams_mapping"] as? [Int] == [tray], fields["ams_mapping2"] as? [[String: Int]] == [mapping],
+              fields["nozzle_mapping"] == nil else { completion(false); return }
+        let ack = ["print": ["command": "project_file", "sequence_id": sequence, "result": "success"]]
+        let status: [String: Any] = ["print": [
+            "command": "push_status", "msg": 1, "printer_type": model, "gcode_state": "RUNNING",
+            "gcode_file": "synthetic-project.gcode.3mf", "subtask_id": fields["subtask_id"] as? String ?? "0"
+        ]]
+        guard let response = try? JSONSerialization.data(withJSONObject: ack),
+              let report = try? JSONSerialization.data(withJSONObject: status) else { completion(false); return }
+        completion(true)
+        printEvent(.message(response))
+        printEvent(.message(report))
     }
     #endif
     func requestFullStatus() { requestFixtureStatus(interactive: false) { _ in } }
@@ -658,6 +857,32 @@ private final class StudioDeviceFixtureTransport: StudioLANTransport {
     }
     private func publishFullStatus(interactive: Bool) {
         #if targetEnvironment(simulator)
+        if let report = StudioDeviceUIFixture.rackReport(fixture: name) {
+            printEvent?(.message(report))
+            return
+        }
+        if name == "sync-p1s-capture" {
+            printEvent?(.message(Data(StudioDeviceUIFixture.p1sCapturedStatus.utf8)))
+            return
+        }
+        if name == "sync-p2s-cleared" {
+            printEvent?(.message(StudioDeviceUIFixture.p2sSyncStatus(cleared: true)))
+            return
+        }
+        if ["sync-a1-capture", "sync-a1-capture-companion"].contains(name) {
+            printEvent?(.message(Data(StudioDeviceUIFixture.a1CapturedStatus.utf8)))
+            return
+        }
+        if ["sync-a1-mini", "sync-a1-mini-companion", "sync-a1-mini-conflict", "sync-a1-mini-external"].contains(name) {
+            let report = name == "sync-a1-mini-external" ? StudioDeviceUIFixture.a1MiniExternal :
+                name == "sync-a1-mini-conflict" ? StudioDeviceUIFixture.conflictingA1MiniStatus : StudioDeviceUIFixture.a1MiniAMS
+            printEvent?(.message(Data(report.utf8)))
+            return
+        }
+        if name == StudioDeviceUIFixture.phoneAlertAck {
+            printEvent?(.message(StudioDeviceUIFixture.phase3Report(name)))
+            return
+        }
         if name == "dropdown-stream" {
             let id = taskFixtureID
             Task { @MainActor in StudioDeviceUIFixture.publishDropdownReport(id: id) }

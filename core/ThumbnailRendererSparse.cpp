@@ -18,7 +18,7 @@ namespace {
 using namespace Slic3r;
 using detail::require;
 constexpr int image_size = 512, raster_size = image_size * 2;
-struct Color { std::array<unsigned char, 3> rgb; };
+struct Color { std::array<unsigned char, 3> rgb; std::size_t material; };
 struct PaintedSurface {
     std::unique_ptr<TriangleMesh> sparse_mesh;
     std::unique_ptr<TriangleSelector> selector;
@@ -93,6 +93,7 @@ struct RenderPart {
     Transform3d transform;
     Color color;
     bool reflected;
+    std::size_t instance_id;
     std::shared_ptr<PaintedSurface> paint;
 };
 } // namespace
@@ -132,7 +133,7 @@ RevisionThumbnail render_revision_thumbnail_sparse(const Slic3r::Model& model,
         const auto decoded = detail::validate_thumbnail_material(config, material, check);
         if (decoded.multicolor) throw UnsupportedThumbnail("multicolor material thumbnails are not available yet");
         if (decoded.translucent) throw SlicedImageRequired("Use the sliced plate image for translucent filament.");
-        Color color{decoded.rgb};
+        Color color{decoded.rgb, material};
         // Match the viewport's visibility adjustment for very dark materials.
         if (*std::max_element(color.rgb.begin(), color.rgb.end()) < 51) color.rgb = {51, 51, 51};
         return color;
@@ -252,7 +253,7 @@ RevisionThumbnail render_revision_thumbnail_sparse(const Slic3r::Model& model,
                         "thumbnail exceeds the expanded geometry budget; ordinary slicing remains available");
                 triangle_count += count;
                 require(parts.size() < 16384, "thumbnail exceeds the placed-part budget; ordinary slicing remains available");
-                parts.push_back({&surface, transform, color, determinant < 0, paint});
+                parts.push_back({&surface, transform, color, determinant < 0, instance->loaded_id, paint});
                 has_model_part = true;
             }
             require(has_model_part, "thumbnail instance has no printable surface");
@@ -264,7 +265,7 @@ RevisionThumbnail render_revision_thumbnail_sparse(const Slic3r::Model& model,
     const Vec3d up = view.cross(right).normalized();
     auto project = [&](const Vec3d& p) { return Vec3d(p.dot(right), -p.dot(up), p.dot(view)); };
     Vec3d low = Vec3d::Constant(std::numeric_limits<double>::infinity()), high = -low;
-    auto visit = [&](auto&& raw) {
+    auto visit = [&](auto&& raw, const auto& verify) {
         // Everything is cut at the bed first, as desktop's thumbnail shader does.
         auto callback = [&](const std::array<Vec3d, 3>& points, const RenderPart& part, const Color& color) {
             detail::above_bed(points, [&](const std::array<Vec3d, 3>& kept) { raw(kept, part, color); });
@@ -281,15 +282,15 @@ RevisionThumbnail render_revision_thumbnail_sparse(const Slic3r::Model& model,
                         points[i]=part.transform*vertices[index].v.cast<double>();require(points[i].allFinite(),"painted thumbnail contains non-finite geometry");}
                     callback(points,part,part.paint->palette[int(triangle.get_state())]);
                 };
-                for(std::size_t i=0;i<mesh.indices.size();++i){if((seen++ & 255)==0)check();const int mapped=part.paint->root_map[i];
+                for(std::size_t i=0;i<mesh.indices.size();++i){if((seen++ & 255)==0)verify();const int mapped=part.paint->root_map[i];
                     if(mapped>=0){const auto& t=triangles[std::size_t(mapped)];if(!t.is_split())emit(t);}
                     else {std::array<Vec3d,3> points;for(int j=0;j<3;++j){points[j]=part.transform*mesh.vertices[mesh.indices[i][j]].cast<double>();require(points[j].allFinite(),"painted thumbnail contains non-finite geometry");}callback(points,part,part.paint->palette[0]);}}
-                for(std::size_t i=part.paint->root_count;i<triangles.size();++i){if((seen++ & 255)==0)check();if(!triangles[i].is_split())emit(triangles[i]);}
+                for(std::size_t i=part.paint->root_count;i<triangles.size();++i){if((seen++ & 255)==0)verify();if(!triangles[i].is_split())emit(triangles[i]);}
                 continue;
             }
             const auto& mesh = *part.mesh;
             for (const auto& indices : mesh.indices) {
-                if ((seen++ & 255) == 0) check();
+                if ((seen++ & 255) == 0) verify();
                 std::array<Vec3d, 3> points;
                 for (int i = 0; i < 3; ++i) {
                     require(indices[i] >= 0 && std::size_t(indices[i]) < mesh.vertices.size(), "thumbnail mesh index is invalid");
@@ -304,7 +305,7 @@ RevisionThumbnail render_revision_thumbnail_sparse(const Slic3r::Model& model,
         for (const auto& point : points) {
             const auto p = project(point); low = low.cwiseMin(p); high = high.cwiseMax(p);
         }
-    });
+    }, check);
     const double extent = (high - low).head<2>().maxCoeff();
     require((high - low).allFinite() && std::isfinite(extent) && extent > 1e-9 &&
             high.z() - low.z() < double(std::numeric_limits<float>::max()) * .5,
@@ -358,7 +359,7 @@ RevisionThumbnail render_revision_thumbnail_sparse(const Slic3r::Model& model,
                 pixels[4 * index + 3] = 255;
             }
         }
-    });
+    }, check);
     require(covered > 0, "thumbnail did not contain any visible surface");
     result.rgba.set(image_size, image_size);
     for (int y = 0; y < image_size; ++y) {
@@ -376,6 +377,12 @@ RevisionThumbnail render_revision_thumbnail_sparse(const Slic3r::Model& model,
         }
     }
     check();
+    result.variants = detail::render_x2d_plate_previews(config, project, center, scale * .5,
+        [&](const detail::PreviewTriangleConsumer& consume, const std::function<void()>& verify) {
+            visit([&](const auto& world, const RenderPart& part, const Color& color) {
+                consume(world, part.reflected, color.rgb, color.material, part.instance_id);
+            }, verify);
+        }, checkpoint);
     return result;
 }
 } // namespace Studio::PrintPackage

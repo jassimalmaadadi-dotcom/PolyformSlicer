@@ -263,7 +263,7 @@ enum StudioFlowDynamicsEligibility {
             return "Set the \(nozzle.sideName.lowercased())'s size and flow on the printer first."
         }
         // The engine has no flow type for E3D High Flow nozzles, for either method.
-        if nozzle.engineVolumeType == nil { return "Studio can't calibrate the E3D High Flow nozzle yet." }
+        if nozzle.engineVolumeType == nil { return "Polyform Slicer can't calibrate the E3D High Flow nozzle yet." }
         if method == .automatic {
             if automaticUnsupportedFilaments.contains(slot.filamentID) {
                 return "Automatic calibration doesn't support this TPU. Use By eye."
@@ -494,7 +494,7 @@ enum StudioFlowDynamicsUITestFixture {
         // filaments the way the engine does, which is not the order they were tapped.
         guard let request = StudioFlowDynamicsEngine.request(for: plan, presets: plan.slots.map { "Fixture " + $0.filamentName },
                                                              printer: "Fixture H2C 0.4 nozzle") else {
-            throw StudioFlowDynamicsError.message("This nozzle can't be calibrated from Studio yet.")
+            throw StudioFlowDynamicsError.message("This nozzle can't be calibrated from Polyform Slicer yet.")
         }
         // The engine and slice take a moment; the alerts before and after never overlap.
         try await Task.sleep(for: .milliseconds(600))
@@ -1465,7 +1465,7 @@ enum StudioFlowDynamicsError: LocalizedError, Equatable {
     var manualSaveProblem: String? {
         guard let record, record.run.phase == .finished, !record.run.mode.isAutomatic else { return nil }
         guard let slot = record.slots.first, record.nozzles.contains(where: { $0.extruderID == slot.extruderID }) else {
-            return "This test wasn't started in Studio, so Studio can't tell which filament it used. Save the value on the printer."
+            return "This test wasn't started in Polyform Slicer, so Polyform Slicer can't tell which filament it used. Save the value on the printer."
         }
         return nil
     }

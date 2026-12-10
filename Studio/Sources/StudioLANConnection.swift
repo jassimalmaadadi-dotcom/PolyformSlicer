@@ -214,7 +214,7 @@ struct StudioLANConnectionDeadline {
     let stage: Stage
     let expiresAt: TimeInterval
     static let certificateFailure = "The printer's secure connection could not be verified. Check its serial number, date and firmware."
-    static let permissionFailure = "Local Network access is denied. Enable it for Studio in Settings, then reconnect."
+    static let permissionFailure = "Local Network access is denied. Enable it for Polyform Slicer in Settings, then reconnect."
     /// A secure connection that broke before any certificate was refused.
     static let handshakeInterrupted = "The connection to the printer was interrupted."
 
@@ -242,6 +242,7 @@ struct StudioLANConnectionDeadline {
 // never publish a previous connection's result into the next session.
 final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
     private let remoteAccess: StudioRemoteAccess?
+    private let monitorPresence: StudioMobilePresence?
     var usesRemoteAccess: Bool { remoteAccess != nil }
     /// This attempt's certificate verdict (nil before the first attempt: treated as refused).
     private var trustVerdict: StudioTrustVerdict?
@@ -250,19 +251,20 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
         return StudioDirectLink.isReady(username: remoteAccess.username)
     }
     private let connectionTimeout: TimeInterval
-    init(remoteAccess: StudioRemoteAccess? = nil, connectionTimeout: TimeInterval = 25) {
+    init(remoteAccess: StudioRemoteAccess? = nil, connectionTimeout: TimeInterval = 25, monitorPresence: StudioMobilePresence? = nil) {
         self.remoteAccess = remoteAccess; self.connectionTimeout = connectionTimeout
+        self.monitorPresence = monitorPresence
     }
-    static func production(route: StudioConnectionRoute) -> (any StudioLANTransport)? {
+    @MainActor static func production(route: StudioConnectionRoute) -> (any StudioLANTransport)? {
         if route == .local { return StudioLANConnection(connectionTimeout: 5) }
         do {
             guard let pairing = try StudioRemoteAccessKeychain.read() else { return nil }
-            return StudioLANConnection(remoteAccess: pairing)
+            return StudioLANConnection(remoteAccess: pairing, monitorPresence: StudioMobilePresence.current)
         } catch let error as StudioRemoteAccessError { return StudioRemoteAccessUnavailableTransport(error: error) }
         catch { return StudioRemoteAccessUnavailableTransport(error: .invalidPairing) }
     }
-    static func production() -> any StudioLANTransport {
-        do { return StudioLANConnection(remoteAccess: try StudioRemoteAccessKeychain.read()) }
+    @MainActor static func production() -> any StudioLANTransport {
+        do { return StudioLANConnection(remoteAccess: try StudioRemoteAccessKeychain.read(), monitorPresence: StudioMobilePresence.current) }
         catch let error as StudioRemoteAccessError { return StudioRemoteAccessUnavailableTransport(error: error) }
         catch { return StudioRemoteAccessUnavailableTransport(error: .invalidPairing) }
     }
@@ -339,7 +341,7 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
                 if let remoteAccess = self.remoteAccess {
                     try remoteAccess.carries(printerHost: host, serial: serial)
                     if remoteAccess.usesWebSocket {
-                        let bridge = try StudioWebSocketProxy(route: remoteAccess)
+                        let bridge = try StudioWebSocketProxy(route: remoteAccess, monitorPresence: self.monitorPresence)
                         bridge.gatewayVerdict = verdict
                         self.remoteBridge = bridge
                         event(.connecting)
@@ -472,7 +474,7 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
             // the original deadline and inspect the current path when it expires.
         case .failed(let error):
             if connection?.currentPath?.unsatisfiedReason == .localNetworkDenied {
-                fail("Local Network access is denied. Enable it for Studio in Settings, then reconnect.")
+                fail("Local Network access is denied. Enable it for Polyform Slicer in Settings, then reconnect.")
             } else {
                 transportInterrupted("Could not reach the printer. Check its IP address and local network.", error: error)
             }

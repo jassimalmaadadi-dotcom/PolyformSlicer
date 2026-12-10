@@ -876,7 +876,7 @@ struct StudioFirmwarePage: View {
         Label {
             VStack(alignment: .leading, spacing: 4) {
                 Text("A firmware update is available.").font(valueFont.weight(.semibold))
-                Text("Studio doesn't install firmware. Update from the printer's screen or in Bambu Handy.").font(labelFont)
+                Text("Polyform Slicer doesn't install firmware. Update from the printer's screen or in Bambu Handy.").font(labelFont)
             }
         } icon: {
             Image(systemName: "arrow.down.circle").foregroundStyle(StudioColor.textSecondary)

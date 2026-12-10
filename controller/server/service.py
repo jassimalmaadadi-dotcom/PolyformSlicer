@@ -21,6 +21,7 @@ if os.name != "nt":
 from controller.companion_identity import identity as companion_identity
 
 from .archive import ArchiveRejected, CHUNK, MAX_ARTIFACT, validate_archive
+from .lan_print import RACK_MODELS
 from .storage import DEFAULT_STORAGE_BUDGET, DEFAULT_FREE_SPACE_RESERVE, StorageBudget, StorageError
 from . import paired_confirmation
 from . import print_review, print_dispatch, dispatch_authorization
@@ -44,6 +45,89 @@ MAX_STORAGE = DEFAULT_STORAGE_BUDGET
 QUEUE_TTL = 300
 WORKER_FRESHNESS = 15
 CLAIM_TTL = 120
+
+
+class MobileConnections:
+    """Process-local presence of authenticated readers. Never grants printer authority."""
+    expires_after = 30
+
+    def __init__(self, clock, confirm_device=None):
+        self.clock = clock
+        self.confirm_device = confirm_device
+        self.confirmed = set()
+        self.lock = threading.Lock()
+        self.last_seen = {'ipad': None, 'iphone': None}
+        self.tunnels = {}
+        self.observed_tunnels = set()
+
+    @staticmethod
+    def valid_device(device, session):
+        if device not in ('ipad', 'iphone') or not isinstance(session, str) or len(session) != 36:
+            return False
+        try:
+            parsed = uuid.UUID(session)
+        except ValueError:
+            return False
+        return str(parsed) == session and parsed.version == 4
+
+    def _remember(self, device):
+        # The scoped owner store acknowledges the first authenticated contact.
+        # A storage failure leaves liveness usable and the next contact can retry.
+        if self.confirm_device is None:
+            return False
+        if device not in self.confirmed:
+            try:
+                self.confirm_device(device)
+            except (OSError, ValueError):
+                return False
+            self.confirmed.add(device)
+        return True
+
+    def observe(self, device, session):
+        if self.valid_device(device, session):
+            with self.lock:
+                self.last_seen[device] = self.clock()
+                return self._remember(device)
+        return False
+
+    def open_tunnel(self, device, session):
+        if not self.valid_device(device, session):
+            return None
+        with self.lock:
+            if len(self.tunnels) >= 32:
+                return None
+            handle = object()
+            self.tunnels[handle] = (device, None)
+            return handle
+
+    def flowing(self, handle):
+        with self.lock:
+            if handle in self.tunnels:
+                device, _ = self.tunnels[handle]
+                self.tunnels[handle] = (device, self.clock())
+                self.observed_tunnels.add(device)
+                self._remember(device)
+
+    def close_tunnel(self, handle):
+        with self.lock:
+            self.tunnels.pop(handle, None)
+
+    def snapshot(self):
+        with self.lock:
+            now = self.clock()
+            result = {'schema_version': 1, 'expires_after_seconds': self.expires_after}
+            for device, last in self.last_seen.items():
+                times = [t for cls, t in self.tunnels.values() if cls == device and t is not None]
+                if last is not None:
+                    times.append(last)
+                if any(0 <= now - value < self.expires_after for value in times):
+                    state = 'connected'
+                elif last is not None or device in self.observed_tunnels:
+                    state = 'not_connected'
+                else:
+                    state = 'unreported'
+                result[device] = {'state': state}
+            return result
 
 
 class ControllerError(Exception):
@@ -255,6 +339,7 @@ class ControllerService:
         self._prepared_review_origins = {}
         self.session_id = str(uuid.uuid4())
         self.clock, self.wall = clock, wall
+        self.mobile_connections = MobileConnections(clock)
         self.lock = threading.RLock()
         self.upload_lock = threading.Lock()
         self.worker = None
@@ -505,7 +590,7 @@ class ControllerService:
                 result["lamp_acknowledgment"] = json.loads(acknowledgment["body"])
         return result
 
-    def model_write_block(self, serial_sha256=None):
+    def model_write_block(self, serial_sha256=None, *, rack_project=None, a1_project=False):
         """Fail closed on writes using only current authenticated report-stream evidence."""
         with self.lock:
             worker = self.worker
@@ -515,13 +600,26 @@ class ControllerService:
             try:
                 identity = printer.get('identity') or {}
                 selected = identity.get('serial_sha256')
-                if getattr(self, 'model_restrictions', None) is None or self.model_restrictions.restricted(selected): return 'printer_identity_unavailable'
+                restrictions = getattr(self, 'model_restrictions', None)
+                if restrictions is None: return 'printer_identity_unavailable'
+                restricted = restrictions.restricted(selected)
+                if rack_project is None and restricted: return 'printer_identity_unavailable'
+                if rack_project is not None and getattr(restrictions, 'failed', True): return 'printer_identity_unavailable'
                 if (identity.get('schema_version') != 1 or identity.get('source') not in ('connect_selected_device_ui', 'connect_about_ui', 'connect_print_review_ui', 'lan_authenticated_mqtt')
                     or type(selected) is not str or (serial_sha256 is not None and selected != serial_sha256)
                     or not -5 <= self.wall() - timestamp(printer['observed_at']) <= 30): return 'printer_identity_unavailable'
                 native = getattr(self, '_native_model_sink', None)
+                if rack_project is not None:
+                    if (identity.get('source') != 'lan_authenticated_mqtt' or native is None
+                            or not native.has_current_full or native.printer is not printer
+                            or native.rack_model_status() != rack_project):
+                        return 'printer_identity_unavailable'
+                    return None
                 if native is not None:
                     if not native.has_current_full or native.printer is None or native.printer is not printer: return 'printer_identity_unavailable'
+                    if (a1_project is True and serial_sha256 == selected and native.expected_sha == selected and
+                            identity.get('source') == 'lan_authenticated_mqtt' and native.a1_project_requires_version_proof()):
+                        return None if native.a1_version_model_status() is not None else 'printer_identity_unavailable'
                     subscription, evidence = native.model_status()
                 elif self.motion_controls is not None and callable(getattr(self.motion_controls, 'model_admission_status', None)):
                     subscription, evidence, current_full = self.motion_controls.model_admission_status()
@@ -532,10 +630,25 @@ class ControllerService:
                     or type(evidence) is not dict or evidence.get('printer_serial_sha256') != selected
                     or evidence.get('session_id') != subscription.get('session_id')): return 'printer_identity_unavailable'
                 code, product = evidence.get('printer_type'), evidence.get('product_name')
-                if code in ('N10', 'N10-V2') or product == 'Bambu Lab H3C': return 'printer_topology_unsupported'
+                if code in RACK_MODELS or product in RACK_MODELS.values(): return 'printer_topology_unsupported'
                 if code: return None if code in frozenset({'N6-V2', 'O1C2-V2', 'N6', 'N7', 'O1S-V2', 'O1E-V2', 'O1C', 'N9', 'O1E', 'O1S', 'O1D-V2', 'C12', 'N2S', 'N1', 'O1C2', 'C13', 'BL-P002', 'N7-V2', 'O1D', 'C11', 'BL-P001'}) else 'printer_identity_unavailable'
                 return None if product in frozenset({'Bambu Lab A1', 'Bambu Lab X1E', 'Bambu Lab A1 mini', 'Bambu Lab X1', 'Bambu Lab P1P', 'Bambu Lab H2D Pro', 'Bambu Lab H2C', 'Bambu Lab A2L', 'Bambu Lab X2D', 'Bambu Lab X1 Carbon', 'Bambu Lab P1S', 'Bambu Lab P2S', 'Bambu Lab H2S', 'Bambu Lab H2D'}) else 'printer_identity_unavailable'
-            except (KeyError, TypeError, ValueError, OverflowError): return 'printer_identity_unavailable'
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError): return 'printer_identity_unavailable'
+
+    def lan_rack_printer_model(self, serial_sha256):
+        """This proof applies only to a reviewed rack project send."""
+        if serial_sha256 is None:
+            return None
+        return next((model for model in ("Bambu Lab H3C", "Bambu Lab P3C")
+                     if self.model_write_block(serial_sha256, rack_project=model) is None), None)
+
+    def lan_a1_version_printer_type(self, serial_sha256):
+        with self.lock:
+            if self.model_write_block(serial_sha256, a1_project=True) is None:
+                sink = getattr(self, '_native_model_sink', None)
+                if sink is not None and sink.expected_sha == serial_sha256:
+                    return sink.a1_version_model_status()
+        return None
 
     def health(self):
         return {"api_version": 1, "controller_id": self.controller_id, "session_id": self.session_id, "ok": True, "companion_build": companion_identity()}

@@ -7,9 +7,9 @@ final class StudioPrintPackageTests: XCTestCase {
         let reason = "Print package: negative-volume thumbnails require resolved surfaces; export the editable project instead"
         let failure = StudioPrintPackageFailurePresentation(reason)
         XCTAssertEqual(failure.technicalDetails, reason)
-        XCTAssertEqual(failure.message, "PolyformSlicer couldn’t create the plate image needed for the print file.")
+        XCTAssertEqual(failure.message, "Polyform Slicer couldn’t create the plate image needed for the print file.")
         XCTAssertEqual(StudioEngineMessage.sliceWarning("Print package unavailable: " + reason),
-                       "You can preview this slice. PolyformSlicer couldn’t create the plate image needed for the print file.")
+                       "You can preview this slice. Polyform Slicer couldn’t create the plate image needed for the print file.")
     }
 
     func testKnownPrimeTowerFailureKeepsExactDiagnosticWithoutAdvisingSettingsRemoval() {
@@ -59,7 +59,7 @@ final class StudioPrintPackageTests: XCTestCase {
         XCTAssertTrue(print.message.contains("model and colors are unchanged"))
         XCTAssertEqual(print.technicalDetails, paintedDetail)
         XCTAssertEqual(StudioEngineMessage.sliceWarning("Print package unavailable: " + paintedDetail),
-                       "Preview is ready. PolyformSlicer couldn't make a print file from this painted model.")
+                       "Preview is ready. Polyform Slicer couldn't make a print file from this painted model.")
     }
 
     private let source = String(repeating: "a", count: 40)

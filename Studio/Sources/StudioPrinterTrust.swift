@@ -16,9 +16,9 @@ enum StudioPrinterTrust {
             case .invalidSerial:
                 return "Enter the printer's serial number exactly as shown on the printer."
             case .missingAnchors:
-                return "The printer certificate bundle is missing. Reinstall this version of Studio."
+                return "The printer certificate bundle is missing. Reinstall this version of Polyform Slicer."
             case .invalidAnchors:
-                return "The printer certificate bundle is invalid. Reinstall this version of Studio."
+                return "The printer certificate bundle is invalid. Reinstall this version of Polyform Slicer."
             }
         }
     }

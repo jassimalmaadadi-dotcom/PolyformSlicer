@@ -8,7 +8,7 @@ enum StudioPrinterSyncKind: String, Identifiable {
     var title: String { self == .printer ? "Sync printer information" : "Synchronize filament list from AMS" }
 }
 
-struct StudioPrinterSyncSlot: Equatable, Identifiable {
+struct StudioPrinterSyncSlot: Equatable, Identifiable, Sendable {
     var amsID: Int
     var trayID: Int
     var physicalExtruderID: Int
@@ -21,10 +21,14 @@ struct StudioPrinterSyncSlot: Equatable, Identifiable {
         if (0..<4).contains(amsID), (0..<4).contains(trayID) {
             return "AMS-\(String(UnicodeScalar(65 + amsID)!)) · \(String(UnicodeScalar(65 + amsID)!))\(trayID + 1)"
         }
-        return "AMS HT \(amsID - 127)"
+        if (16..<32).contains(amsID), (0..<4).contains(trayID) { return "AMS Lite · Slot \(trayID + 1)" }
+        if (128..<136).contains(amsID), trayID == 0 { return "AMS HT \(amsID - 127)" }
+        return "AMS \(amsID) · Slot \(trayID + 1)"
     }
     /// Generic project assignment resolved through catalog physicalExtruderMap; nil preserves H2C.
     var logicalExtruderID: Int? = nil
+    /// The vendor numbers AMS-3H trays independently of the reported AMS unit ID.
+    var legacyTrayID: Int? = nil
     var logicalExtruder: Int { logicalExtruderID ?? (physicalExtruderID == 1 ? 1 : 2) }
 }
 
@@ -40,15 +44,17 @@ struct StudioPrinterSyncInventory: Equatable {
 }
 
 enum StudioPrinterSyncError: Error, LocalizedError {
-    case needsConnection, incomplete(String), stale, changed, unsupportedModel
+    case needsConnection, waitingForStatus, incomplete(String), stale, changed, unsupportedModel, conflictingModel
     case noFilaments, noPrinterPreset, ambiguous(String), incompatible(String)
     var errorDescription: String? {
         switch self {
         case .needsConnection: return "Connect to the printer in Device before syncing."
+        case .waitingForStatus: return "Connected. Waiting for a current printer status report."
         case .incomplete(let field): return "The printer hasn't reported its \(field) yet. Refresh and try again."
         case .stale: return "The printer's report is out of date. Refresh before syncing."
         case .changed: return "The printer changed. Refresh this preview before applying."
         case .unsupportedModel: return "The connected printer hasn't reported a supported setup. Choose its presets manually for now."
+        case .conflictingModel: return "The connected printer reported conflicting model information. Check the selected printer and refresh its report."
         case .noFilaments: return "No filaments are loaded in the AMS. Project filaments kept."
         case .noPrinterPreset: return "No matching preset for the connected printer and nozzle size. Choose another available size or printer preset."
         case .ambiguous(let value): return "Several presets match \(value). Choose one for this slot."
@@ -366,9 +372,9 @@ struct StudioFilamentMatch<Preset: StudioFilamentMatchCandidate> {
     var note: String? {
         switch kind {
         case .exact: return nil
-        case .generic: return "Studio doesn't have this spool's preset, so it uses \(preset.matchDisplayName)."
-        case .kept: return "Studio doesn't have this spool's preset, so \(preset.matchDisplayName) is kept."
-        case .fallback: return "Studio doesn't know this spool, so it uses \(preset.matchDisplayName). Check it before printing."
+        case .generic: return "Polyform Slicer doesn't have this spool's preset, so it uses \(preset.matchDisplayName)."
+        case .kept: return "Polyform Slicer doesn't have this spool's preset, so \(preset.matchDisplayName) is kept."
+        case .fallback: return "Polyform Slicer doesn't know this spool, so it uses \(preset.matchDisplayName). Check it before printing."
         }
     }
 }
@@ -425,8 +431,138 @@ enum StudioFilamentMatcher {
 
 // MARK: - Generic project-only Sync observations
 
-/// These are original, accepted callback facts. No display snapshot, polling,
-/// printer command, hardware-health assertion or print permission is involved.
+enum StudioRackPrinter: CaseIterable, Sendable {
+    case h3c, p3c
+
+    var name: String { self == .h3c ? "H3C" : "P3C" }
+    var model: String { "Bambu Lab " + name }
+    var amsName: String { self == .h3c ? "AMS 3H" : "AMS 3P" }
+    var slotCount: Int { self == .h3c ? 9 : 7 }
+    var trayBase: Int { self == .h3c ? 28 : 37 }
+    var amsType: UInt64 { self == .h3c ? 6 : 7 }
+    var amsPresenceBit: Int { self == .h3c ? 13 : 14 }
+    var holderTypeBits: Int { self == .h3c ? 2 : 4 }
+
+    init?(code: String?) {
+        switch code {
+        case "N10", "N10-V2": self = .h3c
+        case "N11", "N11-V2": self = .p3c
+        default: return nil
+        }
+    }
+
+    init?(model: String?) {
+        guard let printer = Self.allCases.first(where: { $0.model == model }) else { return nil }
+        self = printer
+    }
+}
+
+/// A tool changer feeds each dock by its stable nozzle address. A nozzle
+/// mounted on the toolhead still has its dock address. The selected slot,
+/// nozzle and occupancy must come from the same complete status report.
+struct StudioRackInventory: Equatable, Sendable {
+    struct Feed: Equatable, Sendable {
+        let spool: StudioPrinterSyncSlot
+        let nozzleDiameter: Double
+        let nozzleFlow: Int
+    }
+    let feeds: [Feed]
+
+    init?(_ report: [String: PrinterJSON], printer: StudioRackPrinter) {
+        guard let device = report["device"]?.object,
+              let holder = device["holder"]?.object, holder["stat"]?.integer == 0,
+              let flags = holder["info2"]?.nonnegativeInteger, flags & 30 == printer.holderTypeBits,
+              let extruder = device["extruder"]?.object, extruder["state"]?.bits(0, 4) == 1,
+              let tools = extruder["info"]?.array, tools.count == 1, tools[0].object?["id"]?.integer == 0,
+              let rack = device["nozzle"]?.object, let reportedNozzles = rack["info"]?.array,
+              let rackState = rack["state"]?.nonnegativeInteger, rackState & 0xff == 0,
+              let connectedTools = rack["hc"]?.nonnegativeInteger,
+              let existence = rack["exist"]?.nonnegativeInteger, reportedNozzles.count <= printer.slotCount + 1,
+              let ams = report["ams"]?.object, let units = ams["ams"]?.array,
+              let unitBits = Self.hex(ams["ams_exist_bits"]), unitBits & (1 << printer.amsPresenceBit) != 0,
+              let trayBits = Self.hex(ams["tray_exist_bits"]) else { return nil }
+        let racks = units.compactMap(\.object).filter { Self.hex($0["info"]).map { $0 & 15 == printer.amsType } == true }
+        guard racks.count == 1, let station = racks.first,
+              let id = station["id"]?.nonnegativeInteger, (32...63).contains(id),
+              units.filter({ $0.object?["id"]?.nonnegativeInteger == id }).count == 1,
+              let wiring = Self.hex(station["info"]), [0, 14].contains((wiring >> 8) & 15),
+              let spools = station["tray"]?.array, spools.count <= printer.slotCount else { return nil }
+        var trays: [Int: [String: PrinterJSON]] = [:]
+        for value in spools {
+            guard let tray = value.object, let slot = tray["id"]?.nonnegativeInteger,
+                  (0..<printer.slotCount).contains(slot), trays.updateValue(tray, forKey: slot) == nil else { return nil }
+        }
+        var positions = Set<Int>(), addresses = Set<Int>(), result: [Feed] = []
+        for value in reportedNozzles {
+            guard let nozzle = value.object, let position = nozzle["id"]?.nonnegativeInteger,
+                  position == 0 || (16..<(16 + printer.slotCount)).contains(position),
+                  positions.insert(position).inserted else { return nil }
+            if existence & (1 << position) == 0 {
+                if position >= 16, let address = nozzle["addr_id"]?.nonnegativeInteger,
+                   (0..<printer.slotCount).contains(address), connectedTools & (1 << address) != 0 { return nil }
+                continue
+            }
+            guard let address = nozzle["addr_id"]?.nonnegativeInteger, (0..<printer.slotCount).contains(address),
+                  addresses.insert(address).inserted, position == 0 || position == address + 16 else { return nil }
+            let trayIndex = printer.trayBase + address
+            guard flags & (1 << (5 + address)) != 0, trayBits & (1 << trayIndex) != 0,
+                  let tray = trays[address], let material = tray["tray_type"]?.nonemptyText,
+                  let rawColor = tray["tray_color"]?.nonemptyText, let color = StudioPrinterSync.normalizedColor(rawColor),
+                  let diameter = nozzle["diameter"]?.positive, let type = nozzle["type"]?.nonemptyText,
+                  let state = nozzle["stat"]?.nonnegativeInteger else { continue }
+            let hotend = StudioPrinterNozzle(id: position, position: nil, location: nil, diameter: diameter,
+                type: type, status: state, filamentID: nil, color: nil, wear: nil)
+            guard hotend.isInfoReliable == true, hotend.conditionName == "Normal",
+                  let flow = hotend.flowName.flatMap({ ["Standard": 0, "High Flow": 1][$0] }) else { continue }
+            // AMS 3P lacks a feeder motor and needs filament already engaged.
+            // An occupied nozzle on either rack must match its actual slot.
+            let engagement = (state >> 6) & 7
+            guard engagement == 2 || (printer == .h3c && engagement == 0) else { continue }
+            if state & 0x1e0 != 0, nozzle["snow"]?.integer != ((id << 8) | address) { continue }
+            let spool = StudioPrinterSyncSlot(amsID: id, trayID: address, physicalExtruderID: 0,
+                filamentID: tray["tray_info_idx"]?.text ?? "", presetID: tray["setting_id"]?.text ?? "",
+                material: material, color: color, logicalExtruderID: 1, legacyTrayID: trayIndex)
+            result.append(.init(spool: spool, nozzleDiameter: diameter, nozzleFlow: flow))
+        }
+        feeds = result.sorted { $0.spool.trayID < $1.spool.trayID }
+    }
+
+    private static func hex(_ value: PrinterJSON?) -> UInt64? {
+        guard let string = value?.nonemptyText, string.utf8.count <= 16 else { return nil }
+        return UInt64(string, radix: 16)
+    }
+}
+
+/// The reviewed rack routing frozen for this exact package.
+struct StudioRackPrintReview: Equatable, Sendable {
+    let printer: StudioRackPrinter
+    let binding: StudioH2CObservationBinding
+    let archiveSHA256: String
+    let plate: Int
+    let feeds: [StudioRackInventory.Feed]
+    let v0: [Int]
+    let v1: [[String: Int]]
+
+    func matches(_ fields: [String: Any]) -> Bool {
+        guard fields["command"] as? String == "project_file", fields["param"] as? String == "Metadata/plate_\(plate).gcode",
+              fields["use_ams"] as? Bool == true, fields["ams_mapping"] as? [Int] == v0,
+              fields["ams_mapping2"] as? [[String: Int]] == v1, fields["nozzle_mapping"] == nil,
+              !feeds.isEmpty, v0.count == v1.count else { return false }
+        let slots = feeds.map(\.spool)
+        var used = Set<String>()
+        for (tray, mapping) in zip(v0, v1) {
+            if tray == -1 {
+                guard mapping == ["ams_id": 0xff, "slot_id": 0xff] else { return false }
+                continue
+            }
+            guard let slot = slots.first(where: {
+                $0.legacyTrayID == tray && mapping == ["ams_id": $0.amsID, "slot_id": $0.trayID]
+            }), used.insert(slot.id).inserted else { return false }
+        }
+        return used.count == feeds.count
+    }
+}
+
 struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
     struct Stamp<Value: Equatable & Sendable>: Equatable, Sendable {
         var value: Value?
@@ -455,10 +591,49 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
 
     let binding: StudioH2CObservationBinding
     private(set) var generation: UInt64 = 0
-    private(set) var modelCode: String?
+    static let a1MiniCode = "N1"
+    static let a1MiniModel = "Bambu Lab A1 mini"
+    static let a1Code = "N2S"
+    static let a1Model = "Bambu Lab A1"
+    static let a1FamilyModels = [a1MiniModel, a1Model]
+    private static let a1FamilyCodes = [a1MiniCode, a1Code]
+    private static let p1sCode = "C12"
+    private enum VersionModel: Equatable, Sendable {
+        case confirmedForSync(String)
+        case ambiguous
+        case otherOrAmbiguous
+    }
+    private var statusModel: PrinterJSON?
+    private var versionModel: VersionModel?
+    private var versionProduct: String?
+    private var versionIdentityReceipt: StudioH2CObservationReceipt?
+    private var deferredAMS: Stamp<[String: PrinterJSON]>?
+    var modelConflict: Bool {
+        switch versionModel {
+        case let .confirmedForSync(code): return statusModel.map { $0.text != code } ?? false
+        case .ambiguous: return true
+        case .otherOrAmbiguous:
+            return statusModel?.text == Self.a1MiniCode ||
+                StudioPrinterIdentityPolicy.hasConflictingProduct(model: statusModel?.text, product: versionProduct)
+        case nil: return false
+        }
+    }
+    private var verifiedVersionCode: String? {
+        if case let .confirmedForSync(code) = versionModel { return code }
+        return nil
+    }
+    var usesVersionIdentity: Bool { verifiedVersionCode != nil && statusModel == nil }
+    var modelCode: String? {
+        guard !modelConflict else { return nil }
+        if let raw = statusModel?.nonemptyText, StudioDevicePresentation.exactModelName(code: raw) != nil { return raw }
+        return usesVersionIdentity ? verifiedVersionCode : nil
+    }
+    private var isA1Family: Bool { modelCode.map(Self.a1FamilyCodes.contains) ?? false }
+    var blocksSnapshotFallback: Bool { modelConflict || (statusModel != nil && modelCode == nil) }
     private(set) var identityReceipt: StudioH2CObservationReceipt?
     private(set) var legacyNozzle: Stamp<LegacyNozzle>?
     private(set) var modernNozzles: Stamp<[StudioPrinterNozzle]>?
+    private var toolRack: Stamp<StudioRackInventory>?
     private(set) var extruders: Stamp<[Int]>?
     private(set) var ams: Stamp<[Unit]>?
     private var lastReceipt: StudioH2CObservationReceipt?
@@ -470,7 +645,9 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
 
     mutating func invalidate() throws {
         try advance()
-        modelCode = nil; identityReceipt = nil; legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil
+        statusModel = nil; versionModel = nil; versionProduct = nil; versionIdentityReceipt = nil
+        identityReceipt = nil; legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil; deferredAMS = nil
+        toolRack = nil
         // Keep the receipt watermark and generation within this binding.
     }
     private mutating func advance() throws {
@@ -484,10 +661,7 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
     mutating func consume(_ data: Data, report: StudioH2CReportPatch?, receipt: StudioH2CObservationReceipt,
                           binding: StudioH2CObservationBinding) throws {
         try consume(report: report, receipt: receipt, binding: binding) {
-            guard data.count <= StudioPrinterTelemetryReducer.maximumMessageBytes,
-                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let printValue = root["print"] else { return nil }
-            return PrinterJSON(printValue).object
+            try StudioPrinterTelemetryReducer.parse(data).tree
         }
     }
 
@@ -495,12 +669,12 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
     /// parsed (StudioPrinterTelemetryReducer.parse), so the report is parsed once.
     mutating func consume(root: [String: PrinterJSON], report: StudioH2CReportPatch?, receipt: StudioH2CObservationReceipt,
                           binding: StudioH2CObservationBinding) throws {
-        try consume(report: report, receipt: receipt, binding: binding) { root["print"]?.object }
+        try consume(report: report, receipt: receipt, binding: binding) { root }
     }
 
     private mutating func consume(report: StudioH2CReportPatch?, receipt: StudioH2CObservationReceipt,
                                   binding: StudioH2CObservationBinding,
-                                  printReport: () throws -> [String: PrinterJSON]?) throws {
+                                  envelope: () throws -> [String: PrinterJSON]) throws {
         guard generationsAvailable, self.binding == binding else { throw StudioPrinterSyncError.changed }
         guard receipt.receivedAt.timeIntervalSince1970.isFinite,
               receipt.receivedUptime.isFinite, receipt.receivedUptime >= 0,
@@ -508,20 +682,47 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
             throw StudioPrinterSyncError.stale
         }
         lastReceipt = receipt
-        guard let report else { return } // Version/ACK never renew inventory.
-        guard let raw = try printReport(),
+        let root = try envelope()
+        if let info = root["info"]?.object, info["command"]?.text == "get_version", info["result"]?.text != "fail" {
+            try observeVersion(info, receipt: receipt)
+        }
+        guard let report else { return }
+        guard let raw = root["print"]?.object,
               raw["command"]?.text == "push_status" else { throw StudioPrinterSyncError.incomplete("status report") }
         if let value = raw["printer_type"] {
-            let code = value.nonemptyText
-            if code != modelCode { legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil }
-            modelCode = code.flatMap { StudioDevicePresentation.exactModelName(code: $0) == nil ? nil : $0 }
+            let previousCode = modelCode
+            statusModel = value
+            if previousCode != modelCode || modelConflict {
+                legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil; deferredAMS = nil
+            }
             identityReceipt = modelCode == nil ? nil : receipt
         }
         let replaceMissing = report.kind == .full && report.usableFull
+        let invalidatesInferredAMS = !replaceMissing && raw["flag3"].map { $0.bits(9, 1) != 0 } == true
+        let invalidatesCurrentAMS = invalidatesInferredAMS && isA1Family &&
+            ams?.value?.contains(where: { !$0.explicitInfo }) == true
+        let invalidatesDeferredAMS = invalidatesInferredAMS && deferredAMS != nil
         let device = raw["device"]?.object
         let malformedDevice = raw["device"] != nil && device == nil
-        if replaceMissing || raw["printer_type"] != nil || raw["nozzle_diameter"] != nil || raw["nozzle_type"] != nil ||
+        if let printer = StudioRackPrinter(code: modelCode) {
+            if replaceMissing {
+                toolRack = .init(value: StudioRackInventory(raw, printer: printer), receipt: receipt)
+            } else if malformedDevice || device?["nozzle"] != nil || device?["extruder"] != nil ||
+                        device?["holder"] != nil || raw["ams"] != nil {
+                // A partial change may revoke this reviewed layout. Only a
+                // new complete report can supply a replacement.
+                toolRack = nil
+            }
+        } else {
+            toolRack = nil
+        }
+        if replaceMissing || invalidatesCurrentAMS || invalidatesDeferredAMS ||
+            raw["printer_type"] != nil || raw["nozzle_diameter"] != nil || raw["nozzle_type"] != nil ||
             device?["nozzle"] != nil || device?["extruder"] != nil || malformedDevice || raw["ams"] != nil { try advance() }
+        // Older AMS Lite reports infer unit type from this flag even when a
+        // delta carries no tray fields. Retire the old inventory and its replay.
+        if invalidatesCurrentAMS { ams = nil }
+        if invalidatesDeferredAMS { deferredAMS = nil }
         // A newer packed nozzle domain must never expose an older legacy one.
         if device?["nozzle"] != nil || malformedDevice {
             legacyNozzle = nil
@@ -538,13 +739,80 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
             extruders = .init(value: (device?["extruder"]).flatMap(Self.extruderIDs), receipt: receipt)
         } else if replaceMissing { extruders = nil }
         if let rawAMS = raw["ams"] {
-            ams = .init(value: Self.units(rawAMS, report: raw, modelCode: modelCode), receipt: receipt)
-        } else if replaceMissing { ams = nil }
+            deferredAMS = replaceMissing && statusModel == nil
+                ? .init(value: raw.filter { ["ams", "flag3"].contains($0.key) }, receipt: receipt) : nil
+            let units = Self.units(rawAMS, report: raw, modelCode: modelCode)
+            if (isA1Family || usesVersionIdentity) && !replaceMissing {
+                // Deltas can invalidate a review, but never create or renew one.
+                if units != ams?.value { ams = nil }
+            } else { ams = .init(value: units, receipt: receipt) }
+        } else if replaceMissing { ams = nil; deferredAMS = nil }
+    }
+
+    private mutating func observeVersion(_ info: [String: PrinterJSON], receipt: StudioH2CObservationReceipt) throws {
+        let modules = info["module"]?.array?.compactMap(\.object) ?? []
+        let ota = modules.filter { $0["name"]?.text == "ota" }
+        let hardware = modules.filter { $0["name"]?.text == "esp32" }
+        let product = ota.count == 1 ? ota[0]["product_name"]?.nonemptyText : nil
+        let projects = (ota + hardware).compactMap { $0["project_name"]?.nonemptyText }
+        let familyProject = projects.contains(where: Self.a1FamilyCodes.contains)
+        // Some replies carry firmware metadata or only acknowledge the query.
+        // They cannot replace model evidence from this authenticated session.
+        guard product != nil || ota.count > 1 || familyProject ||
+                (verifiedVersionCode != nil && !projects.isEmpty) else { return }
+        let uniqueModules = ota.count == 1 && hardware.count == 1 && info["module"]?.array?.count == modules.count
+        let ap05 = uniqueModules && hardware[0]["hw_ver"]?.text == "AP05"
+        let confirmedMini = ap05 && product == Self.a1MiniModel && projects.allSatisfy { $0 == Self.a1MiniCode }
+        // The A1 capture uses N2S on both the OTA and ESP32 modules, with
+        // no product_name. AP05 alone is shared by the A1 family.
+        let confirmedA1 = ap05 && projects == [Self.a1Code, Self.a1Code] &&
+            (product == nil || product == Self.a1Model)
+        // P1S can omit printer_type. Require the exact OTA product and the
+        // accompanying board report on the same authenticated session.
+        let confirmedP1S = uniqueModules && product == "Bambu Lab P1S" && hardware[0]["hw_ver"]?.text == "AP04" &&
+            projects.allSatisfy { $0 == Self.p1sCode }
+        let previousCode = modelCode
+        let previousConflict = modelConflict
+        if let product { versionProduct = product }
+        if confirmedMini || confirmedA1 {
+            versionModel = .confirmedForSync(confirmedMini ? Self.a1MiniCode : Self.a1Code)
+        } else if confirmedP1S {
+            versionModel = .confirmedForSync(Self.p1sCode)
+        } else if verifiedVersionCode != nil || versionModel == .ambiguous || familyProject ||
+                    ota.contains(where: { $0["product_name"]?.nonemptyText == Self.a1MiniModel }) {
+            versionModel = .ambiguous
+        } else {
+            versionModel = .otherOrAmbiguous
+        }
+        if previousCode != modelCode || previousConflict != modelConflict {
+            try advance()
+            if modelConflict || previousCode != nil {
+                legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil; deferredAMS = nil
+            } else if usesVersionIdentity, let deferred = deferredAMS, let raw = deferred.value, let value = raw["ams"] {
+                ams = .init(value: Self.units(value, report: raw, modelCode: modelCode), receipt: deferred.receipt)
+            }
+        }
+        if usesVersionIdentity {
+            if versionIdentityReceipt == nil { versionIdentityReceipt = receipt }
+            identityReceipt = versionIdentityReceipt
+        } else {
+            versionIdentityReceipt = nil
+            if statusModel == nil { identityReceipt = nil }
+        }
+    }
+
+    func rackFeeds(for printer: StudioRackPrinter, now: StudioH2CObservationReceipt) throws -> [StudioRackInventory.Feed] {
+        guard !modelConflict, generationsAvailable, StudioRackPrinter(code: modelCode) == printer else {
+            throw StudioPrinterSyncError.unsupportedModel
+        }
+        return try Self.fresh(toolRack, field: "hotends and " + printer.amsName, now: now).feeds
     }
 
     func syncInventory(kind: StudioPrinterSyncKind, catalog: ProfileCatalogState,
                        now: StudioH2CObservationReceipt) throws -> StudioPrinterSyncInventory {
-        guard generationsAvailable, let code = modelCode, let model = StudioDevicePresentation.exactModelName(code: code) else {
+        if modelConflict { throw StudioPrinterSyncError.conflictingModel }
+        guard generationsAvailable, let code = modelCode, StudioRackPrinter(code: code) == nil,
+              let model = StudioDevicePresentation.exactModelName(code: code) else {
             throw StudioPrinterSyncError.unsupportedModel
         }
         let topology = try Self.topology(model: model, catalog: catalog)
@@ -570,6 +838,11 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
             guard Set(ids) == Set(topology.map), ids.count == topology.count else { throw StudioPrinterSyncError.incomplete("physical extruder identities") }
         }
         let units = try Self.fresh(ams, field: "AMS and spools", now: now)
+        if code == Self.a1MiniCode {
+            guard units.allSatisfy({ $0.id == 0 && $0.type == 2 }) else {
+                throw StudioPrinterSyncError.incomplete("supported AMS Lite slot identities")
+            }
+        }
         for unit in units where unit.present {
             let physical: Int
             if let observed = unit.binding {
@@ -584,6 +857,11 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
             for tray in unit.trays where tray.present {
                 guard let rawColor = tray.color, let color = StudioPrinterSync.normalizedColor(rawColor) else {
                     throw StudioPrinterSyncError.incomplete("loaded filament color")
+                }
+                // Clearing a spool on the printer can leave the presence bit
+                // set while resetting its material, IDs and color together.
+                guard color != "#00000000" || !tray.material.isEmpty || !tray.filamentID.isEmpty || !tray.presetID.isEmpty else {
+                    throw StudioPrinterSyncError.incompatible("A loaded AMS spool needs filament settings. Set them on the printer, then refresh. Project filaments are kept.")
                 }
                 result.slots.append(.init(amsID: unit.id, trayID: tray.id, physicalExtruderID: physical,
                     filamentID: tray.filamentID, presetID: tray.presetID, material: tray.material, color: color,
@@ -658,9 +936,13 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
                 }
             }
             guard let type, let unitBit = presenceBits(id: id, tray: 0, type: type)?.unit,
-                  let present = bit(unitFlags, unitBit) else { return nil }
-            observedUnits.insert(unitBit)
-            let rawBinding = info.flatMap { hexField($0, offset: 8, count: 4) }
+                  let present = bit(unitFlags, unitBit), observedUnits.insert(unitBit).inserted else { return nil }
+            let rawBinding = info.flatMap { value -> Int? in
+                // Require the binding digit for an explicit AMS Lite claim.
+                // Other models retain their compact, zero-padded encoding.
+                guard modelCode != a1MiniCode || value.utf8.count >= 3 else { return nil }
+                return hexField(value, offset: 8, count: 4)
+            }
             let binding = rawBinding == 14 ? nil : rawBinding
             var trayValues: [Tray] = [], trayIDs = Set<Int>()
             for value in trays {
@@ -721,4 +1003,5 @@ struct StudioPrinterSyncObservation: Equatable {
     let identityReceipt: StudioH2CObservationReceipt?
     let nozzleReceipt: StudioH2CObservationReceipt?
     let amsReceipt: StudioH2CObservationReceipt?
+    var usesVersionIdentity = false
 }

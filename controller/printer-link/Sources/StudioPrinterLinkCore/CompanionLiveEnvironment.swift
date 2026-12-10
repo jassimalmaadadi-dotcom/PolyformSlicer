@@ -10,6 +10,7 @@ import SystemConfiguration
     let root: URL
     let home: URL
     let installer: any CompanionInstalling
+    private var lastFleet: (serial: String, scope: String?, fleet: CompanionServiceStatus.Fleet)?
     private var privateDirectory: URL { root.appendingPathComponent("private") }
 
     init(root: URL = FreshCompanionSetup.root, home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -50,7 +51,7 @@ import SystemConfiguration
         return exists("activation.json") ? .identityOnly : .fresh
     }
 
-    func computerName() -> String { (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Studio Mac" }
+    func computerName() -> String { (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Polyform Slicer Companion" }
     func hostname() -> String? { FreshCompanionSetup.hostname() }
 
     private func enrollment() throws -> CompanionRelayEnrollment {
@@ -113,8 +114,7 @@ import SystemConfiguration
     func connectorReady(within seconds: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         repeat {
-            if let value = privateJSON("connector-health.json", maximum: 8192), value["ready"] as? Bool == true,
-               let updated = value["updated"] as? Double, abs(Date().timeIntervalSince1970 - updated) <= 45 { return true }
+            if Self.relayStatus(privateJSON("connector-health.json", maximum: 8192), now: now()) == .connected { return true }
             if seconds <= 0 { break }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         } while Date() < deadline && !Task.isCancelled
@@ -122,11 +122,178 @@ import SystemConfiguration
     }
 
     func serviceStatus() async -> CompanionServiceStatus {
-        guard let status = await controllerProbe(path: "/v1/status"), status["ok"] as? Bool == true else {
-            return .serviceUnavailable
+        let before = pairingScope()
+        let response = await controllerProbe(path: "/v1/status")
+        let scope = pairingScope()
+        let responseScope = (response?["printer_fleet"] as? [String: Any])?["pairing_scope"] as? String
+        let controller = before == scope && (responseScope == nil || responseScope == scope) ? response : nil
+        var connector = privateJSON("connector-health.json", maximum: 8192)
+        if let receiptScope = connector?["pairing_scope"] as? String {
+            if receiptScope != scope { connector = nil }
+        } else if scope != nil, let timestamp = Self.finiteNumber(connector?["updated"]) {
+            // A build predating scoped tunnel receipts may have left a fresh
+            // heartbeat from before "Sign Out All Devices" rotated the keys.
+            let modified = try? privateDirectory.appendingPathComponent("gateway.json")
+                .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            if modified.map({ timestamp >= $0.timeIntervalSince1970 }) != true { connector = nil }
         }
-        guard Self.hasCurrentPrinterReport(status, now: now()) else { return .printerUnreachable }
-        return await connectorReady(within: 0) ? .working : .awayOff
+        var status = Self.serviceStatus(controller: controller, connector: connector, now: now())
+        if let scope {
+            let record = privateJSON("further-printers.json")
+            if record?["scope"] as? String == scope, Self.finiteNumber(record?["schema_version"]) == 3 {
+                status.pairedDevices.formUnion(Self.deviceClasses(record?["paired_devices"]) ?? [])
+            }
+            for device in CompanionMobileDevice.allCases {
+                let kind = device.rawValue.lowercased()
+                let marker = privateJSON("paired-device-" + scope + "-" + kind + ".json", maximum: 1024)
+                if Self.finiteNumber(marker?["schema_version"]) == 1, marker?["scope"] as? String == scope,
+                   marker?["device_class"] as? String == kind { status.pairedDevices.insert(device) }
+            }
+            let known = status.pairedDevices.union(CompanionMobileDevice.allCases.filter {
+                status.connection(to: $0) == .connected || status.connection(to: $0) == .disconnected
+            })
+            let history = privateJSON("pairing-history-" + scope + ".json", maximum: 1024)
+            if let issued = Self.issuedCount(history, scope: scope) {
+                status.pairingHistoryComplete = issued <= known.count
+            }
+
+        }
+        let setup = privateJSON("Studio Companion Setup.json")?["printer"] as? [String: Any]
+        if let fleet = status.fleet, let serial = setup?["serial"] as? String {
+            lastFleet = (serial, scope, fleet.withoutLiveStatus)
+        } else if controller?["ok"] as? Bool != true, let lastFleet,
+                  lastFleet.serial == setup?["serial"] as? String, lastFleet.scope == scope {
+            status.fleet = lastFleet.fleet
+        } else {
+            lastFleet = nil
+        }
+        return status
+    }
+
+    private func pairingScope() -> String? {
+        guard let secret = privateJSON("gateway.json")?["secret"] as? String, !secret.isEmpty else { return nil }
+        let directKey = SHA256.hash(data: Data(("studio-direct-v1|" + secret).utf8))
+        return CompanionSetupContext.digest(Data(directKey))
+    }
+
+    private static func issuedCount(_ history: [String: Any]?, scope: String) -> Int? {
+        guard let history, Set(history.keys) == ["schema_version", "scope", "issued_count"],
+              StudioPairingV3.integer(history["schema_version"]) == 1, history["scope"] as? String == scope,
+              let count = StudioPairingV3.integer(history["issued_count"]), (0...2).contains(count) else { return nil }
+        return count
+    }
+
+    /// V3's authenticated receipt confirms delivery without naming the device class.
+    /// Count each release of credentials before it can reach the peer, even when
+    /// its return receipt is lost. A legacy scope has no count and stays unknown.
+    static func recordCredentialIssue(in directory: URL, scope: String) throws {
+        guard CompanionSetupContext.isSHA(scope) else { throw CompanionSetupError.invalidContext }
+        let history = directory.appendingPathComponent("pairing-history-" + scope + ".json")
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw CompanionSetupError.writeUnavailable }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw CompanionSetupError.writeUnavailable }
+        defer { flock(fd, LOCK_UN) }
+        var info = stat()
+        if lstat(history.path, &info) != 0 {
+            guard errno == ENOENT else { throw CompanionSetupError.writeUnavailable }
+            return
+        }
+        let old = try CompanionSetupFiles.read(history.path, maximum: 1024)
+        let value = try? JSONSerialization.jsonObject(with: old) as? [String: Any]
+        // A missing or invalid historic count already makes pairing history unknown.
+        guard let issued = issuedCount(value, scope: scope), issued < 2 else { return }
+        let bytes = try JSONSerialization.data(withJSONObject: ["schema_version": 1, "scope": scope, "issued_count": issued + 1])
+        let temporary = directory.appendingPathComponent(".pairing-issue-" + UUID().uuidString)
+        try CompanionSetupFiles.writeNew(bytes, to: temporary)
+        defer { _ = unlink(temporary.path) }
+        guard rename(temporary.path, history.path) == 0 else { throw CompanionSetupError.writeUnavailable }
+    }
+
+    private static func deviceClasses(_ raw: Any?) -> Set<CompanionMobileDevice>? {
+        guard let names = raw as? [String], Set(names).count == names.count,
+              names.allSatisfy({ ["iphone", "ipad"].contains($0) }) else { return nil }
+        return Set(CompanionMobileDevice.allCases.filter { names.contains($0.rawValue.lowercased()) })
+    }
+
+    static func serviceStatus(controller: [String: Any]?, connector: [String: Any]?, now: Date) -> CompanionServiceStatus {
+        let printer: CompanionServiceStatus.Printer
+        if let controller, controller["ok"] as? Bool == true {
+            printer = hasCurrentPrinterReport(controller, now: now) ? .receivingUpdates : .waitingForUpdate
+        } else {
+            printer = .unknown
+        }
+        let rawFleet = controller?["ok"] as? Bool == true ? controller?["printer_fleet"] as? [String: Any] : nil
+        let fleet = printerFleet(rawFleet)
+        let paired = fleet == nil ? nil : deviceClasses(rawFleet?["paired_devices"])
+        let history = rawFleet?["pairing_history_complete"] as? NSNumber
+        let complete = paired != nil && history.map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } == true
+        let http = controller?["ok"] as? Bool == true ? controller?["mobile_connections"] : nil
+        let tunnel: Any?
+        if let updated = finiteNumber(connector?["updated"]),
+           (-2...10).contains(now.timeIntervalSince1970 - updated) {
+            // A direct tunnel can carry the printer while the public relay is unavailable.
+            // The gateway omits this field on shutdown. Stream counts carry no device class.
+            tunnel = connector?["mobile_connections"]
+        } else {
+            tunnel = nil
+        }
+        func connection(_ device: CompanionMobileDevice) -> CompanionServiceStatus.Mobile {
+            if fleet?.devices.contains(where: { $0.kind == device }) == true { return .connected }
+            let key = device.rawValue.lowercased()
+            let observations = [http, tunnel].compactMap { raw -> CompanionServiceStatus.Mobile? in
+                guard let snapshot = raw as? [String: Any],
+                      finiteNumber(snapshot["schema_version"]) == 1, finiteNumber(snapshot["expires_after_seconds"]) == 30,
+                      let device = snapshot[key] as? [String: Any], let state = device["state"] as? String else { return nil }
+                return CompanionServiceStatus.Mobile(rawValue: state)
+            }
+            if observations.contains(.connected) { return .connected }
+            if observations.contains(.disconnected) { return .disconnected }
+            return observations.contains(.unreported) ? .unreported : .unavailable
+        }
+        return CompanionServiceStatus(printer: printer, relay: relayStatus(connector, now: now),
+                                      ipad: connection(.ipad), iphone: connection(.iphone), fleet: fleet, pairedDevices: paired ?? [], pairingHistoryComplete: complete)
+    }
+
+    private static func printerFleet(_ raw: Any?) -> CompanionServiceStatus.Fleet? {
+        typealias Fleet = CompanionServiceStatus.Fleet
+        guard let value = raw as? [String: Any], finiteNumber(value["schema_version"]) == 1,
+              finiteNumber(value["expires_after_seconds"]) == 30,
+              let printers = value["printers"] as? [[String: Any]],
+              let devices = value["devices"] as? [[String: Any]] else { return nil }
+
+        var ids = Set<String>()
+        var members: [Fleet.Member] = []
+        for printer in printers {
+            guard let id = printer["id"] as? String, let host = printer["host"] as? String,
+                  let name = printer["name"] as? String, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  name.rangeOfCharacter(from: .controlCharacters) == nil,
+                  !id.isEmpty, !host.isEmpty, ids.insert(id).inserted else { continue }
+            members.append(.init(id: id, name: name, host: host,
+                                 state: .init(rawValue: printer["state"] as? String ?? "") ?? .unknown))
+        }
+
+        var sessions = Set<UUID>()
+        let selections = devices.compactMap { device -> Fleet.Device? in
+            guard let kind = CompanionMobileDevice.allCases.first(where: { $0.rawValue.lowercased() == device["device_class"] as? String }),
+                  let rawSession = device["session_id"] as? String, let session = UUID(uuidString: rawSession),
+                  device["selected_printer_id"] is NSNull || device["selected_printer_id"] is String,
+                  sessions.insert(session).inserted else { return nil }
+            return .init(kind: kind, sessionID: session, selectedPrinterID: device["selected_printer_id"] as? String)
+        }.sorted { $0.sessionID.uuidString < $1.sessionID.uuidString }
+        return Fleet(printers: members, devices: selections)
+    }
+
+    private static func finiteNumber(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite else { return nil }
+        return number.doubleValue
+    }
+
+    private static func relayStatus(_ connector: [String: Any]?, now: Date) -> CompanionServiceStatus.Relay {
+        guard let updated = connector?["updated"] as? Double, abs(now.timeIntervalSince1970 - updated) <= 45,
+              let ready = connector?["ready"] as? Bool else { return .unknown }
+        return ready ? .connected : .disconnected
     }
 
     static func hasCurrentPrinterReport(_ status: [String: Any], now: Date) -> Bool {
@@ -140,12 +307,16 @@ import SystemConfiguration
 
     func exportSetup() async throws -> Data {
         let context = privateDirectory.appendingPathComponent("Studio Companion Setup.json")
-        return try await CompanionSetupPreparation.shared.run {
+        let scope = pairingScope()
+        let exported = try await CompanionSetupPreparation.shared.run {
             let loaded = try CompanionSetupFiles.load(context)
             return try CompanionSetupExporter.data(loaded, read: CompanionSetupFiles.sealed, ownHelper: CompanionSetupFiles.ownHelper,
                 credential: { try KeychainCredentialProvider().readAccessCode(service: $0, account: $1) },
                 checkCancellation: { try Task.checkCancellation() })
         }
+        guard pairingScope() == scope else { throw CompanionSetupError.changedInstallation }
+        if let scope { try Self.recordCredentialIssue(in: privateDirectory, scope: scope) }
+        return exported
     }
 
     func makeServer() -> any CompanionPairingServing { StudioPairingServerV3() }

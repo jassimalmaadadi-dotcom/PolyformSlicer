@@ -31,6 +31,15 @@ struct StudioFileTransferReceipt: Equatable {
     let file: String
     let byteCount: Int
     let sha256: String
+
+    func matches(_ record: StudioFileTransferRecord) -> Bool {
+        guard sha256 == record.archiveSHA256, byteCount == record.byteCount,
+              file.hasPrefix("native-"), file.hasSuffix(".gcode.3mf"),
+              let uploadID = UUID(uuidString: String(file.dropFirst("native-".count).dropLast(".gcode.3mf".count))) else {
+            return false
+        }
+        return file == "native-\(uploadID.uuidString.lowercased()).gcode.3mf"
+    }
 }
 
 enum StudioFileTransferError: LocalizedError {
@@ -39,7 +48,7 @@ enum StudioFileTransferError: LocalizedError {
         switch self {
         case .unavailable: return "Connect to the printer to send this file."
         case .busy: return "Finish or check the current file transfer first."
-        case .history: return "Studio couldn't save the file-transfer record. Nothing more was sent."
+        case .history: return "Polyform Slicer couldn't save the file-transfer record. Nothing more was sent."
         case .changed: return "The printer connection or file changed. Open the send sheet again."
         case .tooLarge: return "This file exceeds the connected companion’s transfer limit. Update the companion, use the local network, or export it to Files."
         case .uncertain: return "The file transfer couldn't be confirmed. Check the printer's storage before sending another copy."
@@ -63,7 +72,7 @@ extension StudioFileSending {
 @MainActor enum StudioFileSender {
     static var usesFixture: Bool {
         #if targetEnvironment(simulator)
-        return StudioDeviceUIFixture.activeName == "print-hotends" &&
+        return ["print-hotends", "sync-a1-mini", "sync-a1-mini-conflict"].contains(StudioDeviceUIFixture.activeName ?? "") &&
             ProcessInfo.processInfo.environment["STUDIO_UI_TEST_FILE_TRANSFER"] == "1"
         #else
         return false
@@ -90,12 +99,19 @@ extension StudioFileSending {
 /// a printer command; a normal launch cannot select it.
 @MainActor private final class StudioFixtureFileSender: StudioFileSending {
     let identity: StudioFileTransferIdentity
+    private weak var device: StudioDeviceStore?
     private var valid = true
     init(device: StudioDeviceStore) throws {
         guard StudioFileSender.usesFixture, let serial = device.endpoint?.serial else { throw StudioFileTransferError.unavailable }
-        identity = .init(printerSHA256: StudioRemotePrintPolicy.printerSerialSHA256(serial), controllerID: nil, sessionID: UUID())
+        self.device = device
+        identity = .init(printerSHA256: StudioRemotePrintPolicy.printerSerialSHA256(serial), controllerID: nil, sessionID: device.activitySessionID)
     }
-    func isCurrent() -> Bool { valid && StudioFileSender.usesFixture }
+    func isCurrent() -> Bool {
+        guard valid, StudioFileSender.usesFixture, let device, device.statusIsFresh,
+              device.activitySessionID == identity.sessionID, let serial = device.endpoint?.serial,
+              device.observedPrinterSyncInventory?.modelConflict != true else { return false }
+        return StudioRemotePrintPolicy.printerSerialSHA256(serial) == identity.printerSHA256
+    }
     func invalidate() { valid = false }
     func send(id: UUID, package: StudioPrintPackage, byteCount: Int,
               progress: @escaping @Sendable (Int) -> Void) async throws -> StudioFileTransferReceipt {
@@ -119,9 +135,12 @@ extension StudioFileSending {
     private let lease: PrinterSelectionLease
     private let client: PrinterFileTransferClient
     private let accessCode: String
+    private let model: String
 
     init(device: StudioDeviceStore) throws {
-        guard !device.connectionUsesRemoteAccess, let access = device.localPrintAccess() else {
+        guard !device.connectionUsesRemoteAccess, device.observedPrinterSyncInventory?.modelConflict != true,
+              device.identityChangeBlock == nil, let model = device.reportedSetupModel,
+              let access = device.localPrintAccess() else {
             throw StudioFileTransferError.unavailable
         }
         self.device = device
@@ -130,9 +149,12 @@ extension StudioFileSending {
         lease = try PrinterSelectionLease(serial: access.serial, ipv4: access.host, generation: access.session)
         client = try PrinterFileTransferClient(sourceCertificateChainDER: access.chain)
         accessCode = access.accessCode
+        self.model = model
     }
     func isCurrent() -> Bool {
-        guard let device, !device.connectionUsesRemoteAccess, let access = device.localPrintAccess() else { return false }
+        guard let device, !device.connectionUsesRemoteAccess, device.observedPrinterSyncInventory?.modelConflict != true,
+              device.identityChangeBlock == nil, device.reportedSetupModel == model,
+              let access = device.localPrintAccess() else { return false }
         return access.session == identity.sessionID &&
             StudioRemotePrintPolicy.printerSerialSHA256(access.serial) == identity.printerSHA256
     }
@@ -178,7 +200,7 @@ extension StudioFileSending {
             guard Set(records.map(\.id)).count == records.count else { throw StudioFileTransferError.history }
             for index in records.indices where records[index].state == .uploading {
                 records[index].state = .uncertain
-                records[index].reason = "Studio closed before the transfer finished. Check storage for a complete or partial copy. No print command was sent."
+                records[index].reason = "Polyform Slicer closed before the transfer finished. Check storage for a complete or partial copy. No print command was sent."
             }
             try persist()
         } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
@@ -196,9 +218,10 @@ extension StudioFileSending {
               size > 0 else { throw StudioFileTransferError.changed }
         if size > sender.maximumBytes { throw StudioFileTransferError.tooLarge }
         let id = UUID(), identity = sender.identity
-        records.append(StudioFileTransferRecord(id: id, createdAt: Date(), title: title,
+        let record = StudioFileTransferRecord(id: id, createdAt: Date(), title: title,
             printerSHA256: identity.printerSHA256, controllerID: identity.controllerID, sessionID: identity.sessionID,
-            archiveSHA256: package.archiveSHA256, byteCount: size, state: .uploading))
+            archiveSHA256: package.archiveSHA256, byteCount: size, state: .uploading)
+        records.append(record)
         do { try persist() } catch { records.removeLast(); issue = StudioFileTransferError.history.localizedDescription; throw error }
         activeID = id; sentBytes = 0; progressAt = nil; self.sender = sender
         activity.began(id)
@@ -226,12 +249,7 @@ extension StudioFileSending {
         work = upload
         do {
             let result = try await upload.value
-            guard result.sha256 == package.archiveSHA256, result.byteCount == size,
-                  result.file.hasPrefix("native-"), result.file.hasSuffix(".gcode.3mf"),
-                  !result.file.contains("/"), !result.file.contains("\\"),
-                  result.file.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value < 127 }) else {
-                throw StudioFileTransferError.uncertain
-            }
+            guard result.matches(record) else { throw StudioFileTransferError.uncertain }
             update(id) { $0.state = .completed; $0.remoteFile = result.file; $0.reason = "Saved to printer storage. It has not been started." }
             sentBytes = size
         } catch {
@@ -278,7 +296,10 @@ extension StudioFileSending {
             guard operation.matches(id: record.id, identity: original, kind: .store_file) else { throw StudioControllerError.invalidResponse }
             if operation.state == .completed {
                 guard let file = operation.result?.file, file.valid, file.path == file.filename,
-                      file.sha256 == record.archiveSHA256, file.size == record.byteCount else { throw StudioRemoteStorageError.changed }
+                      let byteCount = Int(exactly: file.size),
+                      StudioFileTransferReceipt(file: file.filename, byteCount: byteCount, sha256: file.sha256).matches(record) else {
+                    throw StudioRemoteStorageError.changed
+                }
                 update(record.id) { $0.state = .completed; $0.remoteFile = file.filename; $0.reason = "Saved to printer storage. It has not been started." }
             } else if operation.state == .failed || operation.state == .voided {
                 update(record.id) { $0.state = .failed; $0.reason = "The file transfer did not complete. No print command was sent." }

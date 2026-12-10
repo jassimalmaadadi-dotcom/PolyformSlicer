@@ -900,13 +900,14 @@ struct StudioPreviewOverlay: View {
                 Button("Isometric", systemImage: "cube") { camera(.isometric) }
                 Button("Top", systemImage: "square") { camera(.top) }
                 Button("Front", systemImage: "rectangle") { camera(.front) }
+                Button("Underside", systemImage: "cube") { camera(.underside) }
                 Divider()
                 Button("Zoom in", systemImage: "plus.magnifyingglass") { camera(.zoomIn) }
                 Button("Zoom out", systemImage: "minus.magnifyingglass") { camera(.zoomOut) }
                 Divider()
                 Picker("Drag to", selection: $navigationMode) {
-                    Text("Orbit").tag(StudioNavigationMode.orbit)
-                    Text("Pan").tag(StudioNavigationMode.pan)
+                    Text("Orbit view").tag(StudioNavigationMode.orbit)
+                    Text("Pan view").tag(StudioNavigationMode.pan)
                 }
             } label: {
                 HStack(spacing: StudioSpace.x8) {

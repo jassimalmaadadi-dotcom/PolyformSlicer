@@ -110,6 +110,8 @@ import PrinterFileTransfer
         if printerIdentity != identity { printerIdentity = identity }
     }
 
+    private var phoneAlert: StudioPhoneAlertEvidence?
+    @Published private(set) var lastPhoneAlertAttempt: UUID?
     private var newestReduced: StudioPrinterSnapshot?
     /// Nonzero while a batch of transport events is being applied.
     private var reportBatchDepth = 0
@@ -269,6 +271,7 @@ import PrinterFileTransfer
     /// Composition supplies cross-store upload/watch fences. Recovery after a
     /// real transport loss is separate and never waits for this elective gate.
     var automaticRouteChangeAllowed: () -> Bool = { false }
+    var connectionResetWork: () -> StudioConnectionReset.Work? = { nil }
     var canYieldAutomaticRoute: Bool {
         commandWaiters.isEmpty && controlCommandInFlight == nil && !skipObjects.loading && !skipObjects.sending
     }
@@ -479,6 +482,9 @@ import PrinterFileTransfer
     }
     private var staleStatusRecovery: StaleStatusRecovery?
     private var lastDisplayState: (value: String, uptime: TimeInterval)?
+    // A transport failure after this printer authenticated, timed at the transport callback.
+    private var fleetDisconnect: (endpoint: StudioPrinterEndpoint, uptime: TimeInterval)?
+    private var fleetConnectedReceipt: TimeInterval?
     private var subscribedUptime: TimeInterval?
     private var activeAccessCode: String?
     private var rememberCode = true
@@ -561,8 +567,8 @@ import PrinterFileTransfer
     static func application(testSession: UUID?, modelHistory: StudioModelRestrictionHistory = .shared) -> StudioDeviceStore {
         #if targetEnvironment(simulator)
         if let testSession, let fixture = StudioDataUIFixture.shared.productionRecovery, fixture.session == testSession { return fixture.device(modelHistory: modelHistory) }
-        #endif
         if let fixture = StudioDeviceUIFixture.application(testSession: testSession, modelHistory: modelHistory) { return fixture }
+        #endif
         let trace = developmentJobTrace()
         if testSession != nil {
             return StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
@@ -652,6 +658,31 @@ import PrinterFileTransfer
         return .init(serialSHA256: serialSHA256(endpoint.serial), state: state)
     }
 
+    func savedFleetEndpoint() throws -> StudioPrinterEndpoint? { try endpoints.read() }
+
+    /// An authenticated, endpoint-bound observation for the Companion dashboard. A delta
+    /// about temperature or inventory cannot extend the lifetime of a printer's job state.
+    func fleetObservation(for printer: StudioMobileFleetInventory.Printer) -> StudioMobileFleetInventory.Observation? {
+        guard !sceneIsBackgrounded, let endpoint, printer.matches(endpoint) else { return nil }
+        let now = uptime()
+        func observation(_ state: String, _ receipt: TimeInterval?) -> StudioMobileFleetInventory.Observation? {
+            guard let receipt, now >= receipt else { return nil }
+            let age = ceil(now - receipt)
+            guard (0..<30).contains(age) else { return nil }
+            return .init(id: printer.id, state: state, age_seconds: Int(age))
+        }
+        if let status = localPrinterStatusForDisplay, status.serialSHA256 == printer.id,
+           let state = StudioMobileFleetInventory.states[status.state],
+           let current = observation(state, lastDisplayState?.uptime) { return current }
+        if acceptedSubscription, !foregroundAuthorityBlocked, [.awaitingStatus, .connected].contains(phase) {
+            return observation("connected", fleetConnectedReceipt)
+        }
+        if let lost = fleetDisconnect, lost.endpoint == endpoint {
+            return observation("offline", lost.uptime)
+        }
+        return nil
+    }
+
     /// Explicit one-button recovery uses the exact retained printer. No field
     /// edits, new printer selection or physical operation are performed here.
     var savedReconnectWouldReplaceSession: Bool { transport != nil && !statusIsFresh && !isBusy }
@@ -674,23 +705,77 @@ import PrinterFileTransfer
 
     /// Fresh model identity for the project setup UI, independent of AMS and nozzle reports.
     var reportedSetupModel: String? {
-        guard statusIsFresh, let snapshot = currentSnapshot else { return nil }
+        guard statusIsFresh, let snapshot = currentSnapshot,
+              observedPrinterSyncInventory?.modelConflict != true,
+              !StudioPrinterIdentityPolicy.hasConflictingProduct(model: snapshot.printerModel, product: snapshot.productName) else { return nil }
         if let code = snapshot.printerModel { return StudioDevicePresentation.exactModelName(code: code) }
         return snapshot.productName.flatMap { StudioPrinterIdentityPolicy.products.contains($0) ? $0 : nil }
     }
 
+    /// Background reads are limited to revalidating the existing print send.
+    var projectPrinterModel: String? {
+        guard mayReadPrintReviewInventory else { return nil }
+        if identityChangeBlock == nil { return observedProjectPrinterModel }
+        return directVersionA1ProjectModel
+    }
+
+    /// Some A1-family firmware identifies itself only in its version reply.
+    /// The corroborated version fields permit this session's local print only.
+    var directVersionA1ProjectModel: String? {
+        connectionUsesRemoteAccess ? nil : authenticatedVersionA1ProjectModel
+    }
+
+    /// The print sheet only uses this on the Companion path when its
+    /// independently verified model and selected serial agree.
+    var authenticatedVersionA1ProjectModel: String? {
+        guard mayReadPrintReviewInventory, let binding = currentH2CBinding,
+              modelHistory.state(for: binding.deviceKey) == .clear,
+              let inventory = observedPrinterSyncInventory, inventory.binding == binding,
+              inventory.usesVersionIdentity, !inventory.modelConflict, let code = inventory.modelCode,
+              let model = StudioDevicePresentation.exactModelName(code: code),
+              StudioPrinterSyncObservedInventory.a1FamilyModels.contains(model) else { return nil }
+        return model
+    }
+
+    private var observedProjectPrinterModel: String? {
+        guard let snapshot = currentSnapshot, observedPrinterSyncInventory?.modelConflict != true else { return nil }
+        return StudioPrinterIdentityPolicy.exactSupportedModel(code: snapshot.printerModel, product: snapshot.productName)
+    }
+
+    /// The approved rack project route has its own narrower authority.
+    func rackPrintFeeds(for printer: StudioRackPrinter, includeCompanionReports: Bool = false) throws -> (binding: StudioH2CObservationBinding, feeds: [StudioRackInventory.Feed]) {
+        guard mayReadPrintReviewInventory, (includeCompanionReports || !connectionUsesRemoteAccess),
+              let binding = currentH2CBinding, let inventory = observedPrinterSyncInventory, inventory.binding == binding,
+              let snapshot = currentSnapshot, StudioRackPrinter(code: snapshot.printerModel) == printer,
+              !StudioPrinterIdentityPolicy.hasConflictingProduct(model: snapshot.printerModel, product: snapshot.productName),
+              modelHistory.state(for: binding.deviceKey) == .observedH3C else {
+            throw StudioPrinterSyncError.needsConnection
+        }
+        return (binding, try inventory.rackFeeds(for: printer, now: .init(receivedAt: date(), receivedUptime: uptime())))
+    }
+
+    func matchesRackPrintReview(_ review: StudioRackPrintReview) -> Bool {
+        guard let current = try? rackPrintFeeds(for: review.printer), current.binding == review.binding,
+              !review.feeds.isEmpty else { return false }
+        return review.feeds.allSatisfy { current.feeds.contains($0) }
+    }
+
     func printerSyncInventory(_ kind: StudioPrinterSyncKind, catalog: ProfileCatalogState? = nil) throws -> StudioPrinterSyncInventory {
-        guard mayReadPrintReviewInventory, let inventory = observedH2CInventory,
-              inventory.binding == currentH2CBinding, let snapshot = currentSnapshot else { throw StudioPrinterSyncError.needsConnection }
+        if phase == .awaitingStatus { throw StudioPrinterSyncError.waitingForStatus }
+        guard let binding = currentH2CBinding else { throw StudioPrinterSyncError.needsConnection }
+        guard mayReadPrintReviewInventory else { throw StudioPrinterSyncError.stale }
+        guard let inventory = observedH2CInventory, inventory.binding == binding,
+              let snapshot = currentSnapshot else { throw StudioPrinterSyncError.waitingForStatus }
         // Pinned resources/printers/O1C.json and O1C2.json identify H2C.
         // The OTA label is an exact, same-session preset-sync fallback only;
         // it confers no permission to print or control the printer.
         let codes = ["O1C", "O1C2", "O1C2-V2"]
-        if let generic = observedPrinterSyncInventory, let code = generic.modelCode, !codes.contains(code) {
-            guard generic.binding == currentH2CBinding else { throw StudioPrinterSyncError.changed }
-            guard let catalog else { throw StudioPrinterSyncError.noPrinterPreset }
-            return try generic.syncInventory(kind: kind, catalog: catalog,
-                now: .init(receivedAt: date(), receivedUptime: uptime()))
+        if let generic = observedPrinterSyncInventory {
+            guard generic.binding == binding else { throw StudioPrinterSyncError.changed }
+            if generic.blocksSnapshotFallback || generic.modelCode.map({ !codes.contains($0) }) == true {
+                return try generic.syncInventory(kind: kind, catalog: catalog ?? ProfileCatalogState(),
+                    now: .init(receivedAt: date(), receivedUptime: uptime()))
+            }
         }
         let model: String
         if let code = snapshot.printerModel {
@@ -705,18 +790,19 @@ import PrinterFileTransfer
     }
 
     /// Original, read-only preview context. Reading it never renews a domain.
-    func printerSyncObservation(catalog: ProfileCatalogState) -> StudioPrinterSyncObservation? {
+    func printerSyncObservation() -> StudioPrinterSyncObservation? {
         guard [.connected, .stale].contains(phase), let binding = currentH2CBinding else { return nil }
         let h2cCodes = ["O1C", "O1C2", "O1C2-V2"]
-        if let generic = observedPrinterSyncInventory, generic.binding == binding,
-           let code = generic.modelCode, !h2cCodes.contains(code) {
-            guard let model = StudioDevicePresentation.exactModelName(code: code),
-                  catalog.printers.contains(where: { $0.system == true && $0.printerModel == model }) else { return nil }
+        let generic = observedPrinterSyncInventory.flatMap { $0.binding == binding ? $0 : nil }
+        let isH2C = currentSnapshot.map {
+            h2cCodes.contains($0.printerModel ?? "") || ($0.printerModel == nil && $0.productName == "Bambu Lab H2C")
+        } == true
+        if let generic, !isH2C || generic.blocksSnapshotFallback {
             return .init(binding: binding, generation: generic.generation,
-                identityReceipt: generic.identityReceipt, nozzleReceipt: generic.nozzleReceipt, amsReceipt: generic.ams?.receipt)
+                identityReceipt: generic.identityReceipt, nozzleReceipt: generic.nozzleReceipt, amsReceipt: generic.ams?.receipt,
+                usesVersionIdentity: generic.usesVersionIdentity)
         }
-        guard let inventory = observedH2CInventory, inventory.binding == binding,
-              currentSnapshot.map({ h2cCodes.contains($0.printerModel ?? "") || ($0.printerModel == nil && $0.productName == "Bambu Lab H2C") }) == true else { return nil }
+        guard let inventory = observedH2CInventory, inventory.binding == binding else { return nil }
         return .init(binding: binding, generation: inventory.inventoryGeneration,
             identityReceipt: inventory.extruders.receipt,
             nozzleReceipt: inventory.nozzles.receipt, amsReceipt: inventory.ams.receipt)
@@ -786,6 +872,7 @@ import PrinterFileTransfer
     func sceneEnteredBackground() {
         guard !sceneIsBackgrounded else { return }
         sceneIsBackgrounded = true
+        fleetDisconnect = nil; fleetConnectedReceipt = nil
         backgroundBoundary = uptime()
         backgroundFullReceipt = nil
         foregroundAuthorityBlocked = true
@@ -844,7 +931,10 @@ import PrinterFileTransfer
     /// printer's reply with the same sequence ID. Never retried.
     func sendPrinterCommand(_ fields: [String: Any], envelope: String = "print", timeout: TimeInterval,
                             allowRemote: Bool = false, expectedSession: UUID? = nil,
-                            expectedStop: String? = nil, authorizedBackgroundPrint: UUID? = nil) async throws -> [String: Any] {
+                            expectedStop: String? = nil, authorizedBackgroundPrint: UUID? = nil,
+                            expectedAlert: StudioPhoneAlertAuthorization? = nil,
+                            rackPrintReview: StudioRackPrintReview? = nil,
+                            a1ProjectModel: String? = nil) async throws -> [String: Any] {
         if let expectedStop, currentTaskIdentity?.fingerprint != expectedStop { throw StudioProblem.message("The print changed. Nothing was sent.") }
         guard expectedSession == nil || expectedSession == generation else { throw StudioLANCommandError.notConnected }
         let backgroundPrint = authorizedBackgroundPrint.map { id in
@@ -857,7 +947,20 @@ import PrinterFileTransfer
         guard backgroundPrint || (allowRemote ? canSendControlCommands : canSendLocalPrinterCommands), let transport else {
             throw StudioLANCommandError.notConnected
         }
-        if !StudioPrinterIdentityPolicy.permitsWhileMonitoring(envelope: envelope, fields: fields), let block = identityChangeBlock {
+        if let rackPrintReview {
+            guard envelope == "print", !allowRemote, expectedSession == generation, rackPrintReview.matches(fields),
+                  let sendID = authorizedBackgroundPrint, StudioPrintSendActivity.shared.sending.contains(sendID),
+                  withExistingBackgroundPrintReview(sendID, session: generation, { matchesRackPrintReview(rackPrintReview) }) else {
+                throw StudioLANCommandError.unsupportedTopology
+            }
+        } else if let a1ProjectModel {
+            guard envelope == "print", fields["command"] as? String == "project_file", !allowRemote,
+                  expectedSession == generation, let sendID = authorizedBackgroundPrint,
+                  StudioPrintSendActivity.shared.sending.contains(sendID),
+                  withExistingBackgroundPrintReview(sendID, session: generation, { projectPrinterModel == a1ProjectModel }) else {
+                throw StudioLANCommandError.identityMonitoring
+            }
+        } else if !StudioPrinterIdentityPolicy.permitsWhileMonitoring(envelope: envelope, fields: fields), let block = identityChangeBlock {
             throw block == StudioLANCommandError.unsupportedTopology.errorDescription ? StudioLANCommandError.unsupportedTopology : StudioLANCommandError.identityMonitoring
         }
         // During a reported or forced firmware update, reject routes that can
@@ -866,6 +969,10 @@ import PrinterFileTransfer
         if Self.startsOrMoves(envelope: envelope, fields), let upgrade = newestReduced?.firmwareUpgradeState,
            upgrade.isUpdating || upgrade.forceUpgrade || upgrade.consistencyRequest {
             throw StudioLANCommandError.printerUpdating
+        }
+        if let expectedAlert {
+            try verifyPhoneAlert(expectedAlert)
+            lastPhoneAlertAttempt = expectedAlert.binding.occurrence
         }
         commandSequence = commandSequence < 99_999_999 ? commandSequence + 1 : 30_000
         let sequence = String(commandSequence)
@@ -1019,7 +1126,8 @@ import PrinterFileTransfer
     /// error-dialog close notice): it returns once the command is handed to
     /// the connection.
     func sendControlCommand(_ fields: [String: Any], envelope: String = "print", timeout: TimeInterval = 10,
-                            awaitReply: Bool = true, expectedSession: UUID? = nil, expectedStop: String? = nil) async throws -> [String: Any] {
+                            awaitReply: Bool = true, expectedSession: UUID? = nil, expectedStop: String? = nil,
+                            expectedAlert: StudioPhoneAlertAuthorization? = nil) async throws -> [String: Any] {
         guard expectedSession == nil || expectedSession == generation else { throw StudioLANCommandError.notConnected }
         guard let command = fields["command"] as? String,
               StudioMQTTCodec.appCommandRoutes.contains(envelope + "." + command) else { throw StudioLANCommandError.sendFailed }
@@ -1038,7 +1146,7 @@ import PrinterFileTransfer
         defer { controlCommandInFlight = nil; transport?.requestFullStatus() }
         if !awaitReply { try await sendWithoutReply(fields, envelope: envelope); return [:] }
         let reply: [String: Any]
-        do { reply = try await sendPrinterCommand(fields, envelope: envelope, timeout: timeout, allowRemote: true, expectedSession: expectedSession, expectedStop: expectedStop) }
+        do { reply = try await sendPrinterCommand(fields, envelope: envelope, timeout: timeout, allowRemote: true, expectedSession: expectedSession, expectedStop: expectedStop, expectedAlert: expectedAlert) }
         catch StudioLANCommandError.timeout {
             // With QoS 1 on: the broker's PUBACK says the printer got it.
             throw lastCommandDelivery == true ? StudioFilamentCommandError.receivedUnconfirmed : StudioFilamentCommandError.unconfirmed
@@ -1077,6 +1185,80 @@ import PrinterFileTransfer
             throw StudioProblem.message("The print changed. Nothing was sent.")
         }
         return try await sendControlCommand(fields, expectedSession: current.transportSessionID, expectedStop: expected)
+    }
+
+    /// Neither retained UI values nor a delta with just a repeated error can
+    /// authorize a response. Require the full, same-message error and task.
+    private func observePhoneAlert(report: StudioPrinterJobReport?, raw: [String: PrinterJSON],
+                                   snapshot: StudioPrinterSnapshot, received: TransportReceipt) {
+        guard let task = taskTracker.task, let jobID = task.jobID,
+              ["RUNNING", "PAUSE", "PREPARE"].contains(task.state), snapshot.state == task.state,
+              let error = snapshot.printError, StudioPrinterErrorCode.isActive(error),
+              ["O1C", "O1C2", "O1C2-V2"].contains(snapshot.printerModel ?? ""),
+              endpoint?.serial.uppercased().hasPrefix(StudioHMSDictionary.deviceType) == true else {
+            phoneAlert = nil; return
+        }
+        let same = phoneAlert.map { $0.binding.task == task.fingerprint && $0.binding.error == error
+            && $0.state == task.state && $0.jobAttribute == snapshot.jobAttribute && $0.hms == snapshot.hms } == true
+        if !same { phoneAlert = nil }
+        guard report?.messageKind == .full else { return }
+        guard raw["print_error"]?.integer == error, report?[.jobID] == jobID,
+              report?[.gcodeFile] == task.filename, report?[.state] == task.state else {
+            phoneAlert = nil; return
+        }
+        let binding = StudioPhoneAlertBinding(session: generation, task: task.fingerprint, jobID: jobID,
+                                              error: error, occurrence: phoneAlert?.binding.occurrence ?? UUID())
+        phoneAlert = .init(binding: binding, receivedUptime: received.receivedUptime,
+                           state: task.state, jobAttribute: snapshot.jobAttribute, hms: snapshot.hms)
+    }
+
+    var currentPhoneAlert: StudioPhoneAlertEvidence? {
+        guard canSendControlCommands, identityChangeBlock == nil, let phoneAlert,
+              let task = currentTaskIdentity, phoneAlert.binding.session == generation,
+              phoneAlert.binding.task == task.fingerprint, phoneAlert.state == task.state,
+              newestReduced?.printError == phoneAlert.binding.error,
+              (0..<15).contains(uptime() - phoneAlert.receivedUptime) else { return nil }
+        return phoneAlert
+    }
+
+    var phoneAlertResponses: [StudioPhoneAlertResponse] {
+        guard let evidence = currentPhoneAlert, let snapshot = newestReduced,
+              let model = StudioPrinterErrorPresentation(printError: evidence.binding.error,
+                                                         dictionary: .bundled) else { return [] }
+        return StudioPhoneAlertResponse.supported(by: model, snapshot: snapshot)
+    }
+
+    private func verifyPhoneAlert(_ authorization: StudioPhoneAlertAuthorization) throws {
+        guard !Task.isCancelled, authorization.isSelected(), let current = currentPhoneAlert,
+              current.binding == authorization.binding, current.receivedUptime > authorization.after,
+              phoneAlertResponses.contains(authorization.response),
+              lastPhoneAlertAttempt != current.binding.occurrence else {
+            throw StudioProblem.message("The printer, print, or warning changed. No response was sent.")
+        }
+    }
+
+    func respondToPhoneAlert(_ response: StudioPhoneAlertResponse, for binding: StudioPhoneAlertBinding,
+                             isSelected: @escaping @MainActor () -> Bool) async throws {
+        let boundary = uptime()
+        let approval = StudioPhoneAlertAuthorization(binding: binding, response: response,
+                                                      after: boundary, isSelected: isSelected)
+        guard isSelected(), currentPhoneAlert?.binding == binding,
+              phoneAlertResponses.contains(response), lastPhoneAlertAttempt != binding.occurrence else {
+            throw StudioProblem.message("This warning can no longer be answered here.")
+        }
+        refreshInventoryForSync()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while let current = currentPhoneAlert, current.binding == binding, isSelected(),
+              current.receivedUptime <= boundary, !Task.isCancelled, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try verifyPhoneAlert(approval)
+        let fields = response == .resume ? StudioPrinterErrorCommand.hmsResume(printError: binding.error, jobID: binding.jobID)
+            : StudioPrinterErrorCommand.hmsStop(printError: binding.error, jobID: binding.jobID)
+        let reply = try await sendControlCommand(fields, expectedSession: binding.session, expectedAlert: approval)
+        guard generation == binding.session, isSelected(), response.acknowledges(reply, binding: binding) else {
+            throw StudioProblem.message("The response was not confirmed. Check the printer’s screen.")
+        }
     }
 
     /// Reads the printer's flow-dynamics table (read-only query).
@@ -1181,6 +1363,8 @@ import PrinterFileTransfer
         let oldPreference = try oldEndpoint.map { try endpoints.automaticReconnectPreference(serial: $0.serial) }
         let oldCode = try credentials.read(serial: selected.serial)
         let oldRecoveryEndpoint = try credentials.savedEndpoint(serial: selected.serial)
+        let keepLocalSession = !setupRecoveryRequired && !connectionUsesRemoteAccess && statusIsFresh &&
+            endpoint?.serial == selected.serial && endpoint?.host == selected.host && activeAccessCode == code
         return .init(write: { [self] in
             try credentials.save(code, serial: selected.serial)
             try credentials.saveEndpoint(selected, serial: selected.serial)
@@ -1196,10 +1380,14 @@ import PrinterFileTransfer
             ])
         }, publish: { [self] in
             setupRecoveryRequired = false; setupRecoveryNeedsSupport = false
-            invalidateTransport(); setPhase(.disconnected)
             if endpoint != selected { endpoint = selected }
             savedSerial = selected.serial
             if !savedAccessCodeAvailable { savedAccessCodeAvailable = true }
+            if keepLocalSession {
+                rememberCode = true
+                return
+            }
+            invalidateTransport(); setPhase(.disconnected)
             activeAccessCode = nil; resumeRequested = false; attemptedSavedConnection = false
             clearSnapshot(); lastStatusDate = nil; establishedMonitoring = false
         })
@@ -1207,7 +1395,7 @@ import PrinterFileTransfer
 
     func connect(name: String, host: String, serial: String, accessCode: String, remember: Bool) -> Bool {
         guard !setupRecoveryRequired else { message = setupRecoveryError.localizedDescription; return false }
-        let serial = serial.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let serial = serial.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let code: String
@@ -1246,7 +1434,8 @@ import PrinterFileTransfer
             peerRejectionRequiresRemote = recovery.rejectedLocalPeer
         }
         advanceH2CSelection(from: endpoint, to: selected)
-        if endpoint != selected { endpoint = selected }
+        if endpoint != selected { fleetDisconnect = nil; endpoint = selected }
+        fleetConnectedReceipt = nil
         activeAccessCode = accessCode; rememberCode = remember; resumeRequested = true
         let savedCode = (try? credentials.read(serial: selected.serial)) != nil
         if savedAccessCodeAvailable != savedCode { savedAccessCodeAvailable = savedCode }
@@ -1492,11 +1681,18 @@ import PrinterFileTransfer
     }
 
     private func receive(_ event: StudioLANEvent, receipt: TransportReceipt) {
+        if acceptedSubscription, let endpoint {
+            switch event {
+            case .disconnected, .interrupted, .failed: fleetDisconnect = (endpoint, receipt.receivedUptime)
+            default: break
+            }
+        }
         switch event {
         case .connecting: setPhase(.connecting)
         case .authenticating: setPhase(.authenticating)
         case .subscribed:
             peerRejectionRequiresRemote = false
+            fleetDisconnect = nil; fleetConnectedReceipt = receipt.receivedUptime
             acceptedSubscription = true; subscribedUptime = uptime(); setPhase(.awaitingStatus)
             if fastPhoneRecoveryIsActive(), let endpoint { lastPhoneLocalLikelihood = routeRace?.localRouteLikely(endpoint.host) }
             bindObservedH2CInventory()
@@ -1563,7 +1759,7 @@ import PrinterFileTransfer
             backgroundFullReceipt = nil
             invalidateObservedH2CEvidence()
             clearLoadedFilamentEvidence()
-            taskTracker.reset()
+            taskTracker.reset(); phoneAlert = nil
             if skipObjectsObservation != nil { skipObjectsObservation = nil }
             jobTrace?.record(report: nil, marker: traceRejection(error),
                 receivedAt: receipt.receivedAt, receivedUptime: receipt.receivedUptime)
@@ -1611,8 +1807,10 @@ import PrinterFileTransfer
                 activityStageSession = generation
             }
             consumeObservedH2CEvent(event, receipt: receipt)
-            consumeObservedPrinterSyncData(report.tree ?? [:], report: event.report, receipt: receipt)
             if h2cReceiptAccepted && result.acceptedStatusUpdate { observeLoadedFilament(report.tree ?? [:], patch: event.report, receipt: receipt) }
+        }
+        if h2cReceiptAccepted, result.h2cEvent?.report != nil || report.isVersionReply, let tree = report.tree {
+            consumeObservedPrinterSyncData(tree, report: result.h2cEvent?.report, receipt: receipt)
         }
         if let job = result.jobReport, let endpoint {
             // A temperature/inventory delta does not make an older
@@ -1630,6 +1828,11 @@ import PrinterFileTransfer
                 serialSHA256: serialSHA256(endpoint.serial), receivedAt: receipt.receivedAt,
                 receivedUptime: receipt.receivedUptime)
         } else { taskTracker.reset() }
+        if !h2cReceiptAccepted || taskTracker.task == nil { phoneAlert = nil }
+        else if report.tree?["print"]?.object?["command"]?.text == "push_status", let update = result.update {
+            observePhoneAlert(report: result.jobReport, raw: report.tree?["print"]?.object ?? [:],
+                              snapshot: update.snapshot, received: receipt)
+        }
         let skip = h2cReceiptAccepted
             ? StudioSkipObjectsContext.updated(skipObjectsObservation, root: report.tree ?? [:],
                                                task: taskTracker.task, receipt: receipt) : nil
@@ -1637,6 +1840,7 @@ import PrinterFileTransfer
         if skip != skipObjectsObservation { skipObjectsObservation = skip }
         recordTrace(report: result.jobReport, receipt: receipt)
         if result.acceptedStatusUpdate && result.hasFullStatus {
+            fleetConnectedReceipt = h2cReceiptAccepted ? receipt.receivedUptime : nil
             if h2cReceiptAccepted, sceneIsBackgrounded, result.h2cEvent?.report?.kind == .full,
                let boundary = backgroundBoundary, receipt.receivedUptime.isFinite,
                receipt.receivedUptime > boundary {
@@ -1655,7 +1859,12 @@ import PrinterFileTransfer
             establishedMonitoring = true
             lastStatusUptime = uptime(); lastStatusDate = date()
             staleStatusRecovery = nil
+            let newlyConnected = phase != .connected
             setPhase(.connected)
+            if newlyConnected, h2cReceiptAccepted, result.h2cEvent?.report?.kind == .full {
+                StudioUsageMilestones.shared.record(connectionUsesRemoteAccess ? .companionConnection : .localConnection,
+                                                   startedAt: receipt.receivedAt)
+            }
             recordPhoneFreshStatus(receipt: receipt)
             setMessage(persistenceWarning)
         }
@@ -1842,6 +2051,7 @@ import PrinterFileTransfer
     }
 
     func disconnect() {
+        fleetDisconnect = nil; fleetConnectedReceipt = nil
         attemptedSavedConnection = true
         invalidateTransport(); setPhase(.disconnected); resumeRequested = false; activeAccessCode = nil
         localRouteReevaluationPending = false; nextConnectionRoute = .local
@@ -2278,8 +2488,21 @@ enum StudioPrinterIdentityPolicy {
     enum State { case monitoring, supported, unsupported }
     static let codes: Set<String> = ["BL-P001", "BL-P002", "C11", "C12", "C13", "N1", "N2S", "N6", "N6-V2", "N7", "N7-V2", "N9", "O1C", "O1C2", "O1C2-V2", "O1D", "O1D-V2", "O1E", "O1E-V2", "O1S", "O1S-V2"]
     static let products: Set<String> = ["Bambu Lab A1", "Bambu Lab A1 mini", "Bambu Lab A2L", "Bambu Lab H2C", "Bambu Lab H2D", "Bambu Lab H2D Pro", "Bambu Lab H2S", "Bambu Lab P1P", "Bambu Lab P1S", "Bambu Lab P2S", "Bambu Lab X1", "Bambu Lab X1 Carbon", "Bambu Lab X1E", "Bambu Lab X2D"]
+    static func hasConflictingProduct(model: String?, product: String?) -> Bool {
+        guard let model, let product, products.contains(product) || StudioRackPrinter(model: product) != nil,
+              let reported = StudioDevicePresentation.exactModelName(code: model) else { return false }
+        return reported != product
+    }
+    static func exactSupportedModel(code: String?, product: String?) -> String? {
+        guard !hasConflictingProduct(model: code, product: product), StudioRackPrinter(model: product) == nil else { return nil }
+        if let code, !code.isEmpty {
+            guard codes.contains(code) else { return nil }
+            return StudioDevicePresentation.exactModelName(code: code)
+        }
+        return product.flatMap { products.contains($0) ? $0 : nil }
+    }
     static func classify(_ snapshot: StudioPrinterSnapshot) -> State {
-        if snapshot.printerModel == "N10" || snapshot.printerModel == "N10-V2" || snapshot.productName == "Bambu Lab H3C" { return .unsupported }
+        if StudioRackPrinter(code: snapshot.printerModel) != nil || StudioRackPrinter(model: snapshot.productName) != nil { return .unsupported }
         if let model = snapshot.printerModel, !model.isEmpty { return codes.contains(model) ? .supported : .monitoring }
         if let product = snapshot.productName, !product.isEmpty { return products.contains(product) ? .supported : .monitoring }
         return .monitoring
@@ -2295,9 +2518,9 @@ enum StudioLANCommandError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .identityMonitoring: return "Waiting to identify this printer before changing it."
-        case .unsupportedTopology: return "This printer is not yet supported for changes in Studio."
+        case .unsupportedTopology: return "This printer is not yet supported for changes in Polyform Slicer."
         case .printerUpdating: return "The printer is updating, or waiting for you to confirm an update on its screen."
-        case .notConnected: return "Studio isn’t connected to the printer."
+        case .notConnected: return "Polyform Slicer isn’t connected to the printer."
         case .sendFailed: return "The command couldn't be sent to the printer."
         case .timeout: return "The printer didn't answer in time."
         }
@@ -2310,7 +2533,8 @@ extension StudioDeviceStore {
     /// This iPad has proved its printer's access code on its own connection: connected now, with
     /// the code it saved. Only then may a v3 pairing hand the printer to the Mac. No Keychain read.
     var canHandOffPrinter: Bool {
-        phase == .connected && !setupRecoveryRequired && savedAccessCodeAvailable && endpoint != nil && activeAccessCode != nil
+        phase == .connected && !setupRecoveryRequired && savedAccessCodeAvailable && activeAccessCode != nil &&
+            endpoint.map { StudioPairingV3.validSerial($0.serial) } == true
     }
 
     /// The printer and its proved code for the Mac, or nil when the code is not proved. The code

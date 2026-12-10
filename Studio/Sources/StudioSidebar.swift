@@ -424,11 +424,12 @@ struct StudioSyncedRoutingPresentation {
     init(origin: StudioPrinterSyncSlot?, model: String?, topology: [Int]?, titles: [String], sensors: [Int: StudioFilamentSlot]) {
         guard let origin,
               ((0...3).contains(origin.amsID) && (0...3).contains(origin.trayID)) ||
+              (model == "Bambu Lab A2L" && origin.amsID == 16 && (0...3).contains(origin.trayID)) ||
               ((128...135).contains(origin.amsID) && origin.trayID == 0) else {
             slot = nil; nozzle = nil; loaded = false; return
         }
         let address = StudioFilamentSlot(amsID: origin.amsID, slotID: origin.trayID)
-        slot = address.name()
+        slot = origin.amsID == 16 ? origin.label : address.name()
         var resolved: String?
         if let model, let topology, let index = topology.firstIndex(of: origin.physicalExtruderID),
            (origin.logicalExtruderID == nil ? model == "Bambu Lab H2C" : origin.logicalExtruderID == index + 1) {
@@ -1371,6 +1372,7 @@ struct StudioSidebar: View {
         "Bambu Lab A2L": ["Cool Plate"],
         "Bambu Lab H2C": ["Cool Plate", "High Temp Plate", "Smooth PEI Plate / High Temp Plate"],
         "Bambu Lab H3C": ["Cool Plate", "High Temp Plate", "Smooth PEI Plate / High Temp Plate"],
+        "Bambu Lab P3C": ["Cool Plate", "High Temp Plate", "Smooth PEI Plate / High Temp Plate", "3D Effect Plate"],
         "Bambu Lab H2D Pro": ["Cool Plate"], "Bambu Lab H2D": ["Cool Plate"], "Bambu Lab H2S": ["Cool Plate"],
         "Bambu Lab P2S": ["Cool Plate"], "Bambu Lab X2D": ["Cool Plate"],
     ]
@@ -2222,7 +2224,12 @@ struct StudioSidebar: View {
         Button("Import filament presets…", systemImage: "square.and.arrow.down") { importingPresets = true }
             .accessibilityIdentifier("profiles.filament.import")
         Divider()
-        Button("Use AMS materials and colors", systemImage: "tray.and.arrow.down") { syncNow(nozzles: false) }
+        Button("Use AMS materials and colors", systemImage: "tray.and.arrow.down") {
+            if device.reportedSetupModel == StudioPrinterSyncObservedInventory.a1MiniModel
+                || device.observedPrinterSyncInventory?.modelConflict == true {
+                actions.openSync(.filaments)
+            } else { syncNow(nozzles: false) }
+        }
             .disabled(model.busy)
             .accessibilityIdentifier("profiles.filament.sync")
         if let purge = purgeDefinition {

@@ -6,7 +6,7 @@ final class CompanionSetupPreparation: @unchecked Sendable {
     enum Failure: Error, LocalizedError {
         case alreadyPreparing
         var errorDescription: String? {
-            "Studio is still checking the previous setup request. Finish any macOS access prompt, then try again. Your saved connection is kept."
+            "Polyform Slicer Companion is still checking the previous setup request. Finish any macOS access prompt, then try again. Your saved connection is kept."
         }
     }
     static let shared = CompanionSetupPreparation()

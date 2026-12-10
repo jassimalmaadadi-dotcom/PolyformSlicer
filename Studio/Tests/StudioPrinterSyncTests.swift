@@ -125,7 +125,7 @@ final class StudioPrinterSyncTests: XCTestCase {
         let match = try XCTUnwrap(StudioPrinterSync.resolve(ht, catalog: choices, current: "PLA", fallback: true))
         XCTAssertEqual(match.preset.name, "Generic PETG @BBL H2C 0.4 nozzle", "Never PETG HF, PETG-CF or an incompatible nozzle")
         XCTAssertEqual(match.kind, .generic)
-        XCTAssertEqual(match.note, "Studio doesn't have this spool's preset, so it uses Generic PETG.")
+        XCTAssertEqual(match.note, "Polyform Slicer doesn't have this spool's preset, so it uses Generic PETG.")
         // Sidebar badge and filament menu use the same answer.
         XCTAssertEqual(StudioPrinterSync.presets(for: ht, catalog: choices).map(\.name), ["Generic PETG @BBL H2C 0.4 nozzle"])
         // The reviewed proposal accepts it.
@@ -436,6 +436,20 @@ extension StudioPrinterSyncTests {
                                                       syncedSlots: [0: synced], manualChoices: [0: manual]).first?.slot, synced)
     }
 
+    func testRackMappingKeepsLaterManualAndClearedAssignments() {
+        let preferred = matchingSlot(0, colour: "#FF0000")
+        let fallback = matchingSlot(1, colour: "#EE1100")
+        let first = matchingFilament()
+        var second = matchingFilament(1)
+        second.slot = preferred
+        let result = StudioBridgePrintPlan.autoMap([first, matchingFilament(1)], slots: [preferred, fallback],
+                                                  manualChoices: [1: second], uniqueSlots: true)
+        XCTAssertEqual(result.map(\.slot), [fallback, preferred])
+        let cleared = StudioBridgePrintPlan.autoMap([first, matchingFilament(1)], slots: [preferred, fallback],
+                                                   manualChoices: [0: first, 1: second], uniqueSlots: true)
+        XCTAssertEqual(cleared.map(\.slot), [nil, preferred])
+    }
+
     func testSyncedSlotCannotOverrideTheCompletedNozzleSideOrExactColour() {
         let exact = matchingSlot(0, colour: "#FF0000")
         let otherSide = matchingSlot(1, colour: "#FF0000", side: 1)
@@ -574,7 +588,7 @@ extension StudioPrinterSyncTests {
         XCTAssertThrowsError(try observer.consume(genericReport(), report: reducer.latestH2CEvent?.report, receipt: receipt(0), binding: original))
     }
     func testGenericExplicitMalformedOrUnboundAMSInfoAndUnrepresentedPresenceReject() throws {
-        for replacement in ["null", "\"not-hex\"", "\"e01\""] {
+        for replacement in ["null", "\"not-hex\"", "\"e01\"", "\"2\""] {
             var observer = StudioPrinterSyncObservedInventory(binding: binding), reducer = StudioPrinterTelemetryReducer()
             let text = String(decoding: genericReport(), as: UTF8.self).replacingOccurrences(of: "\"id\":\"0\",\"tray\"", with: "\"id\":\"0\",\"info\":\(replacement),\"tray\"")
             try genericConsume(Data(text.utf8), observer: &observer, reducer: &reducer, at: 0)
@@ -585,6 +599,26 @@ extension StudioPrinterSyncTests {
         try genericConsume(Data(missing.utf8), observer: &observer, reducer: &reducer, at: 0)
         XCTAssertThrowsError(try observer.syncInventory(kind: .filaments, catalog: genericCatalog(model: "Bambu Lab A1 mini"), now: receipt(0)))
     }
+    func testA2LUsesMixedAMSLiteWireAddressesAndRejectsAliasedPresence() throws {
+        // Pinned DevFilaSystem::IsExist/GetTrayId give type 5 unit bit 12
+        // and tray bits 24...27. Keep the unit ID from the report.
+        let tray = #"{"id":"2","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"FF0000FF"}"#
+        let ams = #"{"id":"16","info":"005","tray":[TRAY]}"#.replacingOccurrences(of: "TRAY", with: tray)
+        let text = #"{"print":{"command":"push_status","msg":0,"printer_type":"N9","gcode_state":"IDLE","nozzle_diameter":"0.4","ams":{"ams_exist_bits":"1000","tray_exist_bits":"4000000","ams":[UNIT]}}}"#
+        var observer = StudioPrinterSyncObservedInventory(binding: binding), reducer = StudioPrinterTelemetryReducer()
+        let catalog = genericCatalog(model: "Bambu Lab A2L")
+        let report = text.replacingOccurrences(of: "UNIT", with: ams)
+        try genericConsume(Data(report.utf8), observer: &observer, reducer: &reducer, at: 0)
+        let slots = try observer.syncInventory(kind: .filaments, catalog: catalog, now: receipt(1)).slots
+        XCTAssertEqual(slots.map(\.id), ["16:2"])
+        XCTAssertEqual(slots.first?.logicalExtruder, 1)
+        XCTAssertEqual(slots.first?.label, "AMS Lite · Slot 3")
+        let alias = ams.replacingOccurrences(of: #""id":"16""#, with: #""id":"17""#)
+        let ambiguous = text.replacingOccurrences(of: "UNIT", with: ams + "," + alias)
+        try genericConsume(Data(ambiguous.utf8), observer: &observer, reducer: &reducer, at: 2)
+        XCTAssertThrowsError(try observer.syncInventory(kind: .filaments, catalog: catalog, now: receipt(2)))
+    }
+
     func testGenericModernH2DUsesReportedIDsAndTargetPhysicalMapWithoutH2CReversal() throws {
         let data = Data(#"{"print":{"command":"push_status","msg":0,"printer_type":"O1D","gcode_state":"IDLE","device":{"extruder":{"state":2,"info":[{"id":0},{"id":1}]},"nozzle":{"info":[{"id":0,"diameter":0.4,"type":"HS01","stat":0},{"id":1,"diameter":0.4,"type":"HS01","stat":0}]}},"ams":{"ams_exist_bits":"3","tray_exist_bits":"11","ams":[{"id":0,"info":"101","tray":[{"id":0,"tray_info_idx":"GFA00","tray_type":"PLA","tray_color":"FF0000FF"}]},{"id":1,"info":"1","tray":[{"id":0,"tray_info_idx":"GFA00","tray_type":"PLA","tray_color":"FFFFFFFF"}]}]}}}"#.utf8)
         var observer = StudioPrinterSyncObservedInventory(binding: binding), reducer = StudioPrinterTelemetryReducer()

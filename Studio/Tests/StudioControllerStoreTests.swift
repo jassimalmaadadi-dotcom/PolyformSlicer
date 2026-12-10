@@ -39,6 +39,29 @@ extension StudioControllerStoreTests {
             binding_sha256: confirmation.binding_sha256, resolved_at: Date()))
     }
 
+    func testResetWhileCompanionRequiresPreprintReviewDoesNotConfirmPlateOrSendPrint() async throws {
+        let f = try ControllerStoreFixture(identity: .init(id: UUID(), createdAt: Date()))
+        f.api.report = motionReport(f)
+        await f.connect()
+        let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+                                       makeTransport: { StudioRecoveryAdapterConnectionTests.OfflinePrinter() },
+                                       setupRecovery: f.store.setupRecovery, modelHistory: f.modelHistory)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let printer = StudioLANPrinter(storageRoot: root)
+        let storage = StudioStorageStore(downloadsRoot: root.appendingPathComponent("downloads"))
+        StudioAutomaticConnectionRouting.installIdlePredicate(device: device, controller: f.store, lanPrinter: printer, storage: storage)
+        XCTAssertTrue(f.store.status?.lan_print?.onlyNeedsPreprintReview == true)
+        XCTAssertFalse(StudioSetupTransaction.isIdle(device: device, controller: f.store))
+        try await StudioConnectionReset.performAfterClosingCamera(device: device, controller: f.store,
+            routes: StudioRecoveryAdapterConnectionTests.Routes(), records: StudioConnectionRecoveryMemory())
+        XCTAssertNil(f.store.configuration)
+        XCTAssertTrue(f.api.report.lan_print?.blocks == true)
+        XCTAssertTrue(f.api.motionAcknowledgments.isEmpty)
+        XCTAssertTrue(f.api.submissions.isEmpty)
+        XCTAssertTrue(f.api.uploads.isEmpty)
+    }
+
     func testMotionReviewSavesOnceRefreshesOnlyAndNeverStartsOrResumesPrinting() async throws {
         let f = try ControllerStoreFixture(identity: .init(id: UUID(), createdAt: Date())); f.api.report = motionReport(f); await f.connect()
         let sha = StudioControllerConfiguration.sha256(Data("SYNTHETIC12345".utf8))
@@ -410,16 +433,46 @@ extension StudioControllerStoreTests {
 
     func testRouteSummaryUsesActualMonitoringTransportWithoutChangingConnectionState() {
         typealias A = StudioPrinterConnectionAction
-        var state = A.State(devicePhase: .connected, monitoringFresh: true)
-        XCTAssertEqual(A.presentation(state).summary, "Connected")
-        XCTAssertTrue(A.presentation(state).connected)
-        state.monitoringUsesRemoteAccess = true
-        XCTAssertEqual(A.presentation(state).summary, "Connected")
-        XCTAssertTrue(A.presentation(state).connected)
+        var state = A.State(devicePhase: .connected, monitoringFresh: true, macTransportFresh: true)
+        XCTAssertNil(A.presentation(state).detail)
+        state.monitoringRoute = .home
+        XCTAssertEqual(A.presentation(state).detail, .direct)
+        state.macStatusFresh = true
+        XCTAssertEqual(A.presentation(state).detail, .direct)
+        state.pairAgain = true
+        XCTAssertEqual(A.presentation(state).level, .attention)
+        XCTAssertEqual(A.presentation(state).detail, .direct)
+        state.monitoringRoute = .macRelay
+        XCTAssertNil(A.presentation(state).detail)
+        state.pairAgain = false
+        for route in [StudioActiveRoute.macDirect, .macRelay] {
+            state.monitoringRoute = route
+            XCTAssertEqual(A.presentation(state).detail, .companion)
+        }
+        state.monitoringFresh = false
+        state.monitoringRoute = .home
+        XCTAssertEqual(A.presentation(state).detail, .companion)
+        state.macStatusFresh = false
+        XCTAssertFalse(A.presentation(state).connected)
+        XCTAssertEqual(A.presentation(state).level, .connecting)
+        XCTAssertEqual(A.presentation(state).detail, .companionOnly)
+        state.devicePhase = .awaitingStatus
+        XCTAssertEqual(A.presentation(state).detail, .companionOnly)
+        state.devicePhase = .disconnected
+        XCTAssertFalse(A.presentation(state).connected)
+        XCTAssertEqual(A.presentation(state).summary, "Not connected")
+        XCTAssertEqual(A.presentation(state).detail?.explanation, "Companion is reachable. Waiting for a printer report.")
+        state.macStatusFresh = true
+        state.devicePhase = .disconnected
+        XCTAssertEqual(A.presentation(state).detail, .companion)
+        state.devicePhase = .failed
+        XCTAssertEqual(A.presentation(state).level, .attention)
+        XCTAssertEqual(A.presentation(state).detail, .companion)
         state.mismatched = true
         XCTAssertEqual(A.presentation(state).summary, "Needs attention")
         XCTAssertEqual(A.presentation(state).level, .attention)
         XCTAssertFalse(A.presentation(state).connected)
+        XCTAssertNil(A.presentation(state).detail)
     }
 
     /// Owner, 12 Nov 2026: green and "Connected", red and "Not connected" for whatever reason,
@@ -3492,13 +3545,24 @@ extension StudioControllerStoreTests {
     }
 }
 @MainActor private final class ControllerTestAPI: StudioControllerAPI {
+    var fleetReports: [StudioMobileFleetReport] = []
+    var fleetHandler: (() async throws -> Void)?
+    func reportFleet(_ report: StudioMobileFleetReport) async throws {
+        fleetReports.append(report)
+        try await fleetHandler?()
+    }
     var storageHandler: ((StudioRemoteStorageRequest) async throws -> StudioRemoteStorageOperation)?
+    var storageReadHandler: ((UUID) throws -> StudioRemoteStorageOperation)?
     var contentHandler: ((UUID, StudioRemoteStorageOperation.File, URL) async throws -> Void)?
     var storageKinds: [StudioRemoteStorageRequest.Kind] = []
     func submitStorageOperation(_ request: StudioRemoteStorageRequest) async throws -> StudioRemoteStorageOperation {
         storageKinds.append(request.kind)
         guard let storageHandler else { throw StudioRemoteStorageError.unavailable }
         return try await storageHandler(request)
+    }
+    func storageOperation(id: UUID) async throws -> StudioRemoteStorageOperation {
+        guard let storageReadHandler else { throw StudioRemoteStorageError.unavailable }
+        return try storageReadHandler(id)
     }
     func storageContentResuming(id: UUID, expected: StudioRemoteStorageOperation.File, to destination: URL,
                                resumeDirectory: URL, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
@@ -5189,7 +5253,8 @@ extension StudioControllerStoreTests {
 import CryptoKit
 
 extension StudioControllerStoreTests {
-    @MainActor private func routeFixtureReport(_ f: ControllerStoreFixture, subscription: UUID, model: String = "O1C2") -> StudioControllerStatus {
+    @MainActor private func routeFixtureReport(_ f: ControllerStoreFixture, subscription: UUID, model: String = "O1C2",
+                                              product: String? = nil) -> StudioControllerStatus {
         let serial = StudioControllerConfiguration.sha256(Data("SYNTHETIC12345".utf8))
         let original = modelReport(f, model: model)
         let storage = StudioRemoteStorageStatus(schema_version: 1, enabled: true, helper: "ready",
@@ -5201,7 +5266,7 @@ extension StudioControllerStoreTests {
         result.printer_model_subscription = .init(session_id: subscription, printer_serial_sha256: serial,
             subscribed_at: f.clock.date.addingTimeInterval(-1), unqualified_observed: false)
         result.printer_model_evidence = .init(session_id: subscription, printer_serial_sha256: serial,
-            printer_type: model, product_name: nil, observed_at: f.clock.date)
+            printer_type: model, product_name: product, observed_at: f.clock.date)
         return result
     }
 
@@ -5216,6 +5281,68 @@ extension StudioControllerStoreTests {
             "physical_print_qualified": false, "revision": 1, "source_sha": source,
             "archive_sha256": hash, "gcode_sha256": hash, "path": url.path]
         return (root, try StudioPrintPackage(path: url.path, receipt: receipt, expectedRevision: 1, sourceCommit: source))
+    }
+
+    func testCompanionA1VersionProofOnlyAuthorizesProjectPrint() async throws {
+        let f = try ControllerStoreFixture()
+        let serial = StudioRemotePrintPolicy.printerSerialSHA256("SYNTHETIC12345"), subscription = UUID()
+        f.store.bindPrinterMonitoring(serial: "SYNTHETIC12345")
+        let base = f.report()
+        let printer = StudioControllerStatus.Printer(id: "fixture", name: "Fixture", state: "idle",
+            observed_at: f.clock.date, cloud_connected: nil,
+            identity: .init(schema_version: 1, serial_sha256: serial, source: "lan_authenticated_mqtt"))
+        let lan = StudioControllerLanPrintStatus(enabled: true, helper: "ready", blocking_job_id: nil,
+            blocking_state: nil, active: nil, printer_serial_sha256: serial, a1_version_printer_type: "N2S")
+        var status = StudioControllerStatus(api_version: base.api_version, controller_id: base.controller_id,
+            session_id: base.session_id, worker: base.worker, capabilities: base.capabilities, printer: printer, lan_print: lan)
+        status.printer_model_subscription = .init(session_id: subscription, printer_serial_sha256: serial,
+            subscribed_at: f.clock.date.addingTimeInterval(-1), unqualified_observed: false)
+        f.api.report = status
+        await f.connect()
+        let link = StudioControllerRemotePrintLink(f.store)
+        XCTAssertEqual(link.remoteProjectPrintModelProof?.exactModel, "Bambu Lab A1")
+        XCTAssertNil(link.remotePrintModelProof)
+        await f.store.send(.home)
+        XCTAssertTrue(f.api.submissions.isEmpty)
+        status.printer_model_evidence = .init(session_id: subscription, printer_serial_sha256: serial,
+            printer_type: nil, product_name: "Bambu Lab H2C", observed_at: f.clock.date)
+        f.api.report = status
+        await f.store.refresh()
+        XCTAssertNil(f.store.a1ProjectModelEvidence)
+        f.store.bindPrinterMonitoring(serial: "OTHERPRINTER")
+        XCTAssertNil(link.remoteProjectPrintModelProof)
+    }
+
+    func testCompanionRackProofRequiresCurrentAuthenticatedRackCapability() async throws {
+        for (printer, code) in [(StudioRackPrinter.h3c, "N10"), (.p3c, "N11")] {
+            let f = try ControllerStoreFixture()
+            f.store.bindPrinterMonitoring(serial: "SYNTHETIC12345")
+            let serial = StudioRemotePrintPolicy.printerSerialSHA256("SYNTHETIC12345"), subscription = UUID()
+            func status(version: Int?, product: String? = nil) -> StudioControllerStatus {
+                let base = routeFixtureReport(f, subscription: subscription, model: code, product: product)
+                let lan = StudioControllerLanPrintStatus(enabled: true, helper: "ready", blocking_job_id: nil,
+                    blocking_state: nil, active: nil, printer_serial_sha256: serial,
+                    rack_print_review: version, rack_printer_model: printer.model)
+                var report = StudioControllerStatus(api_version: base.api_version, controller_id: base.controller_id,
+                    session_id: base.session_id, worker: base.worker, capabilities: base.capabilities,
+                    printer: base.printer, lan_print: lan, printer_storage: base.printer_storage)
+                report.printer_model_evidence = base.printer_model_evidence
+                report.printer_model_subscription = base.printer_model_subscription
+                return report
+            }
+            f.api.report = status(version: nil)
+            await f.connect()
+            let link = StudioControllerRemotePrintLink(f.store)
+            XCTAssertNil(link.remoteRackPrintModelProof(for: printer))
+            f.api.report = status(version: 1)
+            await f.store.refresh()
+            XCTAssertEqual(link.remoteRackPrintModelProof(for: printer)?.printerSerialSHA256, serial)
+            XCTAssertNil(link.remotePrintModelProof)
+            XCTAssertNil(link.remoteRackPrintModelProof(for: printer == .h3c ? .p3c : .h3c))
+            f.api.report = status(version: 1, product: "Bambu Lab H2C")
+            await f.store.refresh()
+            XCTAssertNil(link.remoteRackPrintModelProof(for: printer))
+        }
     }
 
     func testMacSenderDoesNotUseReplacementSubscriptionOrPrinterSelection() async throws {
@@ -5253,6 +5380,101 @@ extension StudioControllerStoreTests {
         let sender = try StudioRemoteFileSender(controller: f.store, device: device)
         do { _ = try await sender.send(id: UUID(), package: package, byteCount: 17, progress: { _ in }) } catch { }
         XCTAssertEqual(f.api.uploads.count, 1, "Known Mac route reaches one synthetic artifact upload")
+    }
+
+    func testAllPrinterModelsCompanionStorageAndSelectionBinding() async throws {
+        let (root, package) = try routeFixturePackage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let byteCount = try Data(contentsOf: package.url).count
+        for (model, code) in StudioPrinterAcceptanceCases.catalog + [("Bambu Lab N8", "N8")] {
+            let f = try ControllerStoreFixture(), endpoint = StudioPrinterMemoryEndpoint()
+            defer { f.store.disconnect() }
+            try endpoint.save(.init(name: "Fixture", host: "192.0.2.2", serial: "SYNTHETIC12345"))
+            let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoint,
+                makeTransport: { OneButtonLANTransport() }, modelHistory: f.modelHistory)
+            f.store.bindPrinterMonitoring(serial: "SYNTHETIC12345")
+            let subscription = UUID()
+            f.api.report = routeFixtureReport(f, subscription: subscription, model: code)
+            await f.connect()
+            XCTAssertTrue(f.store.transportIsFresh, model)
+            let link = StudioControllerRemotePrintLink(f.store)
+            if StudioRackPrinter(code: code) != nil || code == "N8" {
+                XCTAssertNil(link.remotePrintModelProof, model)
+                XCTAssertThrowsError(try StudioRemoteFileSender(controller: f.store, device: device), model)
+                XCTAssertTrue(f.api.uploads.isEmpty, model)
+                print("ALL_PRINTERS_COMPANION \(code) storage blocked")
+                continue
+            }
+            XCTAssertEqual(link.remotePrintModelProof?.exactModel, model)
+            let sender = try StudioRemoteFileSender(controller: f.store, device: device)
+            f.api.storageHandler = { request in try self.storageOperation(request, entry: UUID()) }
+            let storageRoot = root.appendingPathComponent(code)
+            let ledger = StudioFileTransferStore(storageRoot: storageRoot, activity: StudioPrintSendActivity())
+            try await ledger.send(package: package, title: "Stock profile fixture", using: sender)
+            let record = try XCTUnwrap(ledger.latest, model)
+            XCTAssertEqual(record.state, .completed, model)
+            XCTAssertEqual(record.remoteFile, "native-\(record.id.uuidString.lowercased()).gcode.3mf", model)
+            XCTAssertEqual(record.byteCount, byteCount, model)
+            XCTAssertEqual(record.archiveSHA256, package.archiveSHA256, model)
+            XCTAssertEqual(StudioFileTransferStore(storageRoot: storageRoot).records, [record], model)
+            XCTAssertEqual(f.api.uploads.count, 1, model)
+            XCTAssertEqual(f.api.storageKinds, [.store_file], model)
+            XCTAssertTrue(f.api.submissions.isEmpty, model)
+            if code == "N1" || code == "N2S" {
+                try await assertA1FamilyUncertainStorageCannotBeReplayed(fixture: f, device: device,
+                    package: package, storageRoot: root.appendingPathComponent(code + "-uncertain"))
+            }
+            let checkedSender = try StudioRemoteFileSender(controller: f.store, device: device)
+            XCTAssertTrue(checkedSender.isCurrent(), model)
+            let otherModel = code == "O1C2" ? "N1" : "O1C2"
+            let conflictingProduct = code == "O1C2" ? "Bambu Lab A1 mini" : "Bambu Lab H2C"
+            f.api.report = routeFixtureReport(f, subscription: subscription, model: code, product: conflictingProduct)
+            await f.store.refresh()
+            XCTAssertNil(link.remotePrintModelProof?.exactModel, model)
+            XCTAssertFalse(checkedSender.isCurrent(), "Contradictory product evidence retires the sender")
+            f.api.report = routeFixtureReport(f, subscription: subscription, model: otherModel)
+            await f.store.refresh()
+            XCTAssertFalse(checkedSender.isCurrent(), "A new model retires the sender even on the same subscription")
+            print("ALL_PRINTERS_COMPANION \(code) one fixture store receipt persisted, no start, model change blocks reuse")
+        }
+    }
+
+    @MainActor private func assertA1FamilyUncertainStorageCannotBeReplayed(fixture: ControllerStoreFixture,
+        device: StudioDeviceStore, package: StudioPrintPackage, storageRoot: URL) async throws {
+        let ledger = StudioFileTransferStore(storageRoot: storageRoot, activity: StudioPrintSendActivity())
+        var submitted: StudioRemoteStorageRequest?
+        fixture.api.storageHandler = { request in
+            submitted = request
+            return try self.storageOperation(request, entry: UUID(), storedInSubdirectory: true)
+        }
+        try await ledger.send(package: package, title: "Uncertain file fixture",
+            using: StudioRemoteFileSender(controller: fixture.store, device: device))
+        XCTAssertEqual(ledger.latest?.state, .uncertain)
+        XCTAssertNil(ledger.latest?.remoteFile)
+        let reopened = StudioFileTransferStore(storageRoot: storageRoot, activity: StudioPrintSendActivity())
+        XCTAssertEqual(reopened.blockingRecord?.id, ledger.latest?.id)
+        do {
+            try await reopened.send(package: package, title: "Uncertain file fixture",
+                using: StudioRemoteFileSender(controller: fixture.store, device: device))
+            XCTFail("An unconfirmed file destination must block another transfer")
+        } catch StudioFileTransferError.busy { }
+        let request = try XCTUnwrap(submitted)
+        fixture.api.storageReadHandler = { id in
+            XCTAssertEqual(id, request.id)
+            return try self.storageOperation(request, entry: UUID(), storedFilename: "native-unrelated.gcode.3mf")
+        }
+        await reopened.checkWithMac(controller: fixture.store, device: device)
+        XCTAssertEqual(reopened.blockingRecord?.id, request.id)
+        fixture.api.storageReadHandler = { id in
+            XCTAssertEqual(id, request.id)
+            return try self.storageOperation(request, entry: UUID())
+        }
+        await reopened.checkWithMac(controller: fixture.store, device: device)
+        XCTAssertEqual(reopened.latest?.state, .completed)
+        XCTAssertNil(reopened.blockingRecord)
+        XCTAssertEqual(fixture.api.uploads.count, 2)
+        XCTAssertEqual(fixture.api.storageKinds, [.store_file, .store_file])
+        XCTAssertTrue(fixture.api.submissions.isEmpty)
     }
 }
 
@@ -5304,7 +5526,8 @@ extension StudioControllerStoreTests {
 // list/download boundaries, never opening a socket or accessing real Keychain.
 extension StudioControllerStoreTests {
     @MainActor private func storageOperation(_ request: StudioRemoteStorageRequest, entry: UUID,
-                                             deleted: Bool = false) throws -> StudioRemoteStorageOperation {
+                                             deleted: Bool = false, storedInSubdirectory: Bool = false,
+                                             storedFilename: String? = nil) throws -> StudioRemoteStorageOperation {
         let sha = StudioControllerConfiguration.sha256(Data("part".utf8))
         var result: [String: Any]
         switch request.kind {
@@ -5312,7 +5535,11 @@ extension StudioControllerStoreTests {
             result = ["directory": [], "entries": [["entry_id": entry.uuidString, "name": "part.3mf", "kind": "file", "size": 4]], "mode": "mlsd", "skipped_lines": 0]
         case .download, .delete:
             result = ["file": ["path": "part.3mf", "filename": "part.3mf", "sha256": sha, "size": 4], "deleted": deleted]
-        case .store_file: throw StudioControllerError.invalidIntent
+        case .store_file:
+            let artifact = try XCTUnwrap(request.artifact)
+            let filename = storedFilename ?? "native-\(request.id.uuidString.lowercased()).gcode.3mf"
+            let path = storedInSubdirectory ? "unexpected/\(filename)" : filename
+            result = ["file": ["path": path, "filename": filename, "sha256": artifact.sha256, "size": artifact.byte_count]]
         }
         let object: [String: Any] = ["operation_id": request.id.uuidString, "controller_id": request.identity.controllerID!.uuidString,
             "session_id": request.identity.sessionID.uuidString, "printer_serial_sha256": request.identity.printerSHA256,
@@ -5512,5 +5739,157 @@ extension StudioControllerStoreTests {
             await f.store.controlTask(action, expected: control.task, stopConfirmed: action == .stop)
             XCTAssertEqual(f.api.taskSubmissions.count, action == .resume ? 0 : 1, action.rawValue)
         }
+    }
+}
+
+extension StudioControllerStoreTests {
+    func testTwoMobileInstallationsKeepIndependentSelectionsAcrossSwitchRemovalAndResume() async throws {
+        let primary = StudioPrinterEndpoint(name: "Primary", host: "192.168.1.20", serial: "PRIMARY00001")
+        let extra = StudioPrinterEndpoint(name: "Second", host: "192.168.1.21", serial: "SECOND000001")
+        let primaryID = try XCTUnwrap(StudioMobileFleetInventory.Printer(primary)).id
+        let extraID = try XCTUnwrap(StudioMobileFleetInventory.Printer(extra)).id
+        let extraSlot = UUID()
+        let installations = [UUID(), UUID()]
+        func setup(_ installation: UUID) throws -> (ControllerStoreFixture, StudioPrinterFleet, [RouteProofTransport]) {
+            let f = try ControllerStoreFixture(identity: .init(id: installation, createdAt: Date()))
+            let endpoints = StudioPrinterMemoryEndpoint()
+            try endpoints.save(primary)
+            let roster = StudioPrinterRosterMemory()
+            try StudioPrinterRosterSlot(id: extraSlot, roster: roster).save(extra)
+            let transports = [RouteProofTransport(), RouteProofTransport()]
+            let first = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints,
+                                          makeTransport: { transports[0] }, modelHistory: f.modelHistory)
+            let fleet = StudioPrinterFleet(first: first, roster: roster) { endpoints, _ in
+                StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints,
+                                  makeTransport: { transports[1] }, modelHistory: f.modelHistory)
+            }
+            fleet.firstController = f.store
+            return (f, fleet, transports)
+        }
+        func wait(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+            for _ in 0..<250 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("Fleet report did not arrive", file: file, line: line)
+        }
+        let (a, fleetA, transports) = try setup(installations[0])
+        let (b, fleetB, _) = try setup(installations[1])
+        defer {
+            fleetA.setReportingActive(false); fleetB.setReportingActive(false)
+            a.store.disconnect(); b.store.disconnect()
+            fleetA.each { $0.disconnect() }; fleetB.each { $0.disconnect() }
+        }
+        fleetB.pick(extraSlot)
+        for (index, endpoint) in [primary, extra].enumerated() {
+            XCTAssertTrue(fleetA.members[index].store.connect(name: endpoint.name, host: endpoint.host,
+                serial: endpoint.serial, accessCode: "synthetic-code", remember: false))
+            transports[index].emit(.subscribed)
+            let state = index == 0 ? "RUNNING" : "PAUSE"
+            transports[index].emit(.message(try JSONSerialization.data(withJSONObject: ["print": [
+                "command": "push_status", "msg": 0, "gcode_state": state, "bed_temper": 55
+            ]])))
+        }
+        await a.connect(); await b.connect()
+        fleetA.setReportingActive(true); fleetB.setReportingActive(true)
+        try await wait { a.api.fleetReports.last?.inventory.observations.count == 2 && !b.api.fleetReports.isEmpty }
+        let first = try XCTUnwrap(a.api.fleetReports.last)
+        XCTAssertEqual(first.installation, try StudioMobileFleetReport.installationID(for: installations[0]))
+        XCTAssertEqual(first.controllerSession, a.api.report.session_id)
+        XCTAssertEqual(first.inventory.selected, primaryID)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: first.inventory.observations.map { ($0.id, $0.state) }),
+                       [primaryID: "printing", extraID: "paused"])
+        XCTAssertEqual(b.api.fleetReports.last?.installation, try StudioMobileFleetReport.installationID(for: installations[1]))
+        XCTAssertEqual(b.api.fleetReports.last?.inventory.selected, extraID)
+        XCTAssertEqual(b.api.fleetReports.last?.inventory.observations, [])
+
+        var release: CheckedContinuation<Void, Never>?
+        a.api.fleetHandler = { await withCheckedContinuation { release = $0 } }
+        fleetA.pick(extraSlot)
+        try await wait { release != nil }
+        XCTAssertEqual(a.api.fleetReports.last?.inventory.selected, extraID)
+        XCTAssertEqual(a.api.fleetReports.last?.inventory.observations.count, 2)
+        let inFlight = a.api.fleetReports.count
+        fleetA.pick(StudioPrinterFleet.firstID); fleetA.remove(extraSlot)
+        await Task.yield()
+        XCTAssertEqual(a.api.fleetReports.count, inFlight)
+        a.api.fleetHandler = nil; release?.resume()
+        try await wait { a.api.fleetReports.last?.inventory.printers.map(\.id) == [primaryID] }
+        let afterRemoval = try XCTUnwrap(a.api.fleetReports.last)
+        XCTAssertEqual(afterRemoval.inventory.selected, primaryID)
+        XCTAssertGreaterThan(afterRemoval.revision, first.revision)
+        XCTAssertEqual(afterRemoval.inventory.observations.map(\.id), [primaryID])
+        XCTAssertEqual(b.api.fleetReports.last?.inventory.printers.map(\.id), [primaryID, extraID])
+        XCTAssertEqual(b.api.fleetReports.last?.inventory.selected, extraID)
+
+        fleetB.setReportingActive(false)
+        let beforeBackground = b.api.fleetReports.count
+        fleetB.pick(StudioPrinterFleet.firstID); fleetB.syncCompanion()
+        await Task.yield()
+        XCTAssertEqual(b.api.fleetReports.count, beforeBackground, "Background must let the server expire this device")
+        fleetB.setReportingActive(true)
+        try await wait { b.api.fleetReports.last?.inventory.selected == primaryID }
+        b.store.disconnect()
+        let disconnected = b.api.fleetReports.count
+        fleetB.pick(extraSlot); fleetB.syncCompanion()
+        await Task.yield()
+        XCTAssertEqual(b.api.fleetReports.count, disconnected)
+        await b.connect()
+        try await wait { b.api.fleetReports.last?.inventory.selected == extraID }
+    }
+
+    func testNewPairingCanReportSecondarySelectionWithOfflinePrimaryAndHonorsManualDisconnect() async throws {
+        let f = try ControllerStoreFixture(identity: .init(id: UUID(), createdAt: Date()),
+                                          connectionPollSleep: { _ in throw CancellationError() })
+        let primary = StudioPrinterMemoryEndpoint()
+        try primary.save(.init(name: "Primary", host: "192.168.1.20", serial: "PRIMARY00001"))
+        let roster = StudioPrinterRosterMemory(), second = UUID()
+        let extra = StudioPrinterEndpoint(name: "Secondary", host: "192.168.1.21", serial: "SECOND000001")
+        try StudioPrinterRosterSlot(id: second, roster: roster).save(extra)
+        let fleet = StudioPrinterFleet(first: StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+            endpoints: primary), roster: roster) { endpoints, _ in
+            StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints)
+        }
+        defer { fleet.setReportingActive(false); f.store.disconnect() }
+        fleet.firstController = f.store; fleet.pick(second)
+        let setup = try f.store.prepareSetup(f.configuration, token: "synthetic-controller-token")
+        try setup.write(); setup.publish()
+        XCTAssertNil(f.store.connectionObservationID, "Committing saved setup performs no network work")
+        XCTAssertTrue(f.store.canStartPairedMonitoring)
+        XCTAssertEqual(fleet.members[0].store.phase, .disconnected)
+        f.api.report = f.report(printer: false)
+        fleet.setReportingActive(true)
+        f.store.startPairedMonitoring()
+        XCTAssertNotNil(f.store.connectionObservationID)
+        await f.store.maintainConnection()
+        for _ in 0..<200 where f.api.fleetReports.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(f.api.fleetReports.last?.inventory.selected, try XCTUnwrap(StudioMobileFleetInventory.Printer(extra)).id)
+        XCTAssertEqual(f.api.fleetReports.last?.inventory.observations, [])
+        XCTAssertEqual(fleet.members[0].store.phase, .disconnected)
+        f.store.disconnect()
+        XCTAssertFalse(f.store.canStartPairedMonitoring)
+        f.store.startPairedMonitoring()
+        XCTAssertNil(f.store.connectionObservationID)
+        try f.store.forgetPairing()
+        XCTAssertFalse(f.store.canStartPairedMonitoring)
+    }
+
+    func testOlderCompanionMissingFleetEndpointIsProbedOncePerConnection() async throws {
+        let installation = UUID()
+        let f = try ControllerStoreFixture(identity: .init(id: installation, createdAt: Date()))
+        let fleet = StudioPrinterFleet(first: StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+            endpoints: StudioPrinterMemoryEndpoint()), roster: StudioPrinterRosterMemory()) { endpoints, _ in
+            StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints)
+        }
+        defer { fleet.setReportingActive(false); f.store.disconnect() }
+        fleet.firstController = f.store
+        f.api.fleetHandler = { throw StudioControllerError.notFound }
+        await f.connect(); fleet.setReportingActive(true)
+        for _ in 0..<100 where f.api.fleetReports.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<5 { fleet.syncCompanion(); await Task.yield() }
+        XCTAssertEqual(f.api.fleetReports.count, 1)
+        XCTAssertEqual(f.api.fleetReports.first?.inventory.printers, [])
+        XCTAssertEqual(f.store.phase, .connected)
+        XCTAssertTrue(f.api.submissions.isEmpty)
     }
 }

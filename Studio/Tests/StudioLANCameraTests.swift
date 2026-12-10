@@ -746,7 +746,7 @@ extension StudioLANCameraTests {
         let malformed = Data("RTSP/1.0 nope Bad\r\nCSeq: 1\r\n\r\n".utf8)
         XCTAssertThrowsError(try StudioRTSPParser.parse(malformed, expectedCSeq: 1)) { error in
             let message = StudioLANCameraFailureText.error(error)
-            XCTAssertEqual(message, "Studio couldn't read the camera's response.")
+            XCTAssertEqual(message, "Polyform Slicer couldn't read the camera's response.")
             XCTAssertFalse(message.lowercased().contains("live view"))
             XCTAssertFalse(message.lowercased().contains("access code"))
         }
@@ -763,13 +763,13 @@ extension StudioLANCameraTests {
             to: ["Digest realm=\"private-realm\", nonce=\"private-nonce\", algorithm=NOT-SUPPORTED"],
             password: "private-access-code", uri: "rtsps://private.invalid/private-path")) { error in
                 let message = StudioLANCameraFailureText.error(error)
-                XCTAssertEqual(message, "Studio couldn't complete camera sign-in.")
+                XCTAssertEqual(message, "Polyform Slicer couldn't complete camera sign-in.")
                 XCTAssertFalse(message.contains("private"))
                 XCTAssertNotEqual(message, StudioLANCameraFailureText.response(status: 401))
             }
         let challenges: [any Error] = [StudioCameraAccessCheck.Failure.challenge, StudioRTSPError.malformedChallenge]
         for error in challenges {
-            XCTAssertEqual(StudioLANCameraFailureText.error(error), "Studio couldn't complete camera sign-in.")
+            XCTAssertEqual(StudioLANCameraFailureText.error(error), "Polyform Slicer couldn't complete camera sign-in.")
         }
         XCTAssertEqual(StudioLANCameraFailureText.unsupportedVideo,
                        "This camera's video format isn't supported yet.")

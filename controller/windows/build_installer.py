@@ -16,11 +16,10 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from controller.companion_identity import identity
-from controller.release_version import release_version
-from controller.windows.build import sha256_file
+from controller.windows.build import sha256_file, windows_release_version
 
 HERE = Path(__file__).resolve().parent
-PRODUCT = "PolyformSlicer Companion"
+PRODUCT = "Polyform Slicer Companion"
 MANIFEST = "package-checksums.csv"
 ALLOWED_PART = re.compile(r"[A-Za-z0-9_+(). \-]+")
 RESERVED_NAME = re.compile(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", re.IGNORECASE)
@@ -97,16 +96,16 @@ def main():
         folder = Path(work)
         payload = folder / "payload"
         paths = read_payload(args.zip, payload)
-        version, display = release_version()
+        version, display = windows_release_version()
         release_file = payload / "controller/companion-build.json"
         if not release_file.is_file() or identity(release_file)["version"] != display:
             raise ValueError("package version does not match this installer source")
         generate_paths(paths, folder / "payload.nsh")
         shutil.copyfile(HERE / "installer.nsi", folder / "installer.nsi")
         environment = dict(os.environ, NSISDIR=str(args.nsis_dir))
-        subprocess.run([args.makensis, "-NOCD", "-V2", "-WX", f"-DPRODUCT_VERSION={version}.1",
+        subprocess.run([args.makensis, "-NOCD", "-V2", "-WX", f"-DPRODUCT_VERSION={version}",
                         f"-DRELEASE_LABEL={display}", "installer.nsi"], cwd=folder, env=environment, check=True)
-        os.link(folder / "PolyformSlicer-Companion-Windows-x64-Setup.exe", args.output)
+        os.link(folder / "Polyform-Slicer-Companion-Windows-x64-Setup.exe", args.output)
     print(json.dumps({"output": str(args.output), "payload_files": len(paths),
                       "zip_sha256": sha256_file(args.zip),
                       "installer_sha256": sha256_file(args.output)}))

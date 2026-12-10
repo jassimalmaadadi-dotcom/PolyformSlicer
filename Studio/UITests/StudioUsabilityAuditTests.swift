@@ -104,8 +104,7 @@ import XCTest
         wait(app.navigationBars["Connection"])
         // The fixture's printer was not paired through a Mac: Automatic shows its status, with
         // "Pair a computer" for away from home.
-        let automatic = app.segmentedControls.buttons["Automatic"]
-        wait(automatic); if !automatic.isSelected { automatic.tap() }
+        XCTAssertFalse(app.segmentedControls["connection.tab"].exists)
         wait(app.buttons["setup.pairMac"])
         XCTAssertFalse(app.textFields["device.host"].exists)
         try capture("usability-03-connection-offline")

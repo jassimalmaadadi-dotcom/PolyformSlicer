@@ -35,7 +35,7 @@ import XCTest
         XCTAssertNil(P.unavailableReason(context))
         context.localAccessAvailable = false
         context.monitoringUsesRemoteAccess = true
-        XCTAssertEqual(P.unavailableReason(context), "Connected via your computer for printer status. Storage needs a ready Studio Companion connection.")
+        XCTAssertEqual(P.unavailableReason(context), "Connected via your computer for printer status. Storage needs a ready Polyform Slicer Companion connection.")
         context.remoteIdentityAvailable = true
         XCTAssertNil(P.unavailableReason(context), "A valid helper identity supports storage independently of LAN monitoring")
     }
@@ -43,7 +43,7 @@ import XCTest
     func testStorageCopySeparatesMissingUnsupportedAndWrongPrinterHelpers() {
         typealias P = StudioStorageAvailabilityPresentation
         var context = P.Context(hasPrinterIdentity: true, macConfigured: true, macTransportFresh: true)
-        let unsupported = "Connected via your computer, but this Studio Companion does not provide ready printer storage. Update PolyformSlicer Companion or connect on the printer’s Wi-Fi."
+        let unsupported = "Connected via your computer, but this Polyform Slicer Companion does not provide ready printer storage. Update Polyform Slicer Companion or connect on the printer’s Wi-Fi."
         XCTAssertEqual(P.unavailableReason(context), unsupported)
         context.storageReported = true
         XCTAssertEqual(P.unavailableReason(context), unsupported)
@@ -74,7 +74,7 @@ import XCTest
         XCTAssertTrue(StudioStorageCommand.routes.isSubset(of: StudioMQTTCodec.appCommandRoutes))
         XCTAssertEqual(StudioStorageCommand.deleteTitle("Benchy.gcode.3mf") + " " + StudioStorageCommand.deleteMessage,
                        "Delete Benchy.gcode.3mf from the USB stick? This can't be undone.")
-        XCTAssertEqual(StudioStorageCommand.unavailableText, "Printer storage is unavailable. Check the printer connection or PolyformSlicer Companion on your computer.")
+        XCTAssertEqual(StudioStorageCommand.unavailableText, "Printer storage is unavailable. Check the printer connection or Polyform Slicer Companion on your computer.")
         XCTAssertEqual(StudioStorageCommand.taskName("Benchy.gcode.3mf"), "Benchy")
         XCTAssertEqual(StudioStorageCommand.taskName("Cube.3MF"), "Cube")
         XCTAssertEqual(StudioStorageCommand.taskName(".gcode.3mf"), "Studio print")

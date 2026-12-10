@@ -13,6 +13,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import traceback
 import uuid
 import zipfile
 
@@ -204,7 +205,7 @@ def destinations_check(vault, state):
 def interface_check(vault):
     import tkinter as tk
 
-    from .app import CompanionWindow
+    from .app import TITLE, CompanionWindow
 
     root = tk.Tk()
     root.withdraw()
@@ -212,7 +213,7 @@ def interface_check(vault):
         window = CompanionWindow(root, vault)
         root.update_idletasks()
         _equal(window.page, "welcome")
-        _equal(root.title(), "PolyformSlicer Companion")
+        _equal(root.title(), f"{TITLE} {window.release}")
     finally:
         root.destroy()
 
@@ -223,9 +224,18 @@ def run():
     from .vault import Vault
 
     result = {}
+    failures = {}
+
+    def record_failure(label, error):
+        result[label] = "failed"
+        # Report only exception type and source location, never values, state or paths.
+        frame = traceback.extract_tb(error.__traceback__)[-1]
+        failures[label] = {"type": type(error).__name__, "module": Path(frame.filename).name,
+                           "line": frame.lineno, "winerror": getattr(error, "winerror", None)}
+
     with tempfile.TemporaryDirectory(prefix="polyform-companion-check-") as directory:
         try:
-            vault = Vault(Path(directory) / "vault")
+            vault = Vault(Path(directory).resolve(strict=True) / "vault")
             state = new_identity()
             checks = [
                 ("owner_acl_and_dpapi", lambda: vault_check(vault, state)),
@@ -239,19 +249,15 @@ def run():
                 try:
                     check()
                     result[label] = "passed"
-                except Exception:
-                    result[label] = "failed"
-        except Exception:
-            result["private_windows_test_environment"] = "failed"
+                except Exception as error:
+                    record_failure(label, error)
+        except Exception as error:
+            record_failure("private_windows_test_environment", error)
     passed = bool(result) and all(status == "passed" for status in result.values())
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="PolyformSlicer-Companion-self-test-",
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="Polyform-Slicer-Companion-self-test-",
                                      suffix=".json", delete=False) as report:
-        json.dump({"status": "passed" if passed else "failed", "checks": result}, report, indent=2)
+        json.dump({"status": "passed" if passed else "failed", "checks": result, "failures": failures}, report, indent=2)
         report.write("\n")
-    if sys.stdout is None or ctypes.windll.kernel32.GetConsoleWindow() == 0:
-        summary = "Offline checks passed." if passed else "An offline check failed."
-        ctypes.windll.user32.MessageBoxW(None, summary + "\n\nReport saved to:\n" + report.name,
-                                        "PolyformSlicer Companion", 0x40 if passed else 0x10)
-    else:
+    if sys.stdout is not None:
         print(report.name)
     return 0 if passed else 1

@@ -445,7 +445,7 @@ struct StudioProfileSheet: View {
                 Button("Cancel", role: .cancel) {}
             } message: { preset in
                 let check = StudioPresetNameRules.check(renameText, existing: available.processes + available.filaments + available.printers)
-                Text(renameText == preset.name || check.ok && !check.replace ? "Its file in Files › Studio › Presets is renamed too."
+                Text(renameText == preset.name || check.ok && !check.replace ? "Its file in Files › Polyform Slicer › Presets is renamed too."
                      : check.replace ? "\"\(renameText)\" already exists" : check.message)
             }
             .confirmationDialog(deletingPreset.map { "Delete \u{201C}\($0.name)\u{201D}?" } ?? "",

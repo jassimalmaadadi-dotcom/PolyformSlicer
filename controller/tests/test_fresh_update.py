@@ -44,17 +44,21 @@ class Services:
     def start(self, label, path):
         if self.fail_start: self.fail_start -= 1; raise OSError('synthetic start failure')
         self.calls.append(('start', label, str(path)))
+    def remove_agent(self, label): self.calls.append(('unload', label))
     def healthy(self, builds, probes):
-        installed = json.loads((self.app/'Contents/Resources/FreshRuntime/source/controller/companion-build.json').read_bytes())['build_id']
+        app = self.app if self.app.exists() else self.app.with_name(u.BRANDED_APP_NAME)
+        installed = json.loads((app/'Contents/Resources/FreshRuntime/source/controller/companion-build.json').read_bytes())['build_id']
         return set(builds.values()) == {installed} and installed not in self.unhealthy
 
 
-class FreshUpdateTests(unittest.TestCase):
+class UpdateFixture:
+    old_name = new_name = 'Studio Companion.app'
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve(); self.base.chmod(0o700)
-        self.app = self.base/'Applications/Studio Companion.app'; self.old_build = make_app(self.app, 'old')
-        self.candidate = self.base/'staging/Studio Companion.app'; self.new_build = make_app(self.candidate, 'new')
+        self.app = self.base/'Applications'/self.old_name; self.old_build = make_app(self.app, 'old')
+        self.candidate = self.base/'staging'/self.new_name; self.new_build = make_app(self.candidate, 'new')
         activation = f.private_dir(self.base/'activation')/'activation.json'
         f.write_once(activation, f.canonical({'schema_version': 2, 'remote_protocol': 3, 'kind': 'studio_remote_activation',
             'activation_id': str(uuid.uuid4()), 'proxy_host': 'relay.example.com', 'app_username': 'studio-app-' + ('a'*24),
@@ -83,6 +87,8 @@ class FreshUpdateTests(unittest.TestCase):
         admitted_manifest(self.private/'installation.json', runtime_factory=runtime)
         self.assertFalse((self.app.parent/u.WORK).exists())
 
+
+class FreshUpdateTests(UpdateFixture, unittest.TestCase):
     def test_inspect_only_reads_and_apply_switches_in_place(self):
         plan, seal = self.updater.inspect(self.candidate)
         self.assertEqual(self.updater.inspect(self.candidate)[1], seal)
@@ -168,6 +174,54 @@ class FreshUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(f.SetupError, 'incompatible_release'): self.updater.inspect(self.candidate)
         identity.write_bytes(f.canonical({**value, 'version': 'development'}))
         with self.assertRaisesRegex(f.SetupError, 'release_identity_required'): self.updater.inspect(self.candidate)
+
+
+class DefaultNameMigrationTests(UpdateFixture, unittest.TestCase):
+    old_name = u.LEGACY_APP_NAME
+    new_name = u.BRANDED_APP_NAME
+
+    def test_branded_migration_rebinds_existing_setup_and_all_launch_agents(self):
+        plan, seal = self.updater.inspect(self.candidate)
+        dest = self.app.with_name(self.new_name)
+        self.assertEqual(plan['destination_app'], str(dest))
+        self.updater.apply(self.candidate, seal)
+        self.assertFalse(self.app.exists())
+        manifest, _, worker = admitted_manifest(self.private/'installation.json', runtime_factory=runtime)
+        self.assertEqual(manifest['app'], str(dest))
+        self.assertEqual(worker['lan_print']['root'], str(dest))
+        self.assertEqual(json.loads((self.private/'identity-intent.json').read_bytes())['app'], str(dest))
+        for label, definition in f.service_definitions(self.root, runtime(dest).helper, runtime(dest).source).items():
+            self.assertEqual(plistlib.loads((self.agents/(label+'.plist')).read_bytes()), definition)
+        self.assertEqual({name: f.read_private(self.private/name) for name in self.kept}, self.kept)
+
+    def test_failed_renamed_update_restores_previous_paths_and_registrations(self):
+        dest = self.app.with_name(self.new_name)
+        before = {p:p.read_bytes() for p in self.agents.iterdir()}
+        self.services.unhealthy.add(self.new_build)
+        _, seal = self.updater.inspect(self.candidate)
+        with self.assertRaisesRegex(f.SetupError, 'previous_restored'):
+            self.updater.apply(self.candidate, seal)
+        self.assertFalse(dest.exists())
+        self.assert_untouched()
+        self.assertEqual({p:p.read_bytes() for p in self.agents.iterdir()}, before)
+        self.assertIn(('start',u.UPDATE_LABEL,str(self.agents/(u.UPDATE_LABEL+'.plist'))), self.services.calls)
+
+    def test_existing_unrelated_or_dangling_destination_is_preserved(self):
+        dest = self.app.with_name(self.new_name)
+        dest.symlink_to(self.base/'missing')
+        with self.assertRaisesRegex(f.SetupError,'branded_app_already_exists'):
+            self.updater.inspect(self.candidate)
+        self.assertTrue(dest.is_symlink())
+        self.assert_untouched()
+
+    def test_already_copied_signed_candidate_can_be_adopted(self):
+        dest = self.app.with_name(self.new_name)
+        shutil.copytree(self.candidate, dest)
+        _, seal = self.updater.inspect(dest)
+        self.updater.apply(dest, seal)
+        self.assertTrue(dest.is_dir())
+        self.assertFalse(self.app.exists())
+        self.assertEqual(json.loads((self.private/'installation.json').read_bytes())['app'], str(dest))
 
 
 if __name__ == '__main__': unittest.main()

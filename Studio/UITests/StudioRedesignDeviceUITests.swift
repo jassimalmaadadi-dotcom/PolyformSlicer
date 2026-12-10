@@ -134,7 +134,7 @@ final class StudioRedesignDeviceUITests: XCTestCase {
 
         // ⋯ holds the pages that were on the rail.
         element(app, "device.more").tap()
-        XCTAssertTrue(app.buttons["device.connection.settings"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["device.connection.settings"].exists)
         XCTAssertTrue(app.buttons["device.printOptions.open"].exists)
         XCTAssertTrue(app.buttons["device.calibration.open"].exists)
         shot("E1-04-more-menu")

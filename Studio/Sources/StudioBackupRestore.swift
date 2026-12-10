@@ -23,11 +23,11 @@ enum StudioBackupRestore {
         case invalidBackup, changed, conflict, incompleteRecovery, invalidDestination
         var errorDescription: String? {
             switch self {
-            case .invalidBackup: return "This is not a complete, supported Studio backup. Choose the original Studio Backup folder."
-            case .changed: return "The backup changed or a file failed its integrity check. Nothing already in Studio was replaced."
+            case .invalidBackup: return "This is not a complete, supported Polyform Slicer backup. Choose the original Studio Backup folder."
+            case .changed: return "The backup changed or a file failed its integrity check. Nothing already in Polyform Slicer was replaced."
             case .conflict: return "A restore destination is already in use. Its existing files have been kept."
             case .incompleteRecovery: return "An interrupted restore needs its retained files before it can finish. Your existing projects have been kept."
-            case .invalidDestination: return "Choose a backup folder outside Studio's working project folders."
+            case .invalidDestination: return "Choose a backup folder outside Polyform Slicer's working project folders."
             }
         }
     }

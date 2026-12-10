@@ -108,13 +108,13 @@ enum StudioRemoteStorageError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .storageSpace: return "Free more space on this " + StudioDeviceWord.name + " before downloading this file. Saved download progress was kept."
-        case .pendingDownloads: return "Resume existing downloads before starting more. Studio keeps interrupted copies and their original receipts."
+        case .pendingDownloads: return "Resume existing downloads before starting more. Polyform Slicer keeps interrupted copies and their original receipts."
         case .retainedDownload: return "The download is saved. Tap Resume download to check its original receipt and continue. No printer request will be repeated."
         case .unavailable: return "Remote storage needs the updated companion on your computer."
         case .stale: return "The storage session changed. Refresh the file list."
         case .busy: return "Another storage operation is still running or needs checking."
         case .tooLarge: return "This file exceeds the connected companion’s transfer limit. Update the companion or use the local network."
-        case .downloadFirst: return "Download this file before deleting it remotely so Studio can verify the exact copy."
+        case .downloadFirst: return "Download this file before deleting it remotely so Polyform Slicer can verify the exact copy."
         case .changed: return "The file changed. Refresh storage and download it again."
         case .operation(let code):
             switch code {
@@ -168,9 +168,11 @@ enum StudioRemoteStorageError: LocalizedError {
     private var invalidated = false
     private let printerSubscription: UUID
     private let printerSerialSHA256: String
+    private let printerModel: String
     private let controllerGeneration: UUID
     init(controller: StudioControllerStore, device: StudioDeviceStore) throws {
-        guard controller.modelIdentityChangeBlock == nil,
+        guard controller.modelIdentityChangeBlock == nil, device.observedPrinterSyncInventory?.modelConflict != true,
+              let model = StudioControllerRemotePrintLink(controller).remotePrintModelProof?.exactModel,
               let subscription = controller.status?.printer_model_subscription,
               let serial = controller.status?.printer?.identity?.serial_sha256,
               serial == subscription.printer_serial_sha256,
@@ -180,11 +182,14 @@ enum StudioRemoteStorageError: LocalizedError {
               controller.status?.printer_storage?.active?.state != .running else { throw StudioRemoteStorageError.unavailable }
         self.identity = identity; self.controller = controller; self.device = device
         self.printerSubscription = subscription.session_id; self.printerSerialSHA256 = serial
+        self.printerModel = model
         self.controllerGeneration = controller.recoveryConnectionGeneration
     }
     var maximumBytes: Int { controller?.status?.printer_storage?.max_store_bytes ?? 0 }
     func isCurrent() -> Bool {
         guard !invalidated, let device, let controller, controller.modelIdentityChangeBlock == nil,
+              device.observedPrinterSyncInventory?.modelConflict != true,
+              StudioControllerRemotePrintLink(controller).remotePrintModelProof?.exactModel == printerModel,
               controller.recoveryConnectionGeneration == controllerGeneration,
               controller.status?.printer?.identity?.serial_sha256 == printerSerialSHA256,
               controller.status?.printer_model_subscription?.printer_serial_sha256 == printerSerialSHA256,

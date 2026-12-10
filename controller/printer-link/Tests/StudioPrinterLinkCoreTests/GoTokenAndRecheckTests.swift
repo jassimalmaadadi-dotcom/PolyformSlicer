@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import XCTest
 @testable import StudioPrinterLinkCore
 
@@ -6,6 +7,262 @@ import XCTest
 /// token, within 10 s of ready, and after re-checking the same session, a
 /// fresh (<5 s) report and an idle printer. Every refusal publishes nothing.
 final class GoTokenAndRecheckTests: XCTestCase {
+    func testRackReviewBothModelsStartOnceAfterNewFullReportAndGo() throws {
+        for model in [RackPrintModel.h3c, .p3c] {
+            let h = try Harness()
+            h.command(h.startCommand(project: rackProject(model)))
+            h.subscribe()
+            h.idleReport(rackReport(model))
+            XCTAssertEqual(h.uploader.requests.count, 1)
+            h.uploader.finish(.success(Fixture.printerFile))
+            h.report(["msg": 1, "gcode_state": "IDLE"])
+            XCTAssertTrue(h.events("ready").isEmpty, "A delta cannot refresh the pre-upload inventory")
+            h.idleReport(rackReport(model))
+            XCTAssertEqual(h.events("ready").count, 1)
+            XCTAssertEqual(h.channel.projectFileCount(), 0)
+            h.go()
+            h.go()
+            XCTAssertEqual(h.channel.projectFileCount(), 1)
+            let command = try XCTUnwrap(h.channel.publishedObjects()
+                .compactMap { $0["print"] as? [String: Any] }.first { $0["command"] as? String == "project_file" })
+            XCTAssertEqual(command["ams_mapping"] as? [Int], [model.trayBase + rackSlot(model), -1])
+            XCTAssertEqual(command["ams_mapping2"] as? [[String: Int]],
+                           [["ams_id": rackAMS(model), "slot_id": rackSlot(model)], ["ams_id": 255, "slot_id": 255]])
+            XCTAssertNil(command["rack_review"])
+            XCTAssertNil(command["nozzle_mapping"])
+            h.reply(["result": "success"], sequence: try XCTUnwrap(h.lastProjectFileSequence))
+            h.report(["msg": 1, "gcode_state": "RUNNING", "gcode_file": Fixture.printerFile])
+            XCTAssertEqual(h.events("result").last?["outcome"] as? String, "sent")
+            XCTAssertEqual(h.events("watch").last?["state"] as? String, "printing")
+        }
+    }
+
+    func testRackReviewBrokenOrIncompleteFeedStopsBeforeUpload() throws {
+        for model in [RackPrintModel.h3c, .p3c] {
+            let h = try Harness()
+            h.command(h.startCommand(project: rackProject(model)))
+            h.subscribe()
+            // H3C is occupied by another feed. P3C reports a spool but the
+            // hotend engagement sensor has not confirmed it.
+            h.idleReport(rackReport(model, usable: false))
+            XCTAssertTrue(h.uploader.requests.isEmpty)
+            XCTAssertEqual(h.events("not_sent").last?["code"] as? String, "rack_review_changed")
+        }
+        let h = try Harness()
+        h.command(h.startCommand(project: rackProject(.p3c)))
+        h.subscribe()
+        var incomplete = rackReport(.p3c)
+        incomplete.removeValue(forKey: "device")
+        h.idleReport(incomplete)
+        XCTAssertTrue(h.uploader.requests.isEmpty)
+        XCTAssertEqual(h.events("not_sent").last?["code"] as? String, "rack_review_changed")
+    }
+
+    func testRackReviewCannotReuseReportAfterChangedInventoryOrExpiry() throws {
+        for reason in ["inventory", "model", "stale"] {
+            let h = try Harness()
+            h.command(h.startCommand(project: rackProject(.p3c)))
+            h.subscribe()
+            h.idleReport(rackReport(.p3c))
+            h.uploader.finish(.success(Fixture.printerFile))
+            h.idleReport(rackReport(.p3c))
+            XCTAssertEqual(h.events("ready").count, 1)
+            if reason == "inventory" {
+                h.report(["msg": 1, "ams": ["tray_exist_bits": "0"]])
+            } else if reason == "model" {
+                h.report(["msg": 1, "printer_type": "N10"])
+                h.idleReport(rackReport(.p3c))
+            } else {
+                h.advance(5.1)
+                h.report(["msg": 1, "gcode_state": "IDLE"])
+            }
+            h.go()
+            h.go()
+            XCTAssertEqual(h.channel.projectFileCount(), 0)
+            XCTAssertEqual(h.events("not_sent").last?["code"] as? String, "rack_review_changed")
+        }
+    }
+
+    func testRackReviewCannotUseAnotherSerialOrDefaultRequest() throws {
+        let wrongSerial = try Harness()
+        wrongSerial.command(wrongSerial.startCommand(project: rackProject(.h3c, serial: String(repeating: "a", count: 64))))
+        XCTAssertTrue(wrongSerial.channels.isEmpty)
+        XCTAssertEqual(wrongSerial.events("not_sent").last?["code"] as? String, "rack_review_changed")
+        let h = try Harness()
+        h.command(h.startCommand())
+        h.subscribe()
+        h.idleReport(rackReport(.h3c))
+        XCTAssertTrue(h.uploader.requests.isEmpty)
+        XCTAssertEqual(h.events("not_sent").last?["code"] as? String, "rack_review_required")
+    }
+
+    private func rackAMS(_ model: RackPrintModel) -> Int { model == .h3c ? 32 : 33 }
+    private func rackSlot(_ model: RackPrintModel) -> Int { model == .h3c ? 6 : 4 }
+    private func rackColor(_ model: RackPrintModel) -> String { model == .h3c ? "F7D959FF" : "BB3D43FF" }
+
+    private func rackProject(_ model: RackPrintModel, serial: String? = nil) -> [String: Any] {
+        let sha = SHA256.hash(data: Data(Fixture.serial.utf8)).map { String(format: "%02x", $0) }.joined()
+        var project = Harness.defaultProject
+        project["rack_review"] = [
+            "printer_model": model.rawValue, "printer_serial_sha256": serial ?? sha,
+            "feeds": [["ams_id": rackAMS(model), "slot_id": rackSlot(model), "material": "PLA",
+                       "color": "#" + rackColor(model), "filament_id": "GFA00", "preset_id": "",
+                       "nozzle_diameter_um": 400, "nozzle_flow": 0]]
+        ]
+        project["mapping"] = [
+            "ams_mapping": [model.trayBase + rackSlot(model), -1],
+            "ams_mapping2": [["ams_id": rackAMS(model), "slot_id": rackSlot(model)], ["ams_id": 255, "slot_id": 255]]
+        ]
+        return project
+    }
+
+    /// Synthetic status with the published captures' mounted tool addresses,
+    /// unit IDs and snow packing. The trimmed captures lack the complete
+    /// idle and holder reports, which the project start must still require.
+    private func rackReport(_ model: RackPrintModel, usable: Bool = true) -> [String: Any] {
+        let slot = rackSlot(model), ams = rackAMS(model)
+        let state = model == .h3c ? 168 : usable ? 128 : 0
+        let snow = (ams << 8) | (usable ? slot : slot - 1)
+        return [
+            "printer_type": model == .h3c ? "N10" : "N11-V2",
+            "device": [
+                "holder": ["stat": 0, "info2": model.holderTypeBits | (1 << (5 + slot))],
+                "extruder": ["state": 1, "info": [["id": 0]]],
+                "nozzle": ["exist": 1, "hc": 1 << slot, "state": 0,
+                           "info": [["id": 0, "addr_id": slot, "diameter": 0.4, "type": "HS01", "stat": state, "snow": snow]]]
+            ],
+            "ams": [
+                "ams_exist_bits": String(1 << model.amsPresenceBit, radix: 16),
+                "tray_exist_bits": String(1 << (model.trayBase + slot), radix: 16),
+                "ams": [["id": String(ams), "info": model == .h3c ? "240842026" : "140001007",
+                         "tray": [["id": String(slot), "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_color": rackColor(model)]]]]
+            ]
+        ]
+    }
+
+    func testA1FamilyUsesLocalTaskIDAndConfirmsStartWithoutACommandReply() throws {
+        for model in ["N1", "N2S"] {
+            let h = try a1Ready(model)
+            h.go()
+            let command = try XCTUnwrap(h.channel.publishedObjects()
+                .compactMap { $0["print"] as? [String: Any] }.first { $0["command"] as? String == "project_file" })
+            let taskID = try XCTUnwrap(command["subtask_id"] as? String)
+            XCTAssertEqual(command["url"] as? String, "ftp://" + Fixture.printerFile)
+            XCTAssertEqual(command["project_id"] as? String, taskID)
+            XCTAssertEqual(command["task_id"] as? String, taskID)
+            XCTAssertNotEqual(taskID, "0")
+            h.report(["gcode_state": "PREPARE", "subtask_id": taskID])
+            h.report(["gcode_state": "RUNNING", "subtask_id": "0", "gcode_file": Fixture.printerFile])
+            h.report(["gcode_state": "RUNNING"])
+            XCTAssertEqual(h.events("watch").map { $0["state"] as? String }, ["preparing"])
+            h.report(["gcode_state": "RUNNING", "subtask_id": taskID])
+            h.go()
+            XCTAssertEqual(h.events("result").map { $0["outcome"] as? String }, ["sent"])
+            XCTAssertEqual(h.events("watch").map { $0["state"] as? String }, ["preparing", "printing"])
+            XCTAssertEqual(h.channel.projectFileCount(), 1)
+        }
+    }
+
+    func testA1VersionOnlyUsesMatchedVersionOnSameCommandSubscription() throws {
+        for model in ["N1", "N2S"] {
+            let h = try Harness()
+            var project = Harness.defaultProject
+            project["a1_version_printer_type"] = model
+            h.command(h.startCommand(project: project))
+            h.subscribe()
+            h.idleReport()
+            let first = try a1VersionSequence(h)
+            a1VersionReply(h, model: model, sequence: "9900123")
+            XCTAssertTrue(h.uploader.requests.isEmpty, "Wrong sequence cannot prove a model")
+            a1VersionReply(h, model: model, sequence: first)
+            XCTAssertEqual(h.uploader.requests.count, 1)
+            h.uploader.finish(.success(Fixture.printerFile))
+            let second = try a1VersionSequence(h)
+            XCTAssertNotEqual(first, second)
+            a1VersionReply(h, model: model, sequence: second)
+            XCTAssertTrue(h.events("ready").isEmpty, "Need a new idle report on the same subscription")
+            h.idleReport()
+            XCTAssertEqual(h.events("ready").count, 1)
+            h.go()
+            let command = try XCTUnwrap(h.channel.publishedObjects()
+                .compactMap { $0["print"] as? [String: Any] }.first { $0["command"] as? String == "project_file" })
+            XCTAssertEqual(command["url"] as? String, "ftp://" + Fixture.printerFile)
+            XCTAssertNil(command["a1_version_printer_type"])
+            let taskID = try XCTUnwrap(command["subtask_id"] as? String)
+            h.report(["msg": 1, "gcode_state": "RUNNING", "subtask_id": taskID])
+            h.go()
+            XCTAssertEqual(h.channel.projectFileCount(), 1)
+            XCTAssertEqual(h.events("result").last?["outcome"] as? String, "sent")
+        }
+    }
+
+    func testA1VersionOnlyRejectsDifferentBoardOrExplicitModel() throws {
+        for variant in ["board", "model"] {
+            let h = try Harness()
+            var project = Harness.defaultProject
+            project["a1_version_printer_type"] = "N1"
+            h.command(h.startCommand(project: project))
+            h.subscribe()
+            a1VersionReply(h, model: "N1", sequence: try a1VersionSequence(h), board: variant == "board" ? "AP04" : "AP05")
+            h.idleReport(variant == "model" ? ["printer_type": "N2S"] : [:])
+            XCTAssertTrue(h.uploader.requests.isEmpty)
+            XCTAssertEqual(h.events("not_sent").last?["code"] as? String, "printer_identity_unavailable")
+        }
+    }
+
+    private func a1VersionSequence(_ h: Harness) throws -> String {
+        try XCTUnwrap(h.channel.publishedObjects().compactMap { $0["info"] as? [String: Any] }
+            .last(where: { $0["command"] as? String == "get_version" })?["sequence_id"] as? String)
+    }
+
+    private func a1VersionReply(_ h: Harness, model: String, sequence: String, board: String = "AP05") {
+        let ota = model == "N1" ? ["name": "ota", "product_name": "Bambu Lab A1 mini"] : ["name": "ota", "project_name": model]
+        h.channel.deliver(Harness.publish(["info": ["command": "get_version", "sequence_id": sequence, "result": "success",
+            "module": [ota, ["name": "esp32", "hw_ver": board, "project_name": model]]]]))
+    }
+
+    func testA1FamilyIgnoresAnotherTaskAndLeavesMissingConfirmationUnknown() throws {
+        let h = try a1Ready("N1")
+        h.go()
+        let command = try XCTUnwrap(h.channel.publishedObjects()
+            .compactMap { $0["print"] as? [String: Any] }.first { $0["command"] as? String == "project_file" })
+        let taskID = try XCTUnwrap(command["subtask_id"] as? String)
+        h.report(["gcode_state": "RUNNING", "subtask_id": taskID, "result": "success"])
+        h.report(["gcode_state": "RUNNING", "subtask_id": taskID, "msg": 2])
+        h.report(["gcode_state": "RUNNING", "subtask_id": "0", "gcode_file": Fixture.printerFile])
+        h.advance(21)
+        h.report(["gcode_state": "RUNNING", "subtask_id": taskID])
+        h.go()
+        XCTAssertEqual(h.events("result").map { $0["outcome"] as? String }, ["unknown"])
+        XCTAssertTrue(h.events("watch").isEmpty)
+        XCTAssertEqual(h.channel.projectFileCount(), 1)
+    }
+
+    func testA1ReplyDoesNotLetAnotherTaskOrSubscriptionConfirmTheStart() throws {
+        let h = try a1Ready("N2S")
+        h.go()
+        h.reply(["result": "success"], sequence: try XCTUnwrap(h.lastProjectFileSequence))
+        h.report(["gcode_state": "RUNNING", "subtask_id": "0", "gcode_file": Fixture.printerFile])
+        XCTAssertTrue(h.events("watch").isEmpty)
+        h.channel.drop()
+        h.advance(11)
+        XCTAssertEqual(h.events("result").map { $0["outcome"] as? String }, ["sent"])
+        XCTAssertEqual(h.events("watch").map { $0["state"] as? String }, ["unconfirmed"])
+        XCTAssertEqual(h.channels.count, 1, "A new subscription cannot confirm the A1 start")
+        XCTAssertEqual(h.channel.projectFileCount(), 1)
+    }
+
+    private func a1Ready(_ model: String) throws -> Harness {
+        let h = try Harness()
+        h.command(h.startCommand())
+        h.subscribe()
+        h.idleReport(["printer_type": model])
+        h.uploader.finish(.success(Fixture.printerFile))
+        h.idleReport(["printer_type": model])
+        XCTAssertEqual(h.events("ready").count, 1)
+        return h
+    }
+
     func testHappyPathPublishesOnceThenWatchesTheStart() throws {
         let h = try Harness()
         h.engine.announce()

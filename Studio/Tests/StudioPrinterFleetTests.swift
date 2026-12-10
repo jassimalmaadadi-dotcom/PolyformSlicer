@@ -60,6 +60,42 @@ import XCTest
         XCTAssertEqual(try first.read()?.serial, "SERIALFIRST01", "The first printer's own file is never touched by the list")
     }
 
+    func testFleetIdentitySurvivesRelaunchAndSeparatesRestoredCopiesOfTheSameClient() throws {
+        let localID = UUID()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("first"), restored = root.appendingPathComponent("restored")
+        let id = try StudioMobileFleetReport.installationID(for: localID, root: first)
+        XCTAssertEqual(id, try StudioMobileFleetReport.installationID(for: localID, root: first))
+        XCTAssertNotEqual(id, try StudioMobileFleetReport.installationID(for: localID, root: restored))
+        let directory = first.appendingPathComponent("StudioFleetIdentity")
+        XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        let progression = try StudioMobileFleetReport.nextRevision(for: id)
+        XCTAssertGreaterThan(try StudioMobileFleetReport.nextRevision(for: id), progression)
+    }
+
+    func testFleetInventoryUsesOnlySavedPrivatePrintersAndNeverRegistersPrimaryTwice() throws {
+        let primary = StudioPrinterMemoryEndpoint(), roster = StudioPrinterRosterMemory()
+        try primary.save(.init(name: "Main", host: "192.168.1.20", serial: "SERIAL000001"))
+        let entries = [
+            StudioPrinterEndpoint(name: "Duplicate", host: "192.168.1.22", serial: "serial000001"),
+            .init(name: "Different printer at same address", host: "192.168.1.20", serial: "SERIAL000002"),
+            .init(name: "Not a local printer", host: "203.0.113.12", serial: "SERIAL000003"),
+            .init(name: " Side\nPrinter ", host: "192.168.1.23", serial: "SERIAL000004")
+        ]
+        for endpoint in entries { try StudioPrinterRosterSlot(id: UUID(), roster: roster).save(endpoint) }
+        let fleet = self.fleet(first: primary, roster: roster)
+        let inventory = try fleet.mobileInventory()
+        XCTAssertEqual(inventory.printers.map(\.name), ["Main", "Side Printer"])
+        XCTAssertEqual(inventory.selected, inventory.printers[0].id)
+        fleet.pick(try XCTUnwrap(fleet.members.last).id)
+        XCTAssertEqual(try fleet.mobileInventory().selected, inventory.printers[1].id)
+        _ = fleet.add()
+        XCTAssertNil(try fleet.mobileInventory().selected, "An unfinished connection has no selected printer")
+        fleet.settle()
+        XCTAssertEqual(try fleet.mobileInventory().selected, inventory.printers[0].id)
+    }
+
     func testEachFurtherPrinterKeepsItsOwnRecord() throws {
         let roster = StudioPrinterRosterMemory()
         let a = StudioPrinterRosterSlot(id: UUID(), roster: roster), b = StudioPrinterRosterSlot(id: UUID(), roster: roster)

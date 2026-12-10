@@ -31,7 +31,7 @@ import CryptoKit
         try await subject.send(package: package, title: "Two colours", using: sender)
         XCTAssertEqual(sender.calls, 1); XCTAssertTrue(sender.invalidated)
         XCTAssertEqual(subject.latest?.state, .completed); XCTAssertNil(subject.blockingRecord)
-        XCTAssertEqual(subject.latest?.remoteFile, "native-123.gcode.3mf")
+        XCTAssertEqual(subject.latest?.remoteFile, sender.receiptFilename)
         let reopened = store(root)
         XCTAssertEqual(reopened.records, subject.records); XCTAssertFalse(reopened.isSending)
         XCTAssertEqual(sender.calls, 1, "Loading history cannot resend a file or create a print command")
@@ -62,6 +62,19 @@ import CryptoKit
         XCTAssertEqual(sender.calls, 0); XCTAssertTrue(subject.records.isEmpty)
     }
 
+    func testNoncanonicalStorageBasenameCannotCompleteAFileTransfer() async throws {
+        let (root, package) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sender = FakeFileSender()
+        sender.receiptFilename = "native-invalid.gcode.3mf"
+        let subject = store(root)
+        try await subject.send(package: package, title: "Job", using: sender)
+        XCTAssertEqual(subject.latest?.state, .uncertain)
+        XCTAssertNil(subject.latest?.remoteFile)
+        XCTAssertNotNil(store(root).blockingRecord)
+        XCTAssertEqual(sender.calls, 1)
+    }
+
     func testUnreadableHistoryIsPreservedAndCannotSend() async throws {
         let (root, package) = try fixture(), sender = FakeFileSender()
         let directory = root.appendingPathComponent("StudioFileTransfers")
@@ -89,6 +102,7 @@ import CryptoKit
 @MainActor private final class FakeFileSender: StudioFileSending {
     let identity = StudioFileTransferIdentity(printerSHA256: String(repeating: "b", count: 64), controllerID: nil, sessionID: UUID())
     var current = true, invalidated = false, fail = false, wrongReceipt = false
+    var receiptFilename = "native-97c0d61f-de3d-4a5a-a441-d0d49081755b.gcode.3mf"
     var calls = 0
     var before: ((UUID) throws -> Void)?
     func isCurrent() -> Bool { current }
@@ -98,7 +112,7 @@ import CryptoKit
         calls += 1; try before?(id)
         if fail { throw StudioFileTransferError.uncertain }
         progress(byteCount)
-        return StudioFileTransferReceipt(file: "native-123.gcode.3mf", byteCount: byteCount,
+        return StudioFileTransferReceipt(file: receiptFilename, byteCount: byteCount,
                                           sha256: wrongReceipt ? String(repeating: "0", count: 64) : package.archiveSHA256)
     }
 }

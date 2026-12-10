@@ -66,9 +66,9 @@ struct StudioPhoneRoot: View {
         .overlay(alignment: .bottomLeading) { StudioSavedConnectionUITestFixture.phase3Diagnostics }
         .overlay(alignment: .topLeading) {
             StudioPhoneEngineEvidence()
-            if StudioDeviceUIFixture.activeName == "phone-awaiting-report" {
+            if let name = StudioDeviceUIFixture.activeName, ["phone-awaiting-report", StudioDeviceUIFixture.phoneAlertAck].contains(name) {
                 StudioPhoneConnectionEvidence(device: fleet.picked,
-                    evidence: StudioDeviceUIFixture.phoneAwaitingReportEvidence)
+                    evidence: StudioDeviceUIFixture.phoneTransportEvidence)
             }
         }
         #endif
@@ -131,25 +131,17 @@ private struct StudioPhoneLifecycle: ViewModifier {
             .task(id: scenePhase == .active ? controller.connectionObservationID : nil) {
                 if scenePhase == .active { await controller.maintainConnection() }
             }
-            // The Mac's link is restored in the background once the printer is connected.
-            .task(id: StudioMacLinkRestoreKey(active: scenePhase == .active, printerConnected: device.phase == .connected,
-                                              paired: controller.configuration != nil,
-                                              hasIntent: controller.connectionObservationID != nil, phase: controller.phase,
-                                              recovery: controller.connectionRecovery,
-                                              blocked: controller.setupRecoveryRequired || device.setupRecoveryRequired)) {
-                guard scenePhase == .active, StudioPrinterConnectionAction.restoresMacLinkInThisProcess,
-                      StudioPrinterConnectionAction.restoresMacLink(printerConnected: device.phase == .connected,
-                          macPaired: controller.configuration != nil, macHasIntent: controller.connectionObservationID != nil,
-                          macPhase: controller.phase, macRecovery: controller.connectionRecovery,
-                          blocked: controller.setupRecoveryRequired || device.setupRecoveryRequired) else { return }
-                controller.bindPrinterMonitoring(serial: device.endpoint?.serial)
-                guard controller.printerIdentityMatchesMonitoring != false else { return }
-                await controller.reconnectSavedConnection()
+            .onChange(of: scenePhase == .active && controller.canStartPairedMonitoring && !device.setupRecoveryRequired,
+                      initial: true) { _, shouldStart in
+                if shouldStart && StudioPrinterConnectionAction.restoresMacLinkInThisProcess {
+                    controller.startPairedMonitoring()
+                }
             }
             .task(id: scenePhase == .active ? controller.jobObservationID : nil) {
                 if scenePhase == .active { await controller.observeExistingJob() }
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
+                fleet.setReportingActive(phase == .active)
                 // A print monitor: the screen stays awake while Studio is in front.
                 UIApplication.shared.isIdleTimerDisabled = phase == .active
                 if phase != .active { controller.suspendJobObservation(); controller.suspendConnectionObservation() }
@@ -318,12 +310,10 @@ private struct StudioPhoneSettingsPage: View {
             Section {
                 appearancePicker
             } header: { StudioFormHeader("Appearance") }
-            if fleet.firstController != nil, fleet.homeController != nil, device.endpoint != nil || fleet.printers.count > 0 {
-                Section {
+            Section {
+                if fleet.firstController != nil, fleet.homeController != nil, device.endpoint != nil || fleet.printers.count > 0 {
                     StudioPrinterSettingsRows(fleet: fleet)
-                } header: { StudioFormHeader("Printers") }
-            } else {
-                Section {
+                } else {
                     NavigationLink {
                         StudioConnectionPage(device: device, controller: controller)
                     } label: {
@@ -336,8 +326,9 @@ private struct StudioPhoneSettingsPage: View {
                         } icon: { Image(systemName: "printer") }
                     }
                     .accessibilityIdentifier("app.settings.connection")
-                } header: { StudioFormHeader("Printers") }
-            }
+                }
+                StudioCompanionDownloadLink()
+            } header: { StudioFormHeader("Printers") }
             Section {
                 NavigationLink {
                     StudioPhoneNotificationSettings(alerts: alerts, controller: controller) {
@@ -359,10 +350,13 @@ private struct StudioPhoneSettingsPage: View {
                 } label: { StudioSpoolsSettingsLabel(inventory: spools) }
                     .accessibilityIdentifier("app.settings.spools")
             } header: { StudioFormHeader("Filament") }
+            StudioUsageSettingsSection()
+            StudioFeedbackSection()
             Section {
                 LabeledContent("Version", value: StudioBuildInfo.label)
                     .accessibilityIdentifier("app.settings.version")
                 StudioAboutNoticeButton()
+                StudioPrivacyPolicyLink()
             } header: { StudioFormHeader("About") }
         }
         .listRowBackground(StudioColor.surface).listRowSeparatorTint(StudioColor.divider)
@@ -374,6 +368,7 @@ private struct StudioPhoneSettingsPage: View {
         .accessibilityIdentifier("phone.settings")
         .toolbarTitleDisplayMode(.large)
         .studioNoticeBar()
+        .studioSupportURLFixture("support.testURL")
     }
 
     private var appearancePicker: some View {
@@ -642,7 +637,7 @@ private struct StudioPhoneNotificationSettings: View {
 }
 
 #if targetEnvironment(simulator)
-/// Offline fixture evidence: the yellow chip opens settings without reconnecting or sending.
+/// Offline UI tests observe connection and command attempts at the synthetic transport.
 private struct StudioPhoneConnectionEvidence: View {
     @ObservedObject var device: StudioDeviceStore
     @ObservedObject var evidence: StudioSavedNoReportFixtureEvidence
@@ -688,6 +683,10 @@ private struct StudioPhoneEngineEvidence: View {
             connection.device.fastPhoneRecoveryIsActive = { [weak self] in self?.active == true && self?.generation == token }
             let deviceProof = connection.device.automaticRouteChangeAllowed
             let controllerProof = connection.controller.automaticRouteChangeAllowed
+            let pairingProof = connection.controller.canPairWithPendingPrintReview
+            connection.controller.canPairWithPendingPrintReview = { [weak self] device in
+                self?.active == true && self?.generation == token && pairingProof(device)
+            }
             connection.device.automaticRouteChangeAllowed = { [weak self] in
                 self?.active == true && self?.generation == token && deviceProof()
             }

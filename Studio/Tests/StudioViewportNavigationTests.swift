@@ -305,15 +305,21 @@ final class StudioViewportNavigationTests: XCTestCase {
 
     // MARK: Orbit and handles
 
-    func testAnOrbitDragNeverLeavesThePlateEdgeOn() {
-        let floor = StudioViewportNavigation.orbitPitchFloor
-        // A fast upward swipe stops about 10° above the plate, not at a line.
-        XCTAssertEqual(StudioViewportNavigation.orbitPitch(.pi / 4, by: -3), floor)
-        XCTAssertGreaterThan(floor, 0.15)
-        XCTAssertEqual(StudioViewportNavigation.orbitPitch(.pi / 4, by: 3), StudioViewportNavigation.orbitPitchCeiling)
-        // From View › Front (below the floor) a drag moves smoothly, without a jump.
-        XCTAssertEqual(StudioViewportNavigation.orbitPitch(0.03, by: -0.5), 0.03, accuracy: 1e-6)
-        XCTAssertEqual(StudioViewportNavigation.orbitPitch(0.03, by: 0.01), 0.04, accuracy: 1e-6)
+    func testOrbitCrossesBothPolesAndReturnsAfterAFullTurn() {
+        let yaw: Float = -0.9, start: Float = .pi / 4
+        var pitch = start
+        var visitedUnderside = false
+        for _ in 0..<360 {
+            let before = StudioViewportNavigation.orbitBasis(yaw: yaw, pitch: pitch)
+            pitch = StudioViewportNavigation.orbitPitch(pitch, by: .pi / 180)
+            let after = StudioViewportNavigation.orbitBasis(yaw: yaw, pitch: pitch)
+            XCTAssertGreaterThan(simd_dot(before.up, after.up), 0.99)
+            XCTAssertEqual(simd_dot(after.towardEye, after.right), 0, accuracy: 1e-6)
+            if after.towardEye.z < -0.99 { visitedUnderside = true }
+        }
+        XCTAssertTrue(visitedUnderside)
+        XCTAssertEqual(pitch, start, accuracy: 1e-4)
+        XCTAssertEqual(StudioViewportNavigation.orbitPitch(0.03, by: -0.5), -0.47, accuracy: 1e-6)
         XCTAssertEqual(StudioViewportNavigation.orbitPitch(.nan, by: 0.1), .pi / 4)
     }
 

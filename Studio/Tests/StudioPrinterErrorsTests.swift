@@ -217,6 +217,18 @@ final class StudioPrinterErrorsTests: XCTestCase {
         XCTAssertEqual(dictionary.image(forPrintError: 0x0300_800A), "b.png", "the last matching row's image wins")
     }
 
+    func testPhoneAlertAcknowledgmentChecksAnyEchoedJobAndError() {
+        let binding = StudioPhoneAlertBinding(session: UUID(), task: "fixture", jobID: "1", error: 7, occurrence: UUID())
+        let good: [String: Any] = ["command": "resume", "result": "SUCCESS", "job_id": 1, "err": "7", "errno": 0]
+        XCTAssertTrue(StudioPhoneAlertResponse.resume.acknowledges(good, binding: binding))
+        let changes: [(String, Any)] = [("command", "stop"), ("result", "pending"), ("job_id", "2"),
+            ("job_id", true), ("err", 7.5), ("err", 8), ("errno", 1), ("err_code", false)]
+        for (key, value) in changes {
+            var reply = good; reply[key] = value
+            XCTAssertFalse(StudioPhoneAlertResponse.resume.acknowledges(reply, binding: binding), key)
+        }
+    }
+
     func testPresentationHidesInternalCodesAndExplainsUnknownOnes() throws {
         let dictionary = dictionary
         XCTAssertNil(StudioPrinterErrorPresentation(printError: 0x0C00_8002, dictionary: dictionary), "W10: internal, no banner")
@@ -435,7 +447,7 @@ final class StudioPrinterErrorsTests: XCTestCase {
         XCTAssertEqual(notices.shown.map(\.longCode), ["1A00210000010002", "0700010000000001", "1A00210000010002"])
         XCTAssertEqual(notices.shown[0].entry.severity, .fatal)
         XCTAssertTrue(notices.shown[0].text.hasPrefix("Power loss occurred"))
-        XCTAssertEqual(notices.shown[1].text, "Studio has no description for this notice yet. Check the printer's screen or Bambu's help page.")
+        XCTAssertEqual(notices.shown[1].text, "Polyform Slicer has no description for this notice yet. Check the printer's screen or Bambu's help page.")
 
         let offline = StudioHMSNotice.notices(hms, dictionary: .unavailable)
         XCTAssertEqual(offline.hidden, 0)

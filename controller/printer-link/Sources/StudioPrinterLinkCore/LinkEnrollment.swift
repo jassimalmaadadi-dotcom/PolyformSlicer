@@ -61,7 +61,7 @@ enum CredentialEnrollment {
             keychainService: LinkConfiguration.keychainServiceBase, artifactsRoot: "")
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: identity.keychainService, kSecAttrAccount as String: identity.keychainAccount,
-            kSecAttrLabel as String: "Studio controller printer access", kSecValueData as String: accessCode]
+            kSecAttrLabel as String: "Polyform Slicer Companion printer access", kSecValueData as String: accessCode]
         switch add(query) {
         case errSecSuccess:
             guard var saved = try? read(identity.keychainService, identity.keychainAccount) else { return .savedButUnreadable }
@@ -77,7 +77,7 @@ enum CredentialEnrollment {
             // nil trusted list means only the current creating application,
             // per SecAccessCreate. Never use an empty/wildcard app allow-list.
             var access: SecAccess?
-            guard SecAccessCreate("Studio controller printer access" as CFString, nil, &access) == errSecSuccess,
+            guard SecAccessCreate("Polyform Slicer Companion printer access" as CFString, nil, &access) == errSecSuccess,
                   let access else { return errSecAuthFailed }
             var query = fields
             query[kSecAttrAccess as String] = access
@@ -103,7 +103,7 @@ struct OwnKeychain {
     static let live = OwnKeychain(add: { fields in
         // nil trusted list means only the current creating application, per SecAccessCreate.
         var access: SecAccess?
-        guard SecAccessCreate("Studio controller printer access" as CFString, nil, &access) == errSecSuccess,
+        guard SecAccessCreate("Polyform Slicer Companion printer access" as CFString, nil, &access) == errSecSuccess,
               let access else { return errSecAuthFailed }
         var query = fields
         query[kSecAttrAccess as String] = access
@@ -171,7 +171,7 @@ extension CredentialEnrollment {
 
     private static func create(_ account: String, _ code: Data, _ keychain: OwnKeychain) -> SaveOutcome {
         var fields = OwnKeychain.exact(account)
-        fields[kSecAttrLabel as String] = "Studio controller printer access"; fields[kSecValueData as String] = code
+        fields[kSecAttrLabel as String] = "Polyform Slicer Companion printer access"; fields[kSecValueData as String] = code
         guard keychain.add(fields) == errSecSuccess else { return .unavailable }
         return verify(account, code, keychain) ? .created : .savedButUnreadable
     }

@@ -69,7 +69,8 @@ class TerminalConnectorError(OSError):
 
 
 class WebSocketConnector:
-    def __init__(self, url, host_authorization, gateway_port, *, tls=None, pool_size=4, health_path=None):
+    def __init__(self, url, host_authorization, gateway_port, *, tls=None, pool_size=4, health_path=None, mobile_connections=None):
+        self.mobile_connections = mobile_connections
         parsed = urlsplit(url)
         if (parsed.scheme != 'wss' or not parsed.hostname or parsed.username or parsed.password or
                 parsed.query or parsed.fragment or parsed.path not in ('/studio/v1/host', '/studio/v3/host') or parsed.port not in (None, 443)):
@@ -183,7 +184,7 @@ class WebSocketConnector:
                 except (OSError, asyncio.TimeoutError, ConnectionClosed, ValueError):
                     delay = min(delay * 2, 30)
                 await asyncio.sleep(delay)
-        def write_health(ready):
+        def write_health(ready, *, stopped=False):
             if self.health_path is not None:
                 from .companion_update import atomic, canonical
                 value = {'build_id':companion_identity()['build_id'], 'ready':ready, 'pid':os.getpid(), 'updated':time.time()}
@@ -191,6 +192,11 @@ class WebSocketConnector:
                 # update waits), or a route the relay no longer has (the window asks to pair).
                 if self.active_streams > 0: value['streams'] = self.active_streams
                 if self.route_gone: value['route_gone'] = True
+                if self.mobile_connections is not None and not stopped:
+                    value['mobile_connections'] = self.mobile_connections.snapshot()
+                    scope = getattr(self.mobile_connections, 'pairing_scope', None)
+                    if scope is not None:
+                        value['pairing_scope'] = scope
                 atomic(self.health_path, canonical(value))
         async def heartbeat():
             while True:
@@ -203,7 +209,7 @@ class WebSocketConnector:
         finally:
             for task in tasks: task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            write_health(False)
+            write_health(False, stopped=True)
 
 
 DIRECT_OFF_FILE = 'direct.disabled'
@@ -258,10 +264,16 @@ async def run(gateway_config, host_config):
             # Protected service log: reason only, never endpoint or credentials.
             report('remote_target_unreachable' + ((' errno=' + str(error.errno)) if type(error.errno) is int and error.errno >= 0 else ''))
             raise
+    from .server.service import MobileConnections
+    store = further_printers.FileStore(Path(gateway_config).parent / further_printers.NAME, gateway.direct_key)
+    presence = MobileConnections(time.monotonic, store.confirm_tunnel_device)
+    presence.pairing_scope = store.scope
+    gateway.mobile_connections = direct_gateway.mobile_connections = presence
     gateway.dial = direct_gateway.dial = dial
     # Further printers registered by the paired iPad: more home-network destinations
     # for the same authenticated pipe (status and camera ports only).
-    gateway.further = direct_gateway.further = further_printers.Destinations(Path(gateway_config).parent/further_printers.NAME)
+    gateway.further = direct_gateway.further = further_printers.Destinations(
+        Path(gateway_config).parent/further_printers.NAME, gateway.direct_key)
     if len(host.targets) != 1: raise ValueError('invalid_host_config')
     # Host config uses targets as a private config validation envelope only;
     # its companion public endpoint contains no credentials.
@@ -293,7 +305,8 @@ async def run(gateway_config, host_config):
         # Certificate and key live beside the host config in the private directory.
         gateway.direct = await start_direct(host_config.parent, direct_listener.sockets[0].getsockname()[1])
         try:
-            await WebSocketConnector(endpoint, host.authorization.decode(), port, health_path=private/"connector-health.json").run()
+            await WebSocketConnector(endpoint, host.authorization.decode(), port, health_path=private/"connector-health.json",
+                                     mobile_connections=presence).run()
         finally:
             if gateway.direct is not None:
                 await gateway.direct.aclose()

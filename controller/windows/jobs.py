@@ -99,19 +99,29 @@ def attach(service, selected, *, transport, ledgers=None):
     classes = ledgers or (WindowsLanPrintJobs, WindowsPrinterStorage)
     print_ledger, storage_ledger = classes
     serial_sha256 = hashlib.sha256(selected["serial"].encode()).hexdigest()
+    version_print = isinstance(transport, WindowsPrinterTransport)
 
     def model_fence():
         return service.model_write_block(serial_sha256)
 
     def print_fence():
-        return model_fence() or service.lan_print_fence(serial_sha256)
+        return project_model_fence() or service.lan_print_fence(serial_sha256)
+
+    def project_model_fence():
+        return service.model_write_block(serial_sha256, a1_project=True) if version_print else model_fence()
+
+    def version_printer_type():
+        return service.lan_a1_version_printer_type(serial_sha256)
 
     identity = dict(controller_id=service.controller_id, session_id=service.session_id,
                     printer_serial_sha256=serial_sha256)
     with ExitStack() as lifetime:
         jobs = print_ledger(service.root / "lan-prints.sqlite3", transport, enabled=True,
                             artifact_lookup=service.lan_print_artifact, fence=print_fence,
-                            mutation_fence=model_fence, wall=service.wall, clock=service.clock, **identity)
+                            mutation_fence=project_model_fence, wall=service.wall, clock=service.clock,
+                            a1_version_printer_type=version_printer_type if version_print else None,
+                            rack_printer_model=lambda: service.lan_rack_printer_model(serial_sha256),
+                            rack_fence=lambda: service.lan_print_fence(serial_sha256), **identity)
         lifetime.callback(jobs.close)
         storage = storage_ledger(service.root / "printer-storage.sqlite3", transport, enabled=True,
                                  artifact_lookup=service.lan_print_artifact, artifacts_root=service.artifacts,

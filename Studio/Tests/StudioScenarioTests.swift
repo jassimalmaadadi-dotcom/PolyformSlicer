@@ -234,7 +234,7 @@ final class StudioScenarioTests: XCTestCase {
         XCTAssertEqual(StudioEngineMessage.plain("Plate 1: Cool Plate does not support filament 1"),
                        "The Cool Plate can't be used with filament 1. Choose another plate type.")
         XCTAssertEqual(StudioEngineMessage.plain("DocumentSession: Unsupported 3MF package part (not discarded): Metadata/extra.json"),
-                       "This project includes extra data PolyformSlicer can’t preserve yet. The original file is safe.")
+                       "This project includes extra data Polyform Slicer can’t preserve yet. The original file is safe.")
         let lake = "Lake fits on the bed but cannot be arranged with the current prime tower. Check the tower position and plate clearance. The layout is unchanged."
         XCTAssertEqual(StudioEngineMessage.plain(lake),
                        "Lake fits on the plate. Move the prime tower or increase its width to make it shallower, then try Arrange again. Your layout is unchanged.")

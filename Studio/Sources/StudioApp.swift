@@ -5,7 +5,7 @@ enum StudioBuildInfo {
     static var label: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "StudioReleaseVersion") as? String ?? "Development"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-        return "PolyformSlicer \(version) · Build \(build)"
+        return "Polyform Slicer \(version) · Build \(build)"
     }
 }
 
@@ -22,20 +22,25 @@ enum StudioBuildInfo {
 
     var body: some Scene {
         WindowGroup {
-            if let workspace = runtime.workspace {
-                if let model = workspace.model {
-                    StudioWorkspaceView(model: model, device: workspace.device, fleet: workspace.fleet,
-                                        controller: workspace.controller, homeController: workspace.homeController,
-                                        alerts: workspace.alerts, spools: workspace.spools, spoolLedger: workspace.spoolLedger,
-                                        scenePhase: scenePhase)
+            Group {
+                if let workspace = runtime.workspace {
+                    if let model = workspace.model {
+                        StudioWorkspaceView(model: model, device: workspace.device, fleet: workspace.fleet,
+                                            controller: workspace.controller, homeController: workspace.homeController,
+                                            alerts: workspace.alerts, spools: workspace.spools, spoolLedger: workspace.spoolLedger,
+                                            scenePhase: scenePhase)
+                    } else {
+                        // The iPhone runs the printer app without the slicer engine.
+                        StudioPhoneRoot(device: workspace.device, fleet: workspace.fleet, controller: workspace.controller,
+                                        homeController: workspace.homeController, alerts: workspace.alerts,
+                                        spools: workspace.spools, spoolLedger: workspace.spoolLedger, scenePhase: scenePhase)
+                    }
                 } else {
-                    // The iPhone: the printer app, with no project model and so no slicer engine.
-                    StudioPhoneRoot(device: workspace.device, fleet: workspace.fleet, controller: workspace.controller,
-                                    homeController: workspace.homeController, alerts: workspace.alerts,
-                                    spools: workspace.spools, spoolLedger: workspace.spoolLedger, scenePhase: scenePhase)
+                    Color.clear
                 }
-            } else {
-                Color.clear
+            }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active, !Self.isHostedUnitTest { StudioUsageMilestones.shared.recordActivity() }
             }
         }
         .commands { StudioDocumentCommands() }
@@ -76,7 +81,7 @@ enum StudioBuildInfo {
         case .rejected: fatalError("Invalid UI test session configuration")
         }
         #else
-        let session = ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:))
+        let session: UUID? = nil
         #endif
         // Decode the large bundled tables off the main thread now, instead of
         // on first use: the sidebar's settings layout (730 KB), the printer
@@ -208,25 +213,17 @@ enum StudioBuildInfo {
             .task(id: scenePhase == .active ? controller.connectionObservationID : nil) {
                 if scenePhase == .active { await controller.maintainConnection() }
             }
-            // The Mac's link is restored in the background once the printer is connected.
-            .task(id: StudioMacLinkRestoreKey(active: scenePhase == .active, printerConnected: device.phase == .connected,
-                                              paired: controller.configuration != nil,
-                                              hasIntent: controller.connectionObservationID != nil, phase: controller.phase,
-                                              recovery: controller.connectionRecovery,
-                                              blocked: controller.setupRecoveryRequired || device.setupRecoveryRequired)) {
-                guard scenePhase == .active, StudioPrinterConnectionAction.restoresMacLinkInThisProcess,
-                      StudioPrinterConnectionAction.restoresMacLink(printerConnected: device.phase == .connected,
-                          macPaired: controller.configuration != nil, macHasIntent: controller.connectionObservationID != nil,
-                          macPhase: controller.phase, macRecovery: controller.connectionRecovery,
-                          blocked: controller.setupRecoveryRequired || device.setupRecoveryRequired) else { return }
-                controller.bindPrinterMonitoring(serial: device.endpoint?.serial)
-                guard controller.printerIdentityMatchesMonitoring != false else { return }
-                await controller.reconnectSavedConnection()
+            .onChange(of: scenePhase == .active && controller.canStartPairedMonitoring && !device.setupRecoveryRequired,
+                      initial: true) { _, shouldStart in
+                if shouldStart && StudioPrinterConnectionAction.restoresMacLinkInThisProcess {
+                    controller.startPairedMonitoring()
+                }
             }
             .task(id: scenePhase == .active ? controller.jobObservationID : nil) {
                 if scenePhase == .active { await controller.observeExistingJob() }
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
+                fleet.setReportingActive(phase == .active)
                 // Keep the screen awake while Studio is in front, like a
                 // print monitor: a locked iPad can't be driven or watched.
                 UIApplication.shared.isIdleTimerDisabled = phase == .active
@@ -576,13 +573,4 @@ final class StudioAppDelegate: UIResponder, UIApplicationDelegate {
 extension Notification.Name {
     static let studioPushToken = Notification.Name("StudioPushToken")
     static let studioPushRegistrationFailed = Notification.Name("StudioPushRegistrationFailed")
-}
-
-/// Everything the background restore of the Mac's link depends on: it is looked at again
-/// whenever one of these changes.
-struct StudioMacLinkRestoreKey: Equatable {
-    let active: Bool, printerConnected: Bool, paired: Bool, hasIntent: Bool
-    let phase: StudioControllerStore.Phase
-    let recovery: StudioControllerStore.ConnectionRecovery
-    let blocked: Bool
 }

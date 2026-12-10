@@ -102,6 +102,29 @@ import UIKit
         XCTAssertEqual(value, expected, accuracy: accuracy, message, file: file, line: line)
     }
 
+    func testUndersideAndTouchOrbitAreViewOnly() {
+        openSampleAndSelect()
+        let canvas = element("canvas")
+        let menu = element("camera.menu")
+        XCTAssertTrue(ready(menu))
+        menu.tap()
+        XCTAssertTrue(app.buttons["Underside"].waitForExistence(timeout: 8))
+        app.buttons["Underside"].tap()
+        XCTAssertTrue(canvas.exists)
+        let undo = element("document.undo").label
+        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.24))
+        let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.72))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        XCTAssertEqual(element("document.undo").label, undo)
+        menu.tap()
+        app.buttons["Isometric"].tap()
+        menu.tap()
+        let fit = app.buttons["Fit model"]
+        XCTAssertTrue(fit.waitForExistence(timeout: 8))
+        fit.tap()
+        XCTAssertEqual(element("document.undo").label, undo)
+    }
+
     // MARK: Geometry and look
 
     func testCanvasChromeMatchesMockupGeometry() throws {

@@ -534,7 +534,7 @@ struct StudioControllerJob: Codable, Equatable, Sendable {
         case "motion_context_stale":
             return "Not sent. Printer status was too old. Wait for fresh status, then try again."
         case "motion_mac_permission_required":
-            return "Not sent. Studio Companion on your computer is missing a macOS permission (Accessibility, Screen Recording or input)."
+            return "Not sent. Polyform Slicer Companion on your computer is missing a macOS permission (Accessibility, Screen Recording or input)."
         case "motion_studio_not_running":
             return "Not sent. Bambu Studio is not running on the computer."
         case "motion_cancelled_before_acceptance":
@@ -869,8 +869,8 @@ enum StudioControllerError: LocalizedError, Equatable {
         case .invalidConfiguration: return "Enter your computer's HTTPS address, its certificate and the certificate's SHA-256 fingerprint."
         case .invalidCertificate: return "Your computer's certificate, fingerprint, hostname or validity dates could not be verified."
         case .credentialsUnavailable: return "Unlock the iPad or enter your computer's token again."
-        case .invalidResponse: return "Your computer returned an answer Studio could not use."
-        case .incompatibleAPI: return "Studio and Studio Companion are on versions that don't work together."
+        case .invalidResponse: return "Your computer returned an answer Polyform Slicer could not use."
+        case .incompatibleAPI: return "Polyform Slicer and Polyform Slicer Companion are on versions that don't work together."
         case .unavailable: return "Your computer could not be reached. Refresh to check its status."
         case .denied: return "Your computer rejected the pairing. Check its token."
         case .rejected: return "Your computer rejected the request. Refresh its status and the printer's."
@@ -2081,6 +2081,9 @@ struct StudioControllerLanPrintStatus: Equatable, Sendable {
     var unreadable = false
     var admission_blocker: StudioControllerPrintAdmissionBlocker? = nil
     var max_package_bytes: Int? = nil
+    var rack_print_review: Int? = nil
+    var rack_printer_model: String? = nil
+    var a1_version_printer_type: String? = nil
     var maximumPackageBytes: Int {
         [30 * 1_048_576, 512 * 1_048_576].contains(max_package_bytes ?? 0) ? max_package_bytes! : 30 * 1_048_576
     }
@@ -2091,11 +2094,15 @@ struct StudioControllerLanPrintStatus: Equatable, Sendable {
     var helperReady: Bool { !unreadable && enabled && helper == "ready" }
     /// The Mac has a print in flight or one the owner still has to check.
     var blocks: Bool { unreadable || blocking_job_id != nil || admission_blocker != nil }
+    /// A pre-print review can block a future print without a current print job.
+    var onlyNeedsPreprintReview: Bool {
+        !unreadable && blocking_job_id == nil && active == nil && admission_blocker?.code == "printer_action_unresolved"
+    }
     var blockingJobID: UUID? { blocking_job_id.flatMap(UUID.init(uuidString:)) }
 }
 
 extension StudioControllerLanPrintStatus: Decodable {
-    private enum Keys: String, CodingKey { case enabled, helper, blocking_job_id, blocking_state, active, printer_serial_sha256, max_package_bytes, admission_blocker }
+    private enum Keys: String, CodingKey { case enabled, helper, blocking_job_id, blocking_state, active, printer_serial_sha256, max_package_bytes, admission_blocker, rack_print_review, rack_printer_model, a1_version_printer_type }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Keys.self)
         let enabled = try? values.decode(Bool.self, forKey: .enabled)
@@ -2123,7 +2130,10 @@ extension StudioControllerLanPrintStatus: Decodable {
         self.init(enabled: enabled ?? false, helper: helper ?? "unavailable", blocking_job_id: blocking,
                   blocking_state: try? values.decodeIfPresent(String.self, forKey: .blocking_state),
                   active: try? values.decodeIfPresent(StudioLanPrintJob.self, forKey: .active),
-                  printer_serial_sha256: printer, unreadable: malformed, admission_blocker: admission, max_package_bytes: try? values.decodeIfPresent(Int.self, forKey: .max_package_bytes))
+                  printer_serial_sha256: printer, unreadable: malformed, admission_blocker: admission, max_package_bytes: try? values.decodeIfPresent(Int.self, forKey: .max_package_bytes),
+                  rack_print_review: try? values.decodeIfPresent(Int.self, forKey: .rack_print_review),
+                  rack_printer_model: try? values.decodeIfPresent(String.self, forKey: .rack_printer_model),
+                  a1_version_printer_type: try? values.decodeIfPresent(String.self, forKey: .a1_version_printer_type))
     }
 }
 
@@ -2181,6 +2191,7 @@ struct StudioLanPrintSubmission: Equatable, Sendable {
     let amsMapping: [Int]
     let amsMapping2: [[String: Int]]
     let nozzleMapping: [Int]?
+    var rackReview: StudioRackPrintReview? = nil
 
     /// The exact request keys. Throws `.notSent` for anything outside the
     /// controller's limits, so a request that can't be valid never leaves.
@@ -2199,10 +2210,28 @@ struct StudioLanPrintSubmission: Equatable, Sendable {
         let options: [String: Any] = ["bed_leveling": bedLeveling, "flow_calibration": flowCalibration,
                                       "nozzle_offset_calibration": nozzleOffsetCalibration, "timelapse": timelapse,
                                       "use_ams": useAMS]
-        return ["job_id": jobID.uuidString.lowercased(), "controller_id": controllerID.uuidString.lowercased(),
+        var body: [String: Any] = ["job_id": jobID.uuidString.lowercased(), "controller_id": controllerID.uuidString.lowercased(),
                 "session_id": sessionID.uuidString.lowercased(), "artifact_id": artifactID.uuidString.lowercased(),
                 "artifact_sha256": artifactSHA256, "artifact_byte_count": artifactByteCount, "plate_index": plateIndex,
                 "task_name": taskName, "options": options, "mapping": mapping]
+        if let rackReview {
+            guard rackReview.archiveSHA256 == artifactSHA256, rackReview.plate == plateIndex,
+                  StudioControllerReviewValidation.digest(rackReview.binding.deviceKey),
+                  rackReview.feeds.allSatisfy({ (0.1...1.0).contains($0.nozzleDiameter) }),
+                  rackReview.matches(mapping.merging(["command": "project_file", "param": "Metadata/plate_\(plateIndex).gcode",
+                                                     "use_ams": useAMS], uniquingKeysWith: { _, value in value })) else {
+                throw StudioLanPrintFailure.notSent
+            }
+            body["rack_review"] = [
+                "printer_model": rackReview.printer.model, "printer_serial_sha256": rackReview.binding.deviceKey,
+                "feeds": rackReview.feeds.map { feed -> [String: Any] in
+                    ["ams_id": feed.spool.amsID, "slot_id": feed.spool.trayID, "material": feed.spool.material,
+                     "color": feed.spool.color, "filament_id": feed.spool.filamentID, "preset_id": feed.spool.presetID,
+                     "nozzle_diameter_um": Int((feed.nozzleDiameter * 1000).rounded()), "nozzle_flow": feed.nozzleFlow]
+                }
+            ]
+        }
+        return body
     }
 }
 
@@ -2242,7 +2271,7 @@ enum StudioLanPrintFailure: LocalizedError, Equatable {
         switch self {
         case .notSent: return "The request couldn't be built, so nothing was sent to your computer."
         case .refused(let status, let code):
-            if status == 401 || status == 403 { return "Your computer rejected Studio's pairing. Pair with your computer again." }
+            if status == 401 || status == 403 { return "Your computer rejected Polyform Slicer's pairing. Pair with your computer again." }
             return StudioLanPrintFailure.describe(code) ?? "Your computer refused the request."
         case .serverError(_, let code):
             return StudioLanPrintFailure.describe(code) ?? "Your computer couldn't finish the request."
@@ -2259,7 +2288,8 @@ enum StudioLanPrintFailure: LocalizedError, Equatable {
         case "credential_unavailable": return "Your computer doesn't have the printer's access code yet."
         case "artifact_missing": return "Your computer couldn't find the uploaded print file."
         case "plate_not_in_artifact": return "The print file doesn't contain this plate. Slice the plate again."
-        case "controller_changed": return "Studio Companion on your computer restarted before the print was handed over."
+        case "rack_review_unavailable": return "Refresh the printer, then review the hotends and filament assignments again."
+        case "controller_changed": return "Polyform Slicer Companion on your computer restarted before the print was handed over."
         case "job_voided": return "This print was already marked as not sent."
         case "job_id_conflict": return "Your computer already has a different print with this ID."
         case "job_still_sending": return "Your computer is still sending this print. Wait for its result."
@@ -2318,7 +2348,7 @@ enum StudioCompanionCompatibilityError: LocalizedError {
     case changedDuringConnection
     var errorDescription: String? {
         switch self {
-        case .updateRequired: return "Update PolyformSlicer Companion on your computer, then reconnect. Use Companion's staged update tool to verify the update and keep the previous version available."
+        case .updateRequired: return "Update Polyform Slicer Companion on your computer, then reconnect. Use Companion's staged update tool to verify the update and keep the previous version available."
         case .changedDuringConnection: return "Companion changed while connecting. Reconnect after its update completes."
         }
     }

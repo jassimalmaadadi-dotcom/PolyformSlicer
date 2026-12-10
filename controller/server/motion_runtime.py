@@ -16,6 +16,7 @@ import time
 import unicodedata
 import uuid
 
+from .lan_print import RACK_MODELS
 from .motion_control import (MAX_AGE, MotionControlAdapter, MotionError,
                              MotionQualificationBinding, MotionReportProvider, _unique)
 
@@ -153,14 +154,14 @@ class MotionRuntime:
             if type(info) is dict and info.get("command") == "get_version" and type(info.get("module")) is list:
                 ota = [m for m in info["module"] if type(m) is dict and m.get("name") == "ota"]
                 if len(ota) == 1: product = ota[0].get("product_name")
-            if model in ("N10", "N10-V2") or product == "Bambu Lab H3C":
+            if model in RACK_MODELS or product in RACK_MODELS.values():
                 self._unqualified_serials.add(receipt.serial_sha256)
                 if self.model_restrictions is not None: self.model_restrictions.remember(receipt.serial_sha256)
             if not _text(model): model = None
             if not _text(product): product = None
             if model is None and product is None: return
-            # A later contradictory report cannot erase an H3C observation.
-            if self._model_evidence is not None and (self._model_evidence.get("printer_type") in ("N10", "N10-V2") or self._model_evidence.get("product_name") == "Bambu Lab H3C"):
+            # A later contradictory report cannot erase a rack restriction.
+            if self._model_evidence is not None and (self._model_evidence.get("printer_type") in RACK_MODELS or self._model_evidence.get("product_name") in RACK_MODELS.values()):
                 return
             # A later version reply cannot refresh or override an already
             # observed, possibly unknown or unsupported printer_type.

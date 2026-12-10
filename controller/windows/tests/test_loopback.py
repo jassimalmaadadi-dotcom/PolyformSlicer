@@ -3,6 +3,7 @@ import asyncio
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPSConnection
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import ssl
 import tempfile
 import threading
 import unittest
+import uuid
 from unittest.mock import patch
 
 from cryptography import x509
@@ -19,6 +21,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from controller.further_printers import primary_member
 from controller.remote_access import Gateway, credentials
 from controller.remote_gateway_tls import PairingV3, StreamPair, TLSStream, client_context, connect_request, open_v3
 from controller.server.native_server import NativeControllerService
@@ -90,6 +93,38 @@ def temporary_tls(serial, handler):
 
 
 class PrinterLoopbackTests(unittest.TestCase):
+    def test_scoped_v1_certificate_profile(self):
+        fixtures = Path(__file__).resolve().parents[3] / "Studio/Tests/TrustFixtures"
+        def der(name):
+            return (fixtures / ("scoped-" + name + ".der")).read_bytes()
+        allowed, other = der("allowed"), der("other-trusted")
+        anchors = [allowed, other]
+        # The socket supplies an OpenSSL-verified path. Exercise the extra profile
+        # restrictions independently, with the fixture clock fixed inside its validity.
+        at = datetime(2026, 12, 7, 10, 26, 39, tzinfo=timezone.utc)
+        serial = "TESTH2C123456789"
+        with patch.object(printer, "datetime") as clock:
+            clock.now.return_value = at
+            with self.assertRaises(printer.PrinterIdentityRejected):
+                printer.verify_chain([der("v1-direct"), allowed], serial, anchors)
+            with patch.object(printer, "LEGACY_ISSUER_SHA256", hashlib.sha256(allowed).hexdigest()):
+                printer.verify_chain([der("v1-direct"), allowed], serial, anchors)
+                printer.verify_chain([der("v3-normal-other"), other], serial, anchors)
+                for path, ident, roots, offset in [
+                    (["v1-other-direct", "other-trusted"], serial, anchors, 0),
+                    (["v1-via-intermediate", "intermediate", "allowed"], serial, anchors, 0),
+                    (["v1-via-v1-intermediate", "v1-intermediate", "allowed"], serial, anchors, 0),
+                    (["v3-missing-basic-allowed", "allowed"], serial, anchors, 0),
+                    (["v1-direct", "allowed"], serial.lower(), anchors, 0),
+                    (["v1-direct", "allowed"], serial, [other], 0),
+                    (["v1-direct"], serial, [der("v1-direct")], 0),
+                    (["v1-direct", "allowed"], serial, anchors, -10),
+                    (["v1-direct", "allowed"], serial, anchors, 90),
+                ]:
+                    with self.subTest(profile=path, days=offset), self.assertRaises(printer.PrinterIdentityRejected):
+                        clock.now.return_value = at + timedelta(days=offset)
+                        printer.verify_chain([der(name) for name in path], ident, roots)
+
     @unittest.skipUnless(hasattr(ssl.SSLSocket, "get_verified_chain"), "requires the shipped Python 3.13 TLS inspection API")
     def test_mqtt_vault_code_only_after_exact_verified_serial(self):
         def device(sock):
@@ -197,8 +232,8 @@ class PrinterLoopbackTests(unittest.TestCase):
 
             destinations = Queue()
 
-            async def no_relay(_state, _tls, _cancelled, notify, *, additional_targets):
-                destinations.put(additional_targets)
+            async def no_relay(_state, _tls, _cancelled, notify, *, additional_targets, mobile_connections):
+                destinations.put((additional_targets, mobile_connections))
                 notify(False, False)
 
             with (ExitStack() as platform_fixtures,
@@ -218,8 +253,11 @@ class PrinterLoopbackTests(unittest.TestCase):
                             *args, **kwargs, ledgers=(LanPrintJobs, PrinterStorageOperations))))
 
                 failures = []
+                fleet_visible = threading.Event()
 
                 def notify(event, value):
+                    if event == "printer_fleet" and value and value["devices"]:
+                        fleet_visible.set()
                     if event == "failure":
                         failures.append(value)
 
@@ -232,7 +270,7 @@ class PrinterLoopbackTests(unittest.TestCase):
                     trust.load_verify_locations(cadata=state["certificate"])
                     connection = HTTPSConnection("127.0.0.1", port, context=trust)
                     try:
-                        additional_targets = destinations.get(timeout=5)
+                        additional_targets, relay_presence = destinations.get(timeout=5)
                         api = "/v1/remote/printers"
                         extra = "192.168.43.23"
                         auth = {"Authorization": "Bearer " + state["token"], "Content-Type": "application/json"}
@@ -242,6 +280,14 @@ class PrinterLoopbackTests(unittest.TestCase):
                             connection.request(method, path, body=payload, headers=headers or {})
                             response = connection.getresponse()
                             return response.status, json.loads(response.read())
+
+                        tagged = {**auth, "X-Polyform-Device-Class": "ipad",
+                                  "X-Polyform-Mobile-Session": "34ccd530-496b-4d0d-8a21-054f37de28e7"}
+                        code, live = request("GET", "/v1/status", headers=tagged)
+                        self.assertEqual(code, 200)
+                        self.assertEqual(live["mobile_connections"], relay_presence.snapshot())
+                        self.assertEqual(relay_presence.snapshot()["ipad"]["state"], "connected")
+                        self.assertEqual(relay_presence.snapshot()["iphone"]["state"], "unreported")
 
                         code, status = request("GET", "/v1/status", headers=auth)
                         self.assertEqual(code, 200)
@@ -266,12 +312,34 @@ class PrinterLoopbackTests(unittest.TestCase):
                         self.assertEqual(request("GET", api, headers=auth), (200, document))
                         empty = {"schema_version": 1, "hosts": []}
                         self.assertEqual(request("PUT", api, empty, auth), (200, empty))
-                        self.assertEqual(additional_targets(), set())
+                        self.assertEqual(additional_targets(), {(extra, 322), (extra, 8883)})
+                        # An old unscoped app can register, but cannot erase another device.
+                        first = primary_member(PRINTER["serial"], PRINTER["host"], PRINTER["name"])
+                        second = primary_member("EXTRAUNIT12345", "192.168.43.24", "Second printer")
+                        publish = {"schema_version": 1, "controller_session_id": status["session_id"],
+                                   "device_class": "iphone", "session_id": str(uuid.uuid4()),
+                                   "installation_id": str(uuid.uuid4()), "revision": 1,
+                                   "printers": [first, second], "selected_printer_id": second["id"],
+                                   "observations": [{"id": second["id"], "state": "paused", "age_seconds": 0}]}
+                        self.assertEqual(request("PUT", "/v1/remote/fleet", publish, auth),
+                                         (200, {"schema_version": 1, "accepted": True}))
+                        fleet = request("GET", "/v1/status", headers=auth)[1]["printer_fleet"]
+                        self.assertEqual(len(fleet["printers"]), 3)
+                        self.assertEqual(fleet["devices"][0]["selected_printer_id"], second["id"])
+                        self.assertEqual({p["id"]: p["state"] for p in fleet["printers"]}[second["id"]], "paused")
+                        self.assertTrue(fleet_visible.wait(3), "The Windows dashboard gets the service snapshot")
+                        self.assertEqual(set(fleet["paired_devices"]), {"ipad", "iphone"})
+                        self.assertTrue(fleet["pairing_history_complete"])
+                        self.assertEqual(additional_targets(), {(h, p) for h in (extra, second["host"]) for p in (322, 8883)})
                         self.assertEqual(companion.identity["printer"], PRINTER)
                     finally:
                         connection.close()
                 finally:
                     self.assertTrue(companion.stop())
+                restarted = host.Host(vault, None, notify)
+                self.assertEqual(restarted.saved_device_classes(), {"ipad", "iphone"})
+                restarted.revoke_devices()
+                self.assertEqual(restarted.saved_device_classes(), set())
 
 
 class RelayLoopbackTests(unittest.IsolatedAsyncioTestCase):

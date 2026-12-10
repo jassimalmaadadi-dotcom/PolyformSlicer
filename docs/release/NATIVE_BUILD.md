@@ -1,6 +1,6 @@
 # Native builds
 
-The Studio target is one universal app. It opens the slicer on iPad and the printer client on iPhone. The About screen shows **v0.1 Beta**. Apple bundle version **1.1.0** and build **124.59** preserve the existing update sequence.
+The Studio target is one universal app. It opens the slicer on iPad and the printer client on iPhone. The About screen shows the Apple marketing version **1.1.2** and build **124.73**.
 
 Use an Apple silicon Mac with Xcode 27, the iOS 27 SDK, CMake 4, Ninja, XcodeGen 2.46 and Python 3.12 (the interpreter used for verification). Run these commands from the repository root. The iOS targets use arm64 and iOS 26.0 deployment. The commands build unsigned apps.
 
@@ -17,6 +17,8 @@ python3 scripts/native-build.py core --platform macos \
 
 The source fetch pins Bambu Studio 2.9.1.70 at `56a57d00a591360cf41bf21383915ee5bf357be5`. The dependency recipes use the separately pinned upstream revision `47a13eeb1d9af65ef2371e361c856e21d4f6ca72` that supplied the original qualified dependency closure. The build applies the tracked platform and performance patches to a separate checkout. The unmodified 2.9.1.70 checkout supplies profiles, notices, machine descriptions and calibration resources. The scripts accept an explicit `STUDIO_UPSTREAM_SOURCE` path to the same clean revision and `--build-directory` for generated files.
 
+The Apple bundle adds the official P3C presets and device description from Bambu Studio 2.9.2.65 at `7aff212e8ab491fb29065973e65de5e5fe0918b8`. Staging preserves the P3C's official inheritance through hidden templates where it needs newer shared values. The base engine and other printer profiles remain on 2.9.1.70. `fetch` prepares the separate profile checkout under `build/native/p3c-profiles`. Run `python3 scripts/native-build.py fetch-profiles` to prepare or refresh it for an existing native build. The renderer and Xcode resource stage read local files. A direct Xcode build or `scripts/check.py --app` can use `STUDIO_P3C_PROFILE_SOURCE` to point to a clean checkout at the same profile pin. The native build wrapper forwards both local source paths when using `--build-directory`.
+
 Toolchain and dependency recipes are in `core/native-build/`. Each target gets its own dependency prefix and build graph under `build/native/`. Run heavy builds one at a time. `--jobs 1` reduces peak compiler memory.
 
 `StudioHost` reads one JSON command per line. Initialize profile selection with `profiles` before opening and slicing a model. The app sends that command during startup.
@@ -30,7 +32,7 @@ python3 scripts/generate-desktop-settings-layout.py --check
 
 To regenerate after an intentional settings update, run the pin and layout commands without `--check` and review the diffs. The schema pin records both the raw producer hash and the published build input hash. The HTTP example in the published schema uses the reserved example.invalid host. The layout generator checks the schema hash and the upstream source files that define it. The renderer still reads native settings from the running engine.
 
-When the optional upstream settings illustrations are absent from a source package, generate them locally with `python3 scripts/generate-help-pictures.py` and `python3 scripts/generate-pattern-pictures.py`. The setting rows and explanations work without the illustrations.
+The release includes the settings illustrations. To regenerate them from the pinned upstream source, use `python3 scripts/generate-help-pictures.py` and `python3 scripts/generate-pattern-pictures.py`. The setting rows and explanations work without the illustrations.
 
 Geometry-only files such as generic 3MF and STL carry no slicer settings. A program using `StudioHost` must submit its chosen printer, process and filament through the `profiles` command before `open` and `slice`. The iPad applies its selection during startup. Use a fresh workspace and keep the original file read-only when comparing output.
 
@@ -54,6 +56,8 @@ Use `--configuration Debug` for the other app configuration. Add `--build-for-te
 The archive exporter checks the complete link closure, Mach-O platform metadata and matching SDK. Some dependency assembly members leave the SDK field unrecorded. The exporter collects proof from the same build’s verbose Boost and PNG assembly compiler logs and GMP configuration records. It binds the evidence to exact archive hashes and checks the selected SDK, deployment and architecture. Keep the original logs and configuration records with the outputs. If an unfamiliar archive has unrecorded SDK fields, use `--sdk-zero-provenance` with reviewed evidence from that build.
 
 The generated Xcode project uses the checked-in Swift package resolution. The app build validates its exact runtime overlay and stages the pinned public resources on every build. A simulator build, simulator launch, device installation and printer operation are separate checks.
+
+To verify the P3C resources in a built app, run `python3 scripts/release/check_project.py --app-bundle path/to/Studio.app` with the same two source checkouts available. The check reads committed files offline and compares the staged P3C manifest and resource hashes with those sources.
 
 ## Offline fixtures
 

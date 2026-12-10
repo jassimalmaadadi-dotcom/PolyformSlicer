@@ -666,7 +666,7 @@ struct StudioHMSNotice: Equatable, Identifiable {
     var text: String {
         switch lookup {
         case .text(let text): return text
-        case .unknown, .internalCode: return "Studio has no description for this notice yet. Check the printer's screen or Bambu's help page."
+        case .unknown, .internalCode: return "Polyform Slicer has no description for this notice yet. Check the printer's screen or Bambu's help page."
         case .unavailable: return "Details unavailable. Check the printer's screen."
         }
     }
@@ -1330,9 +1330,14 @@ struct StudioAssistantPage: View {
             let notices = StudioHMSNotice.notices(snapshot.hms,
                 dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel))
             if notices.shown.isEmpty {
-                Label(displayOnlySnapshot == nil ? "No notices. The printer reports no problems right now." : "No notices in the last report.", systemImage: displayOnlySnapshot == nil ? "checkmark.circle" : "clock")
-                    .font(labelFont).foregroundStyle(StudioColor.textSecondary)
-                    .accessibilityIdentifier("assistant.empty")
+                // The compact sheet already presents the active print warning above this list.
+                if !compact || !StudioPrinterErrorCode.isActive(snapshot.printError) {
+                    let current = displayOnlySnapshot == nil && device.statusIsFresh
+                    Label(current ? "No health notices reported." : "No health notices in the last report.",
+                          systemImage: current ? "list.bullet" : "clock")
+                        .font(labelFont).foregroundStyle(StudioColor.textSecondary)
+                        .accessibilityIdentifier("assistant.empty")
+                }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(notices.shown) { notice in

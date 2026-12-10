@@ -68,15 +68,15 @@ struct StudioConnectionRecoveryCard: View {
     }
     private func description(_ candidate: StudioConnectionRecoveryFlow.Candidate) -> String {
         switch candidate {
-        case let .complete(name, suffix): return "Studio found \(name) ending in \(suffix) and the connection for your computer."
-        case let .legacy(name, suffix): return "Studio found \(name) ending in \(suffix). You'll need to pair your computer again."
+        case let .complete(name, suffix): return "Polyform Slicer found \(name) ending in \(suffix) and the connection for your computer."
+        case let .legacy(name, suffix): return "Polyform Slicer found \(name) ending in \(suffix). You'll need to pair your computer again."
         case let .manual(name, suffix, hasMac):
-            return "Studio found \(name) ending in \(suffix)." + (hasMac ? " The saved connection for your computer is also available." : "")
-        case .computerOnly: return "Studio found the saved connection for your computer."
+            return "Polyform Slicer found \(name) ending in \(suffix)." + (hasMac ? " The saved connection for your computer is also available." : "")
+        case .computerOnly: return "Polyform Slicer found the saved connection for your computer."
         case let .surviving(name, suffix, hasMac):
             let printer = name.flatMap { n in suffix.map { "Printer \(n) ending in \($0). " } } ?? ""
-            return "Studio found remaining saved connection details. " + printer + (hasMac ? "Details for your computer are saved. " : "") + "Choose Start fresh to review and remove the details shown."
-        case .repairRequired: return "Studio could not safely identify the remaining saved connection. Pair your computer again to set up a connection."
+            return "Polyform Slicer found remaining saved connection details. " + printer + (hasMac ? "Details for your computer are saved. " : "") + "Choose Start fresh to review and remove the details shown."
+        case .repairRequired: return "Polyform Slicer could not safely identify the remaining saved connection. Pair your computer again to set up a connection."
         }
     }
 }

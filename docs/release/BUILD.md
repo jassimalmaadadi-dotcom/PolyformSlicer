@@ -16,7 +16,7 @@ python3 scripts/native-build.py core --platform macos --target StudioHost --jobs
 python3 scripts/check.py --native
 ~~~
 
-`fetch` obtains the pinned Bambu source and dependency recipes in `build/native`. `STUDIO_UPSTREAM_SOURCE` can point at an existing clean checkout of the exact engine commit. The build applies the project patches to its build copy. Keep debug, release, simulator and device outputs distinct. Allow substantial disk space for multiple native graphs.
+`fetch` prepares the pinned Bambu engine source, native dependency recipes and P3C profile checkout in `build/native`. `STUDIO_UPSTREAM_SOURCE` can point at an existing clean checkout of the exact engine commit. If the engine is already prepared, run `python3 scripts/native-build.py fetch-profiles` to fetch just the pinned P3C profile checkout. The build applies the project patches to its build copy. Keep debug, release, simulator and device outputs distinct. Allow substantial disk space for multiple native graphs.
 
 For the iPad and iPhone, build the dependency graph again for the target platform. The archive export validates platform and architecture before linking the app.
 
@@ -30,7 +30,7 @@ python3 scripts/native-build.py app --platform simulator --configuration Release
 
 Use `--configuration Debug` for a debug app and `--platform device` for the device graph. The exporter checks assembly objects whose SDK field is zero against compiler and SDK evidence from that specific build. If that evidence is missing, inspect its verbose compiler logs and follow the diagnostic. A separately reviewed proof can be supplied through `--sdk-zero-provenance`.
 
-Set `STUDIO_SIM_OVERLAY` to the generated xcconfig before running `scripts/check.py --app --simulator "…"` with an installed simulator name. Test the shared Apple build on both an iPad and an iPhone.
+Set `STUDIO_SIM_OVERLAY` to the generated xcconfig before running `scripts/check.py --app --simulator "…"` with an installed simulator name. App builds stage profiles offline. For a direct Xcode build or app check that uses a custom native build directory, set `STUDIO_P3C_PROFILE_SOURCE` to that directory's `p3c-profiles` checkout. Test the shared Apple build on both an iPad and an iPhone.
 
 ## Desktop Companions
 

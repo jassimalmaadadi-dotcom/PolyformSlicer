@@ -1,6 +1,10 @@
 import asyncio
 import base64
 import json
+import hashlib
+import ssl
+import subprocess
+import uuid
 import os
 from pathlib import Path
 import tempfile
@@ -210,6 +214,153 @@ class RemoteAccessWireTests(unittest.IsolatedAsyncioTestCase):
         reader, writer, response = await self.connect(request(f'127.0.0.1:{self.port}'))
         self.assertIn(b'503 Service Unavailable', response); self.assertEqual(self.connections, 0)
         writer.close(); await writer.wait_closed()
+
+
+
+class MobileTunnelPresenceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from controller import remote_gateway_tls as tls
+        from controller.server.service import MobileConnections
+        self.tls = tls
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cert, key, cnf = [Path(tmp.name) / name for name in ('cert.pem', 'key.pem', 'openssl.cnf')]
+        cnf.write_text('[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\n')
+        subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-sha256','-config',str(cnf),
+                        '-keyout',str(key),'-out',str(self.cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(self.cert.read_text())).hexdigest()
+        async def echo(reader, writer):
+            try:
+                while data := await reader.read(4096):
+                    writer.write(data)
+                    await writer.drain()
+            finally:
+                writer.close()
+        endpoint = await asyncio.start_server(echo,'127.0.0.1',0,ssl=tls.server_context(self.cert,key,alpn=False))
+        self.addAsyncCleanup(self.stop,endpoint)
+        async def dial(host, port):
+            return await asyncio.open_connection('127.0.0.1',endpoint.sockets[0].getsockname()[1])
+        self.now = 100.0
+        from controller.further_printers import FileStore, NAME
+        self.fleet_store = FileStore(self.cert.parent / NAME, b'synthetic-scope')
+        self.presence = MobileConnections(lambda: self.now, self.fleet_store.confirm_tunnel_device)
+        self.gateway = Gateway(USER,SECRET,['127.0.0.1:8883','127.0.0.1:322','127.0.0.1:9443'],dial=dial,header_timeout=25,connect_timeout=25)
+        self.gateway.mobile_connections = self.presence
+        self.direct = await asyncio.start_server(self.gateway.handle,'127.0.0.1',0)
+        self.addAsyncCleanup(self.stop,self.direct)
+        self.server_tls = tls.server_context(self.cert,key)
+        envelope = tls.MacGatewayV3(self.server_tls,self.gateway,handshake_timeout=25)
+        async def protected(reader, writer):
+            await envelope.serve(tls.StreamPair(reader,writer))
+        self.relay = await asyncio.start_server(protected,'127.0.0.1',0)
+        self.addAsyncCleanup(self.stop,self.relay)
+
+    async def stop(self, listener):
+        listener.close()
+        await listener.wait_closed()
+
+    def trust(self):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_verify_locations(cafile=str(self.cert))
+        return ctx
+
+    async def monitor(self, role, *, v3, port=8883, advertise=True, legacy=False):
+        tls = self.tls
+        listener = self.relay if v3 else self.direct
+        reader, writer = await asyncio.open_connection('127.0.0.1',listener.sockets[0].getsockname()[1])
+        stream = tls.StreamPair(reader,writer)
+        header = b''
+        if v3:
+            ctx = self.trust()
+            if legacy: self.server_tls.set_alpn_protocols([tls.ALPN])
+            names = [tls.ALPN+'-'+role,tls.ALPN] if advertise else [tls.ALPN]
+            ctx.set_alpn_protocols(names)
+            pairing = tls.PairingV3('synthetic-host-001','b'*64,USER,SECRET,self.pin)
+            stream = await tls.open_v3(stream,ctx,pairing,handshake_timeout=25)
+            self.assertEqual(stream.tls.selected_alpn_protocol(), tls.ALPN if legacy or not advertise else names[0])
+            read_reply = stream.readuntil
+        else:
+            if advertise:
+                header = ('X-Polyform-Device-Class: '+role+'\r\nX-Polyform-Mobile-Session: '+str(uuid.uuid4())+'\r\n').encode()
+            read_reply = reader.readuntil
+        stream.write(request('127.0.0.1:'+str(port),extra=header))
+        await stream.drain()
+        self.assertIn(b'200 Connection Established',await read_reply(b'\r\n\r\n'))
+        inner = tls.TLSStream(stream,self.trust(),hostname='localhost',pin=self.pin,require_alpn=False)
+        await inner.handshake()
+        self.addCleanup(inner.close)
+        return inner
+
+    async def exchange(self, stream, count=4):
+        for index in range(count):
+            marker = ('fixture-'+str(index)).encode()
+            stream.write(marker)
+            await stream.drain()
+            self.assertEqual(await asyncio.wait_for(stream.readexactly(len(marker)),25),marker)
+
+    def state(self, role):
+        return self.presence.snapshot()[role]['state']
+
+    async def test_v3_class_and_direct_headers_observe_only_flowing_printer_tunnels(self):
+        phone = await self.monitor('iphone',v3=True)
+        pad = await self.monitor('ipad',v3=False)
+        self.assertEqual((self.state('iphone'),self.state('ipad')),('unreported','unreported'))
+        self.assertEqual(self.fleet_store.confirmed_tunnel_devices(), [])
+        await self.exchange(phone)
+        await self.exchange(pad)
+        self.assertEqual(self.fleet_store.confirmed_tunnel_devices(), ['ipad','iphone'])
+        self.assertEqual((self.state('iphone'),self.state('ipad')),('connected','connected'))
+        self.now += 31
+        self.assertEqual((self.state('iphone'),self.state('ipad')),('not_connected','not_connected'))
+        self.assertEqual(self.fleet_store.confirmed_tunnel_devices(), ['ipad','iphone'])
+        await self.exchange(pad)
+        self.assertEqual((self.state('iphone'),self.state('ipad')),('not_connected','connected'))
+        self.presence.observe('iphone',str(uuid.uuid4()))
+        phone.close()
+        pad.close()
+        for _ in range(30):
+            if self.state('ipad') == 'not_connected': break
+            await asyncio.sleep(.01)
+        self.assertEqual((self.state('iphone'),self.state('ipad')),('connected','not_connected'))
+
+    async def test_other_ports_and_legacy_negotiation_remain_unclassified(self):
+        for port in (322,9443):
+            monitor = await self.monitor('iphone',v3=True,port=port)
+            await self.exchange(monitor)
+            monitor.close()
+        for advertise,legacy in ((False,False),(True,True)):
+            monitor = await self.monitor('ipad',v3=True,advertise=advertise,legacy=legacy)
+            await self.exchange(monitor)
+            monitor.close()
+        self.assertEqual((self.state('iphone'),self.state('ipad')),('unreported','unreported'))
+        self.assertEqual(self.fleet_store.confirmed_tunnel_devices(), [])
+
+    async def test_retired_tunnel_cannot_clear_a_newer_tunnel_or_revive_itself(self):
+        session = str(uuid.uuid4())
+        old = self.presence.open_tunnel('ipad',session)
+        current = self.presence.open_tunnel('ipad',session)
+        self.presence.flowing(old)
+        self.presence.flowing(current)
+        self.presence.close_tunnel(old)
+        self.assertEqual(self.state('ipad'),'connected')
+        self.presence.close_tunnel(current)
+        self.presence.flowing(old)
+        self.assertEqual(self.state('ipad'),'not_connected')
+        for role, bad in (('ipad','broken'),('other',session),('iphone',session.upper())):
+            self.assertIsNone(self.presence.open_tunnel(role,bad))
+
+    async def test_fragmented_records_keep_only_payload_boundaries_and_excess_work_is_dropped(self):
+        from controller.remote_access import TLSRecordActivity
+        tracker = TLSRecordActivity()
+        handshake = bytes.fromhex('1603030003') + b'abc'
+        report = bytes.fromhex('1703030003') + b'xyz'
+        self.assertFalse(tracker.feed(handshake + report[:2]))
+        self.assertFalse(tracker.feed(report[2:-1]))
+        self.assertTrue(tracker.feed(report[-1:]))
+        self.assertTrue(tracker.feed(report + handshake))
+        self.assertFalse(tracker.feed(bytes.fromhex('1703030000') * 300))
+        self.assertFalse(tracker.feed(report))
 
 
 if __name__ == '__main__': unittest.main()

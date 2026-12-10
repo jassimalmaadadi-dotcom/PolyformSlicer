@@ -15,6 +15,7 @@ import time
 from controller.fresh_install import KIND, Runtime, read_private, require, digest, qualified_file
 from .service import ControllerService, load_config, KINDS, utc
 from .http_server import ControllerHTTPServer
+from .lan_print import RACK_MODELS
 from .supervised_server import start_lan_print
 from .report_stream import MacReportSubscriber, ReportStreamError
 from .motion_control import _unique
@@ -26,6 +27,36 @@ class NativeControllerService(ControllerService):
     # set once the installation is admitted.
     further_printers_path = None
     further_printers_store = None
+
+    printer_fleet = None
+
+    def configure_fleet(self, store, serial, address, name):
+        from controller.further_printers import PrinterFleet, primary_member
+        self.printer_fleet = PrinterFleet(store, primary_member(serial, address, name), self.session_id, self.clock)
+        self.mobile_connections.confirm_device = self.printer_fleet.confirm_device
+        try:
+            self.printer_fleet.bind_primary()
+        except (OSError, ValueError):
+            # The sealed primary controller stays available if the separate owner registry is damaged.
+            pass
+
+    def fleet_snapshot(self):
+        fleet = self.printer_fleet
+        if fleet is None:
+            return None
+        state = None
+        with self.lock:
+            sink = getattr(self, '_native_model_sink', None)
+            if (sink is not None and not sink.closed and sink.has_current_full and sink.printer is not None and
+                    sink.expected_sha == fleet.primary['id'] and sink.state_receipt is not None):
+                receipt = sink.state_receipt
+                if (0 <= self.clock() - receipt.received_uptime < 30 and
+                        0 <= self.wall() - receipt.received_at < 30):
+                    state = sink.printer['state']
+        try:
+            return fleet.snapshot(state)
+        except (OSError, ValueError, TypeError):
+            return None
 
     def status(self):
         result = super().status()
@@ -42,6 +73,15 @@ class NativeControllerService(ControllerService):
                 subscription, evidence = sink.model_status()
                 if subscription is not None: result['printer_model_subscription'] = subscription
                 if evidence is not None: result['printer_model_evidence'] = evidence
+                lane, jobs = result.get('lan_print'), self.lan_print
+                if (subscription is not None and lane is not None and jobs is not None and
+                        lane.get('printer_serial_sha256') == sink.expected_sha):
+                    version_model = jobs._a1_project_model()
+                    if version_model is not None:
+                        lane['a1_version_printer_type'] = version_model
+        fleet = self.fleet_snapshot()
+        if fleet is not None:
+            result['printer_fleet'] = fleet
         return result
 
 
@@ -52,6 +92,31 @@ def _finite_report_number(text):
     return value
 
 
+A1_MODELS = {'N1': 'Bambu Lab A1 mini', 'N2S': 'Bambu Lab A1'}
+
+
+def a1_version_model(info):
+    """Return (model code, claims A1 identity) from an authenticated version reply."""
+    if (type(info) is not dict or info.get('command') != 'get_version' or
+            info.get('result', 'success') != 'success' or type(info.get('module')) is not list):
+        return None, False
+    modules = info['module']
+    ota = [module for module in modules if type(module) is dict and module.get('name') == 'ota']
+    boards = [module for module in modules if type(module) is dict and module.get('name') == 'esp32']
+    projects = [module.get('project_name') for module in ota + boards if 'project_name' in module]
+    claims_a1 = (any(project in A1_MODELS for project in projects if type(project) is str) or
+                 any(module.get('product_name') in A1_MODELS.values() for module in ota))
+    if not claims_a1 or len(ota) != 1 or len(boards) != 1 or any(type(module) is not dict for module in modules):
+        return None, claims_a1
+    product = ota[0].get('product_name')
+    if boards[0].get('hw_ver') == 'AP05':
+        if product == A1_MODELS['N1'] and all(project == 'N1' for project in projects):
+            return 'N1', True
+        if projects == ['N2S', 'N2S'] and product in (None, A1_MODELS['N2S']):
+            return 'N2S', True
+    return None, True
+
+
 class NativeReportSink:
     """Authenticated status only. Never fabricates freshness from rereads."""
     def __init__(self, service, serial, session, expected_sha, camera=None, notifications=None):
@@ -59,10 +124,23 @@ class NativeReportSink:
         self.last_sequence = -1
         self.closed = False
         self.printer = None
+        self.state_receipt = None
         self.camera = camera
         self.notifications = notifications
         self.model_evidence = None
+        self.a1_version_code = None
+        self.a1_version_claimed = False
+        self.a1_version_rejected = False
+        self.explicit_model_code = None
+        self.a1_version_product = None
+        self.a1_product_changed = False
+        self.a1_identity_conflict = False
         self.has_current_full = False
+        self.rack_identity = None
+        self.rack_last_reported_model = None
+        self.rack_conflict = False
+        self.rack_full_uptime = None
+        self.rack_product = None
         self.model_subscribed_at = utc(time.time())
         with service.lock:
             service._native_model_sink = self
@@ -101,6 +179,7 @@ class NativeReportSink:
             self.service.worker={'id':'native-reports','seen':self.service.clock(),
                                  'capabilities':{key:False for key in KINDS},'printer':printer}
             self.printer=printer
+            self.state_receipt = receipt
         if self.notifications is not None:
             self.notifications.receive_shared_report(raw, receipt)
     def _observe_model(self, value, receipt):
@@ -108,28 +187,100 @@ class NativeReportSink:
             report = value.get('print', {})
             model = report.get('printer_type') if (type(report) is dict and report.get('command') == 'push_status' and 'result' not in report and type(report.get('msg', 0)) is int and report.get('msg', 0) in (0, 1)) else None
             info = value.get('info', {})
+            a1_code, claims_a1 = a1_version_model(info)
             product = None
-            if type(info) is dict and info.get('command') == 'get_version' and type(info.get('module')) is list:
+            if (type(info) is dict and info.get('command') == 'get_version' and
+                    info.get('result', 'success') == 'success' and type(info.get('module')) is list):
                 ota = [m for m in info['module'] if type(m) is dict and m.get('name') == 'ota']
                 if len(ota) == 1: product = ota[0].get('product_name')
             if not _text(model): model = None
             if not _text(product): product = None
-            if model is None and product is None: return
             with self.service.lock:
                 if self.closed or getattr(self.service, '_native_model_sink', None) is not self: return
+                self._observe_rack_identity(report, model, product, receipt)
+                if model is None and product is None and not claims_a1: return
                 restrictions = getattr(self.service, '_unqualified_model_serials', set())
-                if model in ('N10', 'N10-V2') or product == 'Bambu Lab H3C':
+                if model in RACK_MODELS or product in RACK_MODELS.values():
                     restrictions.add(self.expected_sha)
                     registry = getattr(self.service, 'model_restrictions', None)
                     if registry is not None: registry.remember(self.expected_sha)
                 self.service._unqualified_model_serials = restrictions
-                if self.model_evidence is not None and (self.model_evidence.get('printer_type') in ('N10', 'N10-V2') or self.model_evidence.get('product_name') == 'Bambu Lab H3C'): return
+                if self.model_evidence is not None and (
+                        self.model_evidence.get('printer_type') in RACK_MODELS or self.model_evidence.get('product_name') in RACK_MODELS.values()):
+                    # Keep the restriction while allowing a current exact
+                    # full report to corroborate an earlier product-only reply.
+                    if model not in RACK_MODELS or self.rack_model_status() != RACK_MODELS[model]:
+                        return
+                self._observe_a1_identity(model, product, a1_code, claims_a1)
+                if self.a1_identity_conflict:
+                    self.model_evidence = None
+                    return
+                if model is None and product is None: return
                 if model is None and self.model_evidence is not None and self.model_evidence.get('printer_type') is not None: return
                 self.model_evidence = {'session_id': self.session, 'printer_serial_sha256': self.expected_sha,
                     'printer_type': model, 'product_name': product, 'observed_at': utc(receipt.received_at),
                     '_received_at': receipt.received_at, '_received_uptime': receipt.received_uptime}
         except (ValueError, TypeError, OverflowError, AttributeError):
             with self.service.lock: self.model_evidence = None
+
+    def _observe_a1_identity(self, model, product, a1_code, claims_a1):
+        if claims_a1:
+            self.a1_version_claimed = True
+            if a1_code is None:
+                self.a1_version_rejected = True
+        if a1_code is not None:
+            if self.a1_version_code not in (None, a1_code):
+                self.a1_identity_conflict = True
+            self.a1_version_code = a1_code
+        if model is not None:
+            previous = self.explicit_model_code
+            if previous not in (None, model) and (previous in A1_MODELS or model in A1_MODELS):
+                self.a1_identity_conflict = True
+            self.explicit_model_code = model
+        if product is not None:
+            if self.a1_version_product not in (None, product):
+                self.a1_product_changed = True
+            self.a1_version_product = product
+        current = self.a1_version_code or self.explicit_model_code
+        if ((self.a1_version_code is not None and self.explicit_model_code not in (None, self.a1_version_code)) or
+                (current in A1_MODELS and (self.a1_product_changed or
+                 self.a1_version_product not in (None, A1_MODELS[current])))):
+            self.a1_identity_conflict = True
+
+    def a1_version_model_status(self):
+        """A project-only proof. Keep derived codes out of ordinary model evidence."""
+        if (not self.closed and not self.a1_identity_conflict and not self.a1_version_rejected and
+                self.explicit_model_code is None):
+            return self.a1_version_code
+        return None
+
+    def a1_project_requires_version_proof(self):
+        return self.a1_version_claimed and self.explicit_model_code is None
+
+    def _observe_rack_identity(self, report, code, product, receipt):
+        if product is not None:
+            if self.rack_product not in (None, product):
+                self.rack_conflict = True
+            self.rack_product = product
+        if (type(report) is not dict or report.get('command') != 'push_status'
+                or 'result' in report or type(report.get('msg', 0)) is not int or report.get('msg', 0) not in (0, 1)):
+            return
+        if 'printer_type' in report:
+            reported_model = RACK_MODELS.get(code, code)
+            if self.rack_last_reported_model is not None and reported_model != self.rack_last_reported_model:
+                self.rack_conflict = True
+            self.rack_last_reported_model = reported_model
+        if report.get('msg', 0) == 0 and 'gcode_state' in report:
+            model = RACK_MODELS.get(code)
+            if model is not None:
+                self.rack_identity = model
+            self.rack_full_uptime = receipt.received_uptime if model is not None else None
+
+    def rack_model_status(self):
+        if (self.closed or self.rack_conflict or self.rack_product not in (None, self.rack_identity)
+                or self.rack_full_uptime is None or not 0 <= self.service.clock() - self.rack_full_uptime <= 30):
+            return None
+        return self.rack_identity
 
     def model_status(self):
         if self.closed: return None, None
@@ -160,21 +311,50 @@ class NativeReports:
         self.camera=camera
         self.notifications=notifications
     def start(self):
-        def run():
-            from .motion_startup import REPORT_TRANSIENT_REASONS
-            failures=0
-            while not self.stop.is_set():
-                reason=None
-                try:
-                    self.subscriber.run_once(lambda session,sha:
-                        NativeReportSink(self.service, self.serial, session, sha, self.camera, self.notifications), cancel=self.stop)
-                    reason='report_stream_ended'
-                except ReportStreamError as error:reason=error.code
-                except Exception:return
-                if reason not in REPORT_TRANSIENT_REASONS and reason != 'report_credential_unavailable':return
-                if self.stop.wait((1,3,10,30)[min(failures,3)]):return
-                failures+=1
-        self.thread=threading.Thread(target=run,name='studio-native-reports',daemon=True);self.thread.start()
+        self.thread = threading.Thread(target=self._run, name='studio-native-reports', daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        from .motion_startup import REPORT_DIAGNOSTIC_REASONS, REPORT_RETRY_BACKOFF, REPORT_TRANSIENT_REASONS
+        # Sleep and an interrupted pipe can both invalidate the current receipt.
+        # The decoder has already retired that sink. Only a new authenticated
+        # subscription and its own full report can reestablish printer status.
+        retryable = REPORT_TRANSIENT_REASONS | {
+            'report_stream_stale', 'report_stream_truncated', 'report_credential_unavailable',
+        }
+        failures = 0
+        last_diagnostic = None
+        while not self.stop.is_set():
+            sink = None
+            def open_sink(session, serial_hash):
+                nonlocal sink
+                sink = NativeReportSink(self.service, self.serial, session, serial_hash,
+                                        self.camera, self.notifications)
+                return sink
+
+            started = time.monotonic()
+            try:
+                reason = self.subscriber.run_once(open_sink, cancel=self.stop)
+            except ReportStreamError as error:
+                reason = error.code
+            except Exception:
+                reason = 'report_source_unavailable'
+            if self.stop.is_set():
+                return
+            if reason not in REPORT_DIAGNOSTIC_REASONS:
+                reason = 'report_source_unavailable'
+            if sink is not None and sink.has_current_full and time.monotonic() - started >= REPORT_RETRY_BACKOFF[-1]:
+                failures = 0
+            delay = REPORT_RETRY_BACKOFF[min(failures, len(REPORT_RETRY_BACKOFF) - 1)] if reason in retryable else None
+            diagnostic = (reason, delay)
+            if diagnostic != last_diagnostic:
+                print(json.dumps({'event': 'native_printer_reader', 'code': reason,
+                                  'retry_after_seconds': delay}), file=sys.stderr, flush=True)
+                last_diagnostic = diagnostic
+            if delay is None or self.stop.wait(delay):
+                return
+            failures += 1
+
     def close(self):
         self.stop.set()
         if self.thread is not None:self.thread.join(timeout=10)
@@ -251,6 +431,12 @@ def main():
         service=NativeControllerService(manifest['state'],config['controller_id'])
         from controller import further_printers
         service.further_printers_path=Path(manifest['gateway']).parent/further_printers.NAME
+        primary = json.loads(read_private(args.manifest.parent/'setup-intent.json')).get('printer', {})
+        name = primary.get('name') if primary.get('serial') == worker['expectedPrinterSerial'] else None
+        from controller.remote_access import direct_tag_key
+        gateway_scope = direct_tag_key(json.loads(read_private(manifest['gateway']))['secret'])
+        service.configure_fleet(further_printers.FileStore(service.further_printers_path, gateway_scope),
+                               worker['expectedPrinterSerial'], worker['reports']['host'], name)
         jobs,link=start_lan_print(service,worker)
         start_native_notifications(service, args.manifest.parent, worker['expectedPrinterSerial'])
         server=ControllerHTTPServer((manifest['bind'],manifest['port']),service,config['bearer_token'],manifest['cert'],manifest['key'])

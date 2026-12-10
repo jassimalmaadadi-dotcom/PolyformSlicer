@@ -6,11 +6,23 @@ enum CompanionScreen: Equatable {
     case gettingReady(CompanionReadyProblem?)
     case code(CompanionCodeScreen)
     case settingUp, signingOut
-    case done(awayReady: Bool)
+    case done(awayReady: Bool, receiptConfirmed: Bool = true)
     case ready(CompanionReadyScreen)
     case finishingUpdate, updateNeedsAttention
 }
 enum CompanionReadyProblem: Equatable { case offline, relayBusy }
+
+enum CompanionMobileDevice: String, CaseIterable, Sendable {
+    case ipad = "iPad"
+    case iphone = "iPhone"
+
+    var pairTitle: String { "Pair " + rawValue }
+
+    var pairingInstructions: String {
+        let path = self == .ipad ? "Settings → Connection" : "Printer → Set up or Connection"
+        return "On your " + rawValue + ", open " + path + ". Choose Non-local connection or Pair a computer. For a new Mac, connect the printer on your mobile device first. Select this Mac and enter these six digits."
+    }
+}
 
 struct CompanionCodeScreen: Equatable {
     enum Line: Equatable {
@@ -28,15 +40,13 @@ struct CompanionCodeScreen: Equatable {
         case paused(guessing: Bool)
         /// After "Show a code", until the wait is over.
         case waiting
-        /// The server consumed this code; no QR/manual code remains on screen.
+        /// The server consumed this code; no digits remain on screen.
         case claimed
     }
     var line: Line
     var digits: String?
     var firstSetup: Bool
-    var scanPayload: StudioPairingScanPayload? = nil
-    /// Inert QA snapshots only: never set by the live pairing flow.
-    var scanPreview = false
+    var device: CompanionMobileDevice? = nil
 }
 
 struct CompanionReadyScreen: Equatable {
@@ -45,8 +55,103 @@ struct CompanionReadyScreen: Equatable {
     var serialSuffix: String
     var keepAwake: Bool
 }
-enum CompanionServiceStatus: Equatable, Sendable {
-    case working, printerUnreachable, awayOff, serviceUnavailable
+struct CompanionServiceStatus: Equatable, Sendable {
+    enum Printer: Equatable, Sendable { case receivingUpdates, waitingForUpdate, unknown }
+    enum Relay: Equatable, Sendable { case connected, disconnected, unknown }
+
+    enum Mobile: String, Equatable, Sendable {
+        case connected
+        case disconnected = "not_connected"
+        case unreported
+        case unavailable
+    }
+
+    struct Fleet: Equatable, Sendable {
+        struct Member: Equatable, Sendable {
+            enum State: String, Sendable {
+                case idle, preparing, printing, paused, finished, failed, connected, offline, unknown
+
+                var title: String {
+                    self == .unknown ? "Status unknown" : rawValue.capitalized
+                }
+            }
+
+            let id: String
+            let name: String
+            let host: String
+            var state: State
+        }
+
+        struct Device: Equatable, Sendable {
+            let kind: CompanionMobileDevice
+            let sessionID: UUID
+            let selectedPrinterID: String?
+        }
+
+        var printers: [Member]
+        var devices: [Device]
+        var lastKnown = false
+
+        /// Names stay useful when the local controller stops responding. Its live
+        /// observations and selections are valid only for a successful status read.
+        var withoutLiveStatus: Fleet {
+            Fleet(printers: printers.map { printer in
+                var member = printer
+                member.state = .unknown
+                return member
+            }, devices: [], lastKnown: true)
+        }
+
+        func selectionLabel(for device: Device) -> String {
+            guard let id = device.selectedPrinterID else { return "No printer selected" }
+            guard let printer = printers.first(where: { $0.id == id }) else { return "Selection unavailable" }
+            let sameName = printers.filter { $0.name.localizedCaseInsensitiveCompare(printer.name) == .orderedSame }
+            return sameName.count > 1 ? printer.name + " · " + printer.host : printer.name
+        }
+    }
+
+    let printer: Printer
+    let relay: Relay
+    var ipad: Mobile = .unavailable
+    var iphone: Mobile = .unavailable
+    var fleet: Fleet?
+
+    /// A class is known only after an authenticated device used this credential
+    /// generation. The class chosen on the setup screen is an instruction choice.
+    var pairedDevices: Set<CompanionMobileDevice> = []
+    var pairingHistoryComplete = false
+
+    enum DeviceRow: Equatable {
+        case connected, pairedOffline, pairedUnavailable, checkApp, unavailable, notPaired
+
+        var title: String {
+            switch self {
+            case .connected: return CompanionWords.connected
+            case .pairedOffline: return "Paired · Offline"
+            case .pairedUnavailable: return "Paired · Status unavailable"
+            case .checkApp: return "Open app to check"
+            case .unavailable: return "Status unavailable"
+            case .notPaired: return "Not paired"
+            }
+        }
+    }
+
+    func row(for device: CompanionMobileDevice) -> DeviceRow {
+        switch connection(to: device) {
+        case .connected: return .connected
+        case .disconnected: return .pairedOffline
+        case .unreported:
+            if pairedDevices.contains(device) { return .pairedOffline }
+            return pairingHistoryComplete ? .notPaired : .checkApp
+        case .unavailable:
+            if pairedDevices.contains(device) { return .pairedUnavailable }
+            return pairingHistoryComplete ? .notPaired : .unavailable
+        }
+    }
+
+    func connection(to device: CompanionMobileDevice) -> Mobile {
+        device == .ipad ? ipad : iphone
+    }
 }
 
 /// What is on disk now (read only; the flow never writes it directly).
@@ -133,6 +238,8 @@ extension StudioPairingServerV3: CompanionPairingServing {}
     /// M8: the screen asks for pairing (code unreadable, route gone, signed out).
     private var asksToPair = false
     private var firstSetup = false
+    private var pairingDevice: CompanionMobileDevice?
+    private(set) var pairingAnotherDevice = false
     /// Failed codes since the last human action (window open, click).
     private var failedCodes = 0
     private var pauses = 0
@@ -243,13 +350,38 @@ extension StudioPairingServerV3: CompanionPairingServing {}
         if case var .ready(model) = screen { model.keepAwake = value; screen = .ready(model) }
     }
 
-    func pairADevice() {
-        guard !busy else { return }
+    func pairADevice(_ device: CompanionMobileDevice? = nil) {
+        guard !busy, !closed else { return }
         switch screen {
-        case .ready, .done:
-            failedCodes = 0; untriedSince = nil
-            requestCode()
-        default: break
+        case let .ready(model):
+            if let device, model.status.connection(to: device) == .connected { return }
+        case .done: break
+        case var .code(model) where model.firstSetup && model.digits != nil:
+            // A first-time Mac already has a live offer. Choosing instructions keeps that code.
+            pairingDevice = device
+            model.device = device
+            screen = .code(model)
+            return
+        default: return
+        }
+        pairingAnotherDevice = true
+        pairingDevice = device
+        failedCodes = 0; untriedSince = nil
+        requestCode()
+    }
+
+    func cancelDevicePairing() {
+        guard !busy, !closed, case var .code(model) = screen, model.device != nil || pairingAnotherDevice, model.line != .claimed else { return }
+        pairingDevice = nil
+        pairingAnotherDevice = false
+        if model.firstSetup {
+            model.device = nil
+            screen = .code(model)
+        } else {
+            generation += 1
+            stopServer()
+            screen = .gettingReady(nil)
+            Task { await showReady() }
         }
     }
 
@@ -264,8 +396,9 @@ extension StudioPairingServerV3: CompanionPairingServing {}
     private func requestCode() {
         // Invalidate in-flight status checks before deferring the listener startup.
         generation += 1
-        screen = .code(.init(line: .starting, digits: nil, firstSetup: firstSetup))
-        Task { await showCode() }
+        screen = .code(.init(line: .starting, digits: nil, firstSetup: firstSetup, device: pairingDevice))
+        let mine = generation
+        Task { if mine == generation { await showCode() } }
     }
 
     /// "Show a code" after a pause: after the growing wait when wrong codes caused it.
@@ -274,11 +407,12 @@ extension StudioPairingServerV3: CompanionPairingServing {}
         failedCodes = 0; untriedSince = nil
         guard guessing else { requestCode(); return }
         let wait = Self.pauseWaits[min(pauses - 1, Self.pauseWaits.count - 1)]
-        screen = .code(.init(line: .waiting, digits: nil, firstSetup: firstSetup))
+        screen = .code(.init(line: .waiting, digits: nil, firstSetup: firstSetup, device: pairingDevice))
         note("wait \(Int(wait))")
+        let mine = generation
         Task {
             await env.sleep(wait)
-            await showCode()
+            if mine == generation { await showCode() }
         }
     }
 
@@ -291,7 +425,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
         generation += 1
         let mine = generation
         stopServer()
-        screen = .code(.init(line: .starting, digits: nil, firstSetup: firstSetup))
+        screen = .code(.init(line: .starting, digits: nil, firstSetup: firstSetup, device: pairingDevice))
         guard let pin = certificatePin else { await evaluate(); return }
         if untriedSince == nil { untriedSince = env.now() }
         let server = env.makeServer(); self.server = server
@@ -308,15 +442,15 @@ extension StudioPairingServerV3: CompanionPairingServing {}
                 })
             guard mine == generation else { server.cancel(); return }
             guard let digits = CompanionPairingCode.display(session.sixDigitCode),
-                  let scan = StudioPairingScanPayload(sessionID: session.sessionID, code: session.sixDigitCode) else {
+                  StudioPairingV3.validSessionID(session.sessionID) else {
                 server.cancel()
-                screen = .code(.init(line: .networkUnavailable, digits: nil, firstSetup: firstSetup))
+                screen = .code(.init(line: .networkUnavailable, digits: nil, firstSetup: firstSetup, device: pairingDevice))
                 return
             }
             // A fast client can claim the offer as soon as Bonjour advertises it.
             if case let .code(model) = screen, model.line == .claimed { return }
             if screen == .settingUp { return }
-            screen = .code(.init(line: shownLine, digits: digits, firstSetup: firstSetup, scanPayload: scan))
+            screen = .code(.init(line: shownLine, digits: digits, firstSetup: firstSetup, device: pairingDevice))
         } catch {
             guard mine == generation else { return }
             showNetworkFailure()
@@ -330,7 +464,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
 
     private func showNetworkFailure() {
         if case let .code(model) = screen, model.line == .needsNetwork { return }
-        screen = .code(.init(line: .networkUnavailable, digits: nil, firstSetup: firstSetup))
+        screen = .code(.init(line: .networkUnavailable, digits: nil, firstSetup: firstSetup, device: pairingDevice))
     }
 
     private func stopServer() {
@@ -343,7 +477,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
         generation += 1
         stopServer()
         task?.cancel()
-        if case .code = screen { screen = .code(.init(line: .starting, digits: nil, firstSetup: firstSetup)) }
+        if case .code = screen { screen = .code(.init(line: .starting, digits: nil, firstSetup: firstSetup, device: pairingDevice)) }
     }
 
     private func serverEvent(_ event: StudioPairingServerV3.Event, generation mine: Int) {
@@ -353,10 +487,10 @@ extension StudioPairingServerV3: CompanionPairingServing {}
         case .claimed:
             // The authenticated exchange continues; remove only the consumed display material.
             if case var .code(model) = screen {
-                model.scanPayload = nil; model.digits = nil; model.line = .claimed; screen = .code(model)
+                model.digits = nil; model.line = .claimed; screen = .code(model)
             }
         case .localNetworkDenied:
-            screen = .code(.init(line: .needsNetwork, digits: nil, firstSetup: firstSetup))
+            screen = .code(.init(line: .needsNetwork, digits: nil, firstSetup: firstSetup, device: pairingDevice))
         case .settingUp:
             screen = .settingUp
         case let .finished(outcome):
@@ -373,14 +507,16 @@ extension StudioPairingServerV3: CompanionPairingServing {}
             if lastReplySucceeded {
                 failedCodes = 0; pauses = 0; untriedSince = nil; asksToPair = false
                 firstSetup = false
-                screen = .done(awayReady: lastAwayReady)
+                pairingAnotherDevice = false
+                pairingDevice = nil
+                screen = .done(awayReady: lastAwayReady, receiptConfirmed: outcome == .received)
             } else { Task { await afterFailure() } }
         case .sentFailure, .broken:
             // A failure behind a correct code does not count toward the guessing limits.
             Task { await afterFailure() }
         case .expired(tried: false):
             if let since = untriedSince, env.now().timeIntervalSince(since) >= Self.untriedLimit {
-                screen = .code(.init(line: .paused(guessing: false), digits: nil, firstSetup: firstSetup))
+                screen = .code(.init(line: .paused(guessing: false), digits: nil, firstSetup: firstSetup, device: pairingDevice))
             } else { requestCode() }
         case .expired(tried: true), .usedUp, .unavailable(tried: true):
             // A code that stopped being visible after wrong tries is a failed code too (review protocol #1).
@@ -394,11 +530,11 @@ extension StudioPairingServerV3: CompanionPairingServing {}
         failedCodes += 1; untriedSince = nil
         if failedCodes >= 2 {
             pauses += 1
-            screen = .code(.init(line: .paused(guessing: true), digits: nil, firstSetup: firstSetup))
+            screen = .code(.init(line: .paused(guessing: true), digits: nil, firstSetup: firstSetup, device: pairingDevice))
         } else {
-            screen = .code(.init(line: .waiting, digits: nil, firstSetup: firstSetup))
+            screen = .code(.init(line: .waiting, digits: nil, firstSetup: firstSetup, device: pairingDevice))
+            let mine = generation
             Task {
-                let mine = self.generation
                 await env.sleep(Self.firstWait)
                 guard mine == self.generation else { return }
                 await showCode()
@@ -599,6 +735,8 @@ extension StudioPairingServerV3: CompanionPairingServing {}
             return false
         }
         note("signed_out")
+        pairingAnotherDevice = false
+        pairingDevice = nil
         asksToPair = true; failedCodes = 0; untriedSince = nil
         await showCode()
         return true
@@ -614,7 +752,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
             name.append(character)
         }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Studio Mac" : trimmed
+        return trimmed.isEmpty ? "Polyform Slicer Companion" : trimmed
     }
 }
 
@@ -624,7 +762,7 @@ extension StudioPairingV3 {
 
 /// Every word the Mac window shows (§1.3-§1.4). Plain English, no technical terms.
 enum CompanionWords {
-    static let appName = "PolyformSlicer Companion"
+    static let appName = "Polyform Slicer Companion"
     static let wrongPlace = "Move \(appName) to your Applications folder, then open it again."
     static let anotherCopy = "Another copy of \(appName) is set up on this Mac. Open that one instead."
     static let olderCompanion = "This Mac has an existing Companion setup. Open that copy to use your saved pairing."
@@ -635,14 +773,12 @@ enum CompanionWords {
     static let pairHeading = "Pair your iPhone or iPad"
     static let pairAgain = "Pair your device again"
     static let tryAgain = "Try pairing again"
-    static let typeCode = "In PolyformSlicer, choose Pair your Mac and enter this code."
-    static let scanCode = "Or tap Scan your Mac"
-    static let manualCode = "Six-digit code"
+    static let typeCode = "For a new Mac, connect your printer in Polyform Slicer first. Select this Mac and enter the six digits."
     static let startingCode = "Getting a pairing code…"
     static let pairing = "Pairing with your device…"
     static let sameWiFi = "Keep your Mac and mobile device on the same local network."
     static let allowPrompt = "If macOS asks for Local Network access, click Allow."
-    static let needsNetwork = "Allow Local Network access for PolyformSlicer Companion in System Settings."
+    static let needsNetwork = "Allow Local Network access for Polyform Slicer Companion in System Settings."
     static let networkUnavailable = "Pairing couldn’t start. Connect this Mac to your local network, then try again."
     static let openSettings = "Open System Settings"
     static let tryAgainAction = "Try Again"
@@ -657,15 +793,26 @@ enum CompanionWords {
     static let worksAtHome = "You can connect through this Mac on your local network."
     static let keepOn = "Keep this Mac awake and connected. Keep Mac laptops open and plugged in."
     static let awayLater = "Non-local access is currently unavailable."
-    static let done = "Done"
+    static let finishSetup = "Finish setup"
+    static let backgroundService = "You can close this window. Companion will keep running in the background."
+    static let reopenStatus = "To check the connection, reopen Polyform Slicer Companion from Applications."
     static let pairADevice = "Pair a device"
-    static let localAccess = "Local access"
-    static let nonLocalAccess = "Non-local access"
-    static let available = "Available"
-    static let unavailable = "Unavailable"
-    static let connectPrinter = "Check that your printer is on and connected to the same network as this Mac."
+    static let printerUpdates = "Printer updates"
+    static let nonLocalService = "Non-local access"
+    static let serviceReady = "Ready"
+    static let serviceNotReady = "Not ready"
+    static let connectionDetails = "Connection details"
+    static let receiving = "Receiving"
+    static let waitingForUpdate = "Waiting for update"
+    static let connected = "Connected"
+    static let disconnected = "Not connected"
+    static let unconfirmed = "Not confirmed"
+    static let directConnection = "Waiting for a printer update on this Mac."
+    static let deviceConnections = "Connections to this Mac"
+    static let presenceUnavailable = "Unavailable"
     static let connectMac = "Check this Mac’s internet connection for non-local access."
-    static let checkService = "Quit and reopen the Companion to reconnect the service."
+    static let checkService = "This Mac couldn’t check its Companion service. Try again in a moment."
+    static let waitingForService = "Waiting for this Mac to report its non-local connection."
     static let checkStatus = "Check Again"
     static let keepAwake = "Keep this Mac awake while plugged in"
     static let finishingUpdate = "Finishing an update…"
@@ -681,10 +828,11 @@ enum CompanionWords {
 
     static var all: [String] {
         [appName, wrongPlace, anotherCopy, olderCompanion, quit, gettingReady, offline, relayBusy, pairHeading, pairAgain, tryAgain, typeCode,
-         scanCode, manualCode, startingCode, pairing, sameWiFi, allowPrompt, needsNetwork, networkUnavailable, openSettings, tryAgainAction,
+         startingCode, pairing, sameWiFi, allowPrompt, needsNetwork, networkUnavailable, openSettings, tryAgainAction,
          paused, tooManyWrong, newCodeSoon, showCode, settingUp, keepOpen, allSet, worksEverywhere, worksAtHome, keepOn, awayLater,
-         done, pairADevice, localAccess, nonLocalAccess, available, unavailable, connectPrinter,
-         connectMac, checkService, checkStatus, keepAwake, finishingUpdate, updateNeedsAttention, tryUpdate,
+         finishSetup, backgroundService, reopenStatus, pairADevice, printerUpdates, nonLocalService, deviceConnections, presenceUnavailable, serviceReady, serviceNotReady, connectionDetails,
+         receiving, waitingForUpdate, connected, disconnected, unconfirmed, directConnection,
+         connectMac, checkService, waitingForService, checkStatus, keepAwake, finishingUpdate, updateNeedsAttention, tryUpdate,
          signOutMenu, signOutTitle, signOutMessage, signOutFailure, signOut, signingOut, cancel]
     }
 }

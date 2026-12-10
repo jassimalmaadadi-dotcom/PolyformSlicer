@@ -41,7 +41,7 @@ import subprocess
 import threading
 import time
 from .companion_update import LaunchAgentServices, atomic
-from .fresh_install import (LABEL, REMOTE_LABEL, UPDATE_LABEL, SetupError, canonical, digest, read_private, require)
+from .fresh_install import (LABEL, REMOTE_LABEL, UPDATE_LABEL, FreshInstaller, SetupError, canonical, digest, read_private, require)
 
 LABELS = (LABEL, REMOTE_LABEL)
 OPERATIONS = ('update', 'retarget', 'reroute')
@@ -257,15 +257,18 @@ class Transaction:
                 self.restore(journal, undo=restore)
                 raise SetupError(('update' if journal['operation'] == 'update' else journal['operation']) + '_failed_previous_restored') from None
 
-    def restore(self, journal, *, undo=lambda journal: None):
+    def restore(self, journal, *, undo=lambda journal: None, after_records=lambda: None):
         # Also the path of `fresh_update recover`, which the window runs with a deadline too.
         with self.exclusive(), termination_deferred():
             self.write(journal, 'rolling_back')
             self.stop_services()
             undo(journal)
+            agent_paths = {self.launch_agents/(label + '.plist') for label in (*LABELS, UPDATE_LABEL)}
             for path, change in journal['records'].items():
-                require(read_private(path, 1 << 26).hex() in (change['before'], change['after']), 'foreign_configuration_changed')
+                raw = FreshInstaller._agent_bytes(Path(path)) if Path(path) in agent_paths else read_private(path, 1 << 26)
+                require(raw.hex() in (change['before'], change['after']), 'foreign_configuration_changed')
                 atomic(path, bytes.fromhex(change['before']))
+            after_records()
             self.start_services()
             require(self.services.healthy({label: journal['previous_build'] for label in LABELS},
                                           journal.get('rollback_health', journal['health'])), 'rollback_health_failed')

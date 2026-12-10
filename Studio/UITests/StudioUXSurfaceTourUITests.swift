@@ -9,7 +9,7 @@ import UIKit
     private var documentHistoryPopupContext: PopupEvidence {
         .labels(["New project", "Open project…", "Open recent", "Import model…", "Open G-code…",
                  "Open sample project", "Calibration…", "Save", "Save project copy…",
-                 "Project history…", "Export", "Print plate…", "About PolyformSlicer"])
+                 "Project history…", "Export", "Print plate…", "About Polyform Slicer"])
     }
     private func launch(device: String? = nil, grouping: Bool = false, large: Bool = false, surface: String? = nil, light: Bool = false, dropdownLongStream: Bool = false, withCube: Bool = false, sampled: Bool = false, emptyProject: Bool = false, deferGroupingReady: Bool = false) throws -> XCUIApplication {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["STUDIO_QA_TOUR"] == "1", "Use the isolated visual capture runner")
@@ -309,10 +309,7 @@ import UIKit
         if manualFallback.exists {
             tap("connection.manualFallback", app)
         } else if !host.exists {
-            let setup = element("connection.tab", app)
-            let manual = setup.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Manual")).firstMatch
-            XCTAssertTrue(manual.waitForExistence(timeout: 5))
-            manual.tap()
+            tap("connection.editPrinter", app)
         }
         XCTAssertTrue(host.waitForExistence(timeout: 10))
         stop("away-light-printer-setup", app)

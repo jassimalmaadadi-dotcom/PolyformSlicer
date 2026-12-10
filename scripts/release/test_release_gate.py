@@ -70,7 +70,9 @@ class ReleaseGateTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as directory, patch.object(builder.platform, "system", return_value="Darwin"), \
                 patch.object(builder.platform, "machine", return_value="arm64"), \
-                patch.object(builder, "verify_upstream"), patch.object(builder, "command") as command, \
+                patch.object(builder, "verify_upstream"), patch.object(builder, "verify_p3c_profile_source") as profile_preflight, \
+                patch.dict(builder.os.environ, {"STUDIO_P3C_PROFILE_SOURCE": str(Path(directory) / "p3c-profiles")}), \
+                patch.object(builder, "command") as command, \
                 patch.object(builder.subprocess, "run", return_value=subprocess.CompletedProcess(
                     [], 1, "", "Studio: code object is not signed at all")) as signing_metadata:
             root = Path(directory).resolve()
@@ -92,6 +94,8 @@ class ReleaseGateTests(unittest.TestCase):
                     calls = [entry.args for entry in command.call_args_list]
                     self.assertEqual(calls[1][0], "xcodebuild")
                     self.assertIn("CODE_SIGNING_ALLOWED=NO", calls[1])
+                    self.assertIn(f"STUDIO_P3C_PROFILE_SOURCE={root / 'p3c-profiles'}", calls[1])
+                    profile_preflight.assert_called_with(root / "p3c-profiles")
                     self.assertEqual(calls[2:], [("xcrun", "--sdk", sdk, "strip", "-S", "-T", executable)] if should_strip else [])
                     self.assertEqual(signing_metadata.call_count, int(should_strip))
 

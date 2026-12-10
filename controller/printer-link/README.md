@@ -43,6 +43,8 @@ org.polyform.Studio.ControllerPrinterLink`, then `codesign --verify --deep
 
 ## Polyform Slicer Companion v0.1 Beta
 
+For an existing installation using the former default app filename, apply the signed release bundle with its distributed name, `Polyform Slicer Companion.app`, using the Companion updater. The updater moves the installed app to the new name and rebinds the launch agents and saved setup in one recoverable transaction. Custom installation names retain their path.
+
 Design: `companion-mom-easy-20261114/DESIGN.md` (owner notes). Opening the app
 in `/Applications` or `~/Applications` gets an identity and its own relay route
 by itself (`fresh_install --action prepare-identity`, `CompanionRelayEnrollment`)
@@ -241,7 +243,7 @@ No Keychain item, printer connection or print runtime is used.
 
 After the final helper is placed and signed, the owner may open that exact
 app normally (no arguments), or launch it with **only** `--enroll-credential`.
-The app is named **Studio Mac Print Sender**. A native dialog asks for the paired
+The app is named **Polyform Slicer Companion**. A native dialog asks for the paired
 printer's serial and access code twice using secure fields. Secrets are never
 arguments, environment values, files or logs. The helper creates its own
 `org.polyform.Studio.controller-print` generic-password item under the serial
@@ -261,3 +263,34 @@ Activation and a later separately authorized real print remain distinct steps.
 The temporary UI/Data
 buffers are cleared on exit, but Swift/AppKit may retain copies until released;
 this is not a promise of complete process-memory zeroization.
+
+## Customer release packaging
+
+Build the reviewed PrinterOpenSSL framework with `python3 scripts/build-printer-openssl.py --jobs 1` from the source root. Set `STUDIO_RELAY_HOST` to your public deployment hostname. Run `controller/printer-link/build.sh` with `STUDIO_PRINTER_LINK_CONFIGURATION=release` and fresh absolute `STUDIO_PRINTER_LINK_APP_OUTPUT` and `STUDIO_PRINTER_LINK_SCRATCH` paths. The app output must end in `StudioPrinterLink.app`.
+
+Build 23 uses a relocatable Apple silicon CPython 3.13.18 runtime with OpenSSL 3.5.9 and the wheels pinned in `controller/requirements-macos-runtime.txt`. The interpreter resides at `bin/python3.13` below the runtime root. The stage checks exercise the relocated standard library, package imports and dynamic-library dependencies. Run these commands from the repository root, supplying the paths and Developer ID identity for your build.
+
+~~~sh
+python3.12 controller/printer-link/package_release.py --app "$STUDIO_PRINTER_LINK_APP_OUTPUT" \
+  --python-payload "$COMPANION_PYTHON_PAYLOAD" --identity "$DEVELOPER_ID_APPLICATION" \
+  --team "$DEVELOPER_TEAM_ID" --output "$COMPANION_RELEASE_OUTPUT"
+xcrun notarytool submit "$COMPANION_RELEASE_OUTPUT/notarization-input.zip" \
+  --keychain-profile "$NOTARY_PROFILE" --wait
+~~~
+
+After Apple accepts the submission, staple the ticket to the signed app, archive it, then extract and verify the customer copy. Run these commands with a new extraction directory.
+
+~~~sh
+companion_app="$COMPANION_RELEASE_OUTPUT/staged/Polyform Slicer Companion.app"
+download="$COMPANION_RELEASE_OUTPUT/Polyform-Slicer-Companion-macOS-arm64-build26.zip"
+xcrun stapler staple "$companion_app"
+ditto -c -k --norsrc --keepParent "$companion_app" "$download"
+ditto -x -k "$download" "$COMPANION_RELEASE_OUTPUT/verify"
+extracted="$COMPANION_RELEASE_OUTPUT/verify/Polyform Slicer Companion.app"
+xcrun stapler validate "$extracted"
+codesign --verify --deep --strict "$extracted"
+spctl --assess --type execute --verbose=4 "$extracted"
+"$extracted/Contents/MacOS/studio-printer-link" --check-installation
+~~~
+
+The notarization service needs the exact signed package. An Xcode export that re-signs the runtime binaries changes the file hashes in the sealed manifest. Build 23 uses Xcode to submit the unchanged signed ZIP as a nested payload, then validated the ticket on the extracted customer app.

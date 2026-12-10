@@ -18,6 +18,12 @@ inline constexpr const char* source_sha = "56a57d00a591360cf41bf21383915ee5bf357
 std::string resolve_printer_model_id(const Slic3r::VendorMap& vendors,
                                     const Slic3r::DynamicPrintConfig& effective);
 
+struct PlatePreviewVariants {
+    Slic3r::ThumbnailData no_light;
+    Slic3r::ThumbnailData top;
+    Slic3r::ThumbnailData pick;
+};
+
 struct RevisionThumbnail {
     std::uint64_t revision = 0;
     // One label for every printable model instance, in model/instance order.
@@ -26,6 +32,7 @@ struct RevisionThumbnail {
     // revision's geometry/material map. Export converts to upstream bottom-up.
     Slic3r::ThumbnailData rgba;
     bool from_sliced_sections = false;
+    PlatePreviewVariants variants;
 };
 
 struct CompletedSlice {
@@ -58,6 +65,7 @@ struct CapturedPlate {
     Slic3r::PlateData plate;
     Slic3r::PlateBBoxData bounds{};
     nlohmann::json manifest;
+    PlatePreviewVariants variants;
 };
 
 struct Request {

@@ -114,6 +114,7 @@ final class PrinterSession {
     private var pending: [String: String] = [:]
     private var commandSequence: UInt64
     private var querySequence: UInt64 = 0
+    private var a1VersionSequence: String?
 
     static let connectionSeconds = 25.0
     static let authenticationSeconds = 15.0
@@ -160,6 +161,19 @@ final class PrinterSession {
         querySequence += 2
         lastStatusRequest = clock()
         send(pushall)
+        return phase == .subscribed
+    }
+
+    /// The fixed read-only version query, scoped to the current project
+    /// check and this authenticated command subscription.
+    func requestA1Version() -> Bool {
+        guard phase == .subscribed, querySequence < UInt64.max,
+              let packet = try? StudioMQTTCodec.versionReadQuery(serial: serial, sequence: querySequence),
+              packet.count <= 64 * 1024 - pendingBytes else { return false }
+        a1VersionSequence = String(querySequence)
+        querySequence += 1
+        report.requestA1Version()
+        send(packet)
         return phase == .subscribed
     }
 
@@ -272,8 +286,15 @@ final class PrinterSession {
     }
 
     private func message(_ data: Data, at receipt: Double) {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let print = object["print"] as? [String: Any], let command = print["command"] as? String else { return }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if let expected = a1VersionSequence, let info = object["info"] as? [String: Any],
+           info["command"] as? String == "get_version",
+           (info["sequence_id"] as? String ?? LinkJSON.int(info["sequence_id"]).map(String.init)) == expected {
+            a1VersionSequence = nil
+            report.observeA1Version(info)
+            delegate?.sessionReported(self)
+        }
+        guard let print = object["print"] as? [String: Any], let command = print["command"] as? String else { return }
         // A reply to one of our commands is consumed before status handling
         // (StudioDeviceStore.consumeCommandReply): same ID and same command.
         if !pending.isEmpty, StudioMQTTCodec.printerCommands.contains(command) {

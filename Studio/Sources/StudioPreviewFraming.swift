@@ -92,9 +92,7 @@ enum StudioPreviewFraming {
             // A sphere wastes most of the canvas for a flat or long part. Fit
             // its eight projected corners at the actual orbit instead. This
             // retains every toolpath and reserves 12% for breathing room.
-            let towardEye = SIMD3<Float>(cos(yaw) * cos(pitch), sin(yaw) * cos(pitch), sin(pitch))
-            let right = SIMD3<Float>(-sin(yaw), cos(yaw), 0)
-            let up = simd_cross(towardEye, right)
+            let (towardEye, right, up) = StudioViewportNavigation.orbitBasis(yaw: yaw, pitch: pitch)
             let verticalLimit = tan(vertical) * 0.88
             let horizontalLimit = tan(horizontal) * 0.88
             var projectedDistance: Float = 2

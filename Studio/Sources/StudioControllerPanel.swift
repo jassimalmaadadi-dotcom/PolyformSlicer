@@ -149,7 +149,7 @@ struct StudioControllerPanel: View {
                         Section(store.attempt?.request.kind == .print ? "Print progress" : "Checking the plate") {
                             Text(store.attempt?.request.kind == .print
                                  ? "This request is being tracked. Do not resend it."
-                                 : "Studio is checking the existing request. The plate will not be sent again.").font(.footnote)
+                                 : "Polyform Slicer is checking the existing request. The plate will not be sent again.").font(.footnote)
                             if store.attempt?.request.kind == .preparePrint, store.attempt?.job?.state == .uncertain {
                                 Button("Inspect existing preparation") { Task { await store.inspectPreparation() } }
                                     .disabled(!store.canInspectPreparation).accessibilityIdentifier("controller.inspectPreparation")
@@ -281,7 +281,7 @@ struct StudioControllerPanel: View {
                     certificate = data; certificateName = url.lastPathComponent
                 }
                 configurationError = nil
-            } catch { configurationError = importsPairing ? "The pairing file could not be verified. Import the file made by Studio Companion on your computer." : StudioControllerError.invalidCertificate.localizedDescription }
+            } catch { configurationError = importsPairing ? "The pairing file could not be verified. Import the file made by Polyform Slicer Companion on your computer." : StudioControllerError.invalidCertificate.localizedDescription }
         }
         .confirmationDialog("Send this action to the selected printer?", isPresented: $confirmsAction, titleVisibility: .visible) {
             Button("Send action") { if let pendingIntent { Task { await store.send(pendingIntent) } } }
@@ -299,7 +299,7 @@ struct StudioControllerPanel: View {
                             .frame(minHeight: 44).contentShape(Rectangle())
                     }
                         .buttonStyle(.borderless).accessibilityIdentifier("controller.importPairing")
-                    Text("Studio connects as soon as the file checks out. Keep the file private; it contains your computer's token.")
+                    Text("Polyform Slicer connects as soon as the file checks out. Keep the file private; it contains your computer's token.")
                         .font(.footnote).foregroundStyle(StudioColor.textSecondary)
                     Text("Or enter the details manually").font(.footnote.weight(.semibold)).foregroundStyle(StudioColor.textSecondary)
                     VStack(alignment: .leading, spacing: StudioSpace.x4) {
@@ -332,7 +332,7 @@ struct StudioControllerPanel: View {
                     if let instanceID = store.clientInstanceID {
                         LabeledContent("App pairing ID", value: instanceID.uuidString.lowercased())
                             .textSelection(.enabled).accessibilityIdentifier("controller.clientInstanceID")
-                        Text("Made by this app and saved on this iPad. Add this ID to Studio Companion on your computer before printing through it.")
+                        Text("Made by this app and saved on this iPad. Add this ID to Polyform Slicer Companion on your computer before printing through it.")
                             .font(.footnote).foregroundStyle(StudioColor.textSecondary)
                     } else { Text("App pairing ID could not be saved. Supervised printing is unavailable.").font(.footnote) }
                     VStack(alignment: .leading, spacing: 8) {
@@ -1447,7 +1447,7 @@ struct StudioControllerPanel: View {
     private var connectionMessage: String? {
         guard store.phase == .unavailable else { return nil }
         if displayedMessage == StudioControllerError.unavailable.localizedDescription {
-            return "Can't reach your computer. Check it's awake and Studio is running on it, then try again."
+            return "Can't reach your computer. Check it's awake and Polyform Slicer Companion is running on it, then try again."
         }
         return displayedMessage
     }

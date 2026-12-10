@@ -63,8 +63,8 @@ targets:
         # slicer in landscape; an iPhone gets the printer app in portrait
         # (StudioPhoneRoot) and never starts the slicer engine.
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: 1.1.0
-        CURRENT_PROJECT_VERSION: 124.59
+        MARKETING_VERSION: 1.1.2
+        CURRENT_PROJECT_VERSION: "124.73"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridging.h
         OTHER_LDFLAGS: $(inherited) $(STUDIO_CORE_LDFLAGS)
@@ -107,10 +107,10 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: PolyformSlicer
+        CFBundleDisplayName: Polyform Slicer
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        StudioReleaseVersion: v0.1 Beta
+        StudioReleaseVersion: $(MARKETING_VERSION)
         # Model formats Studio reads, not owns (desktop FT_MODEL): imported
         # declarations (3MF, STEP, AMF and OLTP with Bambu Studio's own
         # identifiers), so Files and Safari offer them to Studio. glTF, FBX,
@@ -217,12 +217,11 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         UIApplicationSupportsIndirectInputEvents: true
         NSBonjourServices: ["_studio-pair._tcp"]
-        NSCameraUsageDescription: Studio uses the camera to scan the pairing code shown on your Mac.
-        NSLocalNetworkUsageDescription: Studio connects to your printer and your paired controller to show printer status and send print jobs on your local network.
+        NSCameraUsageDescription: Polyform Slicer uses the camera to scan the pairing code shown on your Mac.
+        NSLocalNetworkUsageDescription: Polyform Slicer connects to your printer and your paired controller to show printer status and send print jobs on your local network.
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        # The iPhone app is portrait only.
         UISupportedInterfaceOrientations~iphone:
           - UIInterfaceOrientationPortrait
     preBuildScripts:

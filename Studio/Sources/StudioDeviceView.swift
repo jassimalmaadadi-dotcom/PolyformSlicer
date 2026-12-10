@@ -1,6 +1,16 @@
 import SwiftUI
 import UIKit
 
+extension StudioStatusDot {
+    init(connection level: StudioPrinterConnectionAction.Level) {
+        switch level {
+        case .connected: self.init(.online)
+        case .connecting, .attention: self.init(.attention)
+        case .disconnected: self.init(.disconnected)
+        }
+    }
+}
+
 /// Device Status keeps the camera and filament together, with one Controls
 /// card alongside them. Status lines come from printer
 /// reports only; commands are never retried automatically.
@@ -39,16 +49,13 @@ struct StudioDeviceView: View {
     @State var showsPrinterDetails = false
     /// The app's printers; nil in galleries and previews (one printer, no dropdown).
     @Environment(\.studioPrinterFleet) var fleet
-    @State private var showsMacSetup = false
     @State private var showsCameraSetup = false
     private enum CameraSetupContinuation {
         case companion(controller: UUID, session: UUID, printer: String)
         case direct(session: UUID, url: String)
-        case check
+        case check, connection
     }
     @State private var cameraSetupContinuation: CameraSetupContinuation?
-    /// Device › ⋯ › Connection settings: the shared Printer & connection page.
-    @State var showsConnectionPage = false
     @State private var opensPrintSettingsAfterDetails = false
     @State var connectingSavedPrinter = false
     @State private var confirmingStop = false
@@ -135,6 +142,7 @@ struct StudioDeviceView: View {
     @State private var modeDropped = false
     /// HMS long codes the owner has seen on the Assistant page.
     @State private var seenNoticeCodes: Set<String> = []
+    @State private var cameraInspection = StudioCameraInspection()
     @State private var showsCameraFullScreen = false
     @State private var showsDirectCameraFullScreen = false
 
@@ -307,7 +315,14 @@ struct StudioDeviceView: View {
         .onChange(of: device.phase) { old, new in connectionChanged(from: old, to: new) }
         // A source change stops the old stream. Only after its cleanup may the
         // new source play: by Play, or by the owner's saved choice (once per source).
-        .onChange(of: cameraSource) { _, _ in stopCamerasForSourceChange() }
+        .onChange(of: cameraSource) { _, _ in
+            // The viewer can stay up across session loss. Existing playback rules
+            // still retire the old lease and govern any subsequent connection.
+            let next = framedCamera
+            let sameCamera = next == nil || cameraInspection.camera == next
+            stopCamerasForSourceChange(closeViewer: !phone || !sameCamera)
+            cameraInspection.select(next)
+        }
         .onChange(of: cameraCheckRequested) { _, requested in
             if requested { stopCamerasForSourceChange() }
         }
@@ -337,7 +352,8 @@ struct StudioDeviceView: View {
         }
         .fullScreenCover(isPresented: $showsCameraFullScreen) {
             StudioCameraFullScreen(camera: controller.camera, available: controller.cameraAvailable,
-                                   play: { playMacCamera() }, close: { showsCameraFullScreen = false }, light: cameraLight)
+                                   play: { playMacCamera() }, close: { showsCameraFullScreen = false }, light: cameraLight,
+                                   framing: $cameraInspection.framing)
                 #if targetEnvironment(simulator)
                 // Keep the same synthetic receipt observable while the cover
                 // hides Device, so QA can verify a real fixture status refresh.
@@ -346,15 +362,13 @@ struct StudioDeviceView: View {
                 .onDisappear { if !isWorkspaceActive() { controller.camera.stop() } }
         }
         .fullScreenCover(isPresented: $showsDirectCameraFullScreen) {
-            StudioLANCameraFullScreen(player: lanCamera, close: { showsDirectCameraFullScreen = false }, light: cameraLight)
+            StudioLANCameraFullScreen(player: lanCamera, close: { showsDirectCameraFullScreen = false }, light: cameraLight,
+                                      framing: $cameraInspection.framing)
                 .onDisappear { if !isWorkspaceActive() { lanCamera.stop() } }
         }
         // Every way into connection setup opens the one Connection page.
-        .sheet(isPresented: $device.showsConnection, onDismiss: { fleet?.settle() }) {
+        .sheet(isPresented: phone ? $device.showsConnection : .constant(false), onDismiss: { fleet?.settle() }) {
             StudioConnectionSheet(device: device, controller: controller)
-        }
-        .sheet(isPresented: $showsMacSetup) {
-            StudioConnectionSheet(device: device, controller: controller, start: .automatic)
         }
         .sheet(isPresented: $showsCameraSetup, onDismiss: continueCameraSetup) {
             StudioCameraSetupSheet(device: device, controller: controller, request: requestCameraSetup)
@@ -370,9 +384,6 @@ struct StudioDeviceView: View {
             }, onCheckingChanged: { cameraCheckInProgress = $0 }))
         .sheet(isPresented: $showsCalibration) {
             StudioCalibrationSheet(device: device, filamentChoices: filamentChoices, flowDynamics: flowDynamics)
-        }
-        .sheet(isPresented: $showsConnectionPage) {
-            StudioConnectionSheet(device: device, controller: controller)
         }
         .sheet(isPresented: $showsPrinterDetails, onDismiss: {
             if opensPrintSettingsAfterDetails { opensPrintSettingsAfterDetails = false; openPrintConnectionSettings() }
@@ -399,25 +410,26 @@ struct StudioDeviceView: View {
                             } header: { StudioFormHeader(StudioDevicePresentation.isActiveJob(snapshot) ? "Printing now" : "Last print") }
                         }
                     }
-                    // Connections live on one page (App Settings opens the same one).
-                    Section {
-                        NavigationLink {
-                            StudioConnectionPage(device: device, controller: controller)
-                                .toolbar {
-                                    ToolbarItem(placement: .confirmationAction) {
-                                        Button("Done") { showsPrinterDetails = false }
-                                            .accessibilityIdentifier("connection.page.done")
+                    if phone {
+                        Section {
+                            NavigationLink {
+                                StudioConnectionPage(device: device, controller: controller)
+                                    .toolbar {
+                                        ToolbarItem(placement: .confirmationAction) {
+                                            Button("Done") { showsPrinterDetails = false }
+                                                .accessibilityIdentifier("connection.page.done")
+                                        }
                                     }
-                                }
-                        } label: {
-                            // The same words as the chip on the Device screen, never the session's inner state.
-                            connectionSettingsLabel("Connection",
-                                                    status: device.endpoint == nil && controller.configuration == nil ? "Not set up" : connection.summary)
+                            } label: {
+                                // The same words as the chip on the Device screen, never the session's inner state.
+                                connectionSettingsLabel("Connection",
+                                                        status: device.endpoint == nil && controller.configuration == nil ? "Not set up" : connection.summary)
+                            }
+                            .frame(minHeight: StudioSize.minimumTarget)
+                            .accessibilityIdentifier("device.details.connection")
+                        } header: {
+                            StudioFormHeader("Connections")
                         }
-                        .frame(minHeight: StudioSize.minimumTarget)
-                        .accessibilityIdentifier("device.details.connection")
-                    } header: {
-                        StudioFormHeader("Connections")
                     }
                     #if targetEnvironment(simulator)
                     // Screen tests only: the earlier Mac print panel has no row of its own any more.
@@ -628,7 +640,7 @@ struct StudioDeviceView: View {
                          hasSession: StudioPrinterConnectionAction.hasConnection(device: device, controller: controller),
                          canCheckCamera: device.localPrintAccess() != nil),
             alerts: phone ? nil : alerts,
-            actions: .init(connectionSettings: { showsConnectionPage = true },
+            actions: .init(connectionSettings: { device.showsConnection = true },
                            printOptions: { showsPrintOptions = true }, calibration: { showsCalibration = true },
                            checkCamera: { cameraCheckRequested = true },
                            disconnect: { StudioPrinterConnectionAction.disconnect(device: device, controller: controller) },
@@ -639,7 +651,7 @@ struct StudioDeviceView: View {
     #if targetEnvironment(simulator)
     /// Isolated screen tests connect their synthetic Mac with a tap: they count every Mac call, so
     /// nothing may start by itself there. The product has no such button; Studio restores the
-    /// Mac's link in the background (StudioPrinterConnectionAction.restoresMacLink).
+    /// saved Companion link when foreground monitoring begins.
     private var testConnectsMac: Bool {
         controller.configuration != nil && !controller.transportIsFresh &&
             ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"].flatMap(UUID.init(uuidString:)) != nil &&
@@ -656,24 +668,24 @@ struct StudioDeviceView: View {
     func connectionStatus(_ connection: StudioPrinterConnectionAction.Presentation) -> some View {
         let busy = connectingSavedPrinter || device.isBusy || controller.phase == .connecting
         let connectsMac = connection.connected && testConnectsMac
-        let dot: StudioStatusDot.State
-        switch connection.level {
-        case .connected: dot = .online
-        case .connecting, .attention: dot = .attention
-        case .disconnected: dot = .disconnected
-        }
         return HStack(spacing: StudioSpace.x8) {
-            StudioStatusDot(dot)
-            Text(connection.summary).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .accessibilityIdentifier("device.connection.status")
+            StudioStatusDot(connection: connection.level)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(connection.summary).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                    .accessibilityIdentifier("device.connection.status")
+                if let detail = connection.detail {
+                    Text(detail.rawValue).studioFont(.caption).foregroundStyle(StudioColor.textSecondary)
+                        .accessibilityIdentifier("device.connection.route")
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(minHeight: StudioSize.minimumTarget)
         .overlay {
             if connection.level != .connected || connectsMac {
                 Button {
                     switch connection.level {
-                    case .attention, .connecting: showsConnectionPage = true
+                    case .attention, .connecting: device.showsConnection = true
                     case .disconnected, .connected: reconnect()
                     }
                 } label: { Color.clear.contentShape(Rectangle()) }
@@ -736,7 +748,7 @@ struct StudioDeviceView: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
-                Text(StudioDevicePresentation.printerModeFootnote + " Studio can't change the mode for you.")
+                Text(StudioDevicePresentation.printerModeFootnote + " Polyform Slicer can't change the mode for you.")
                     .studioFont(.caption).foregroundStyle(StudioColor.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -809,7 +821,7 @@ struct StudioDeviceView: View {
             return part {
                 errorBanner
                 StudioStoragePage(device: device, lanPrinter: lanPrinter, controller: controller,
-                                  openConnectionSetup: { showsMacSetup = true })
+                                  openConnectionSetup: { device.showsConnection = true })
             }
         }
         if let snapshot = device.snapshot, deviceTab == "Hotends" {
@@ -833,7 +845,7 @@ struct StudioDeviceView: View {
             StudioAssistantPage(device: device, displayOnlySnapshot: snapshot).disabled(true).opacity(0.65)
         } else if deviceTab == "Storage" {
             StudioStoragePage(device: device, lanPrinter: lanPrinter, controller: controller,
-                openConnectionSetup: { showsMacSetup = true }, displayOnly: true).disabled(true).opacity(0.65)
+                openConnectionSetup: { device.showsConnection = true }, displayOnly: true).disabled(true).opacity(0.65)
         } else if deviceTab == "Hotends" {
             StudioHotendsPage(device: device, snapshot: snapshot, displayOnly: true).disabled(true).opacity(0.65)
         }
@@ -1189,7 +1201,7 @@ struct StudioDeviceView: View {
                 playDirectCamera(expectedSession: access.session, expectedURL: reportedURL)
             }, stopsOnDisappear: false, divider: divider, hero: true,
                onOwnerStop: { cameraWantsLive = false },
-               onFullScreen: { showsDirectCameraFullScreen = true }, light: cameraLight,
+               onFullScreen: { presentCameraViewer(direct: true) }, light: cameraLight,
                preservesAwayPreview: access.remote)
         } else if cameraReadiness == .waitingForPrinter {
             // The printer connection is still coming up and will carry the
@@ -1280,6 +1292,8 @@ struct StudioDeviceView: View {
 
     private func requestCameraSetup(_ action: StudioCameraSetupAction) {
         switch action {
+        case .connection:
+            cameraSetupContinuation = .connection
         case .check:
             cameraSetupContinuation = .check
         case .view:
@@ -1298,6 +1312,8 @@ struct StudioDeviceView: View {
         cameraSetupContinuation = nil
         guard scenePhase == .active, isWorkspaceActive() else { return }
         switch continuation {
+        case .connection:
+            device.showsConnection = true
         case .companion(let controllerID, let session, let printer):
             guard let report = controller.status, report.controller_id == controllerID,
                   report.session_id == session, report.printer?.id == printer else { return }
@@ -1340,12 +1356,30 @@ struct StudioDeviceView: View {
         controller.playCamera(still: still, measurePhone: phone, retryFirstPictureWhile: retryFirstPictureWhile)
     }
 
-    private func stopCamerasForSourceChange() {
+    private var framedCamera: StudioFramedCamera? {
+        switch cameraRoute {
+        case .direct: return device.endpoint.map { .direct(serial: $0.serial) }
+        case .companion:
+            guard let report = controller.status, let printer = report.printer else { return nil }
+            return .companion(controller: report.controller_id, printer: printer.id)
+        case .unavailable: return nil
+        }
+    }
+
+    private func presentCameraViewer(direct: Bool) {
+        cameraInspection.select(framedCamera)
+        if direct { showsDirectCameraFullScreen = true }
+        else { showsCameraFullScreen = true }
+    }
+
+    private func stopCamerasForSourceChange(closeViewer: Bool = true) {
         awayLiveRequest = nil
         controller.camera.stop()
         lanCamera.stop()
-        showsCameraFullScreen = false
-        showsDirectCameraFullScreen = false
+        if closeViewer {
+            showsCameraFullScreen = false
+            showsDirectCameraFullScreen = false
+        }
         // The next source (a reconnect) gets its own try at the owner's choice.
         cameraAutoPlayedSource = nil
     }
@@ -1355,7 +1389,7 @@ struct StudioDeviceView: View {
                          play: { cameraWantsLive = true; playMacCamera() },
                          openTimelapse: phone ? openPhoneTimelapse : (!hasPageTabs ? nil : { deviceTab = "Storage" }),
                          openRecording: phone || !hasPageTabs ? nil : { deviceTab = "Storage" }, light: cameraLight,
-                         onFullScreen: openCameraFullScreen ?? (controller.cameraAvailable ? { showsCameraFullScreen = true } : nil),
+                         onFullScreen: openCameraFullScreen ?? (controller.cameraAvailable ? { presentCameraViewer(direct: false) } : nil),
                          onSetup: { showsCameraSetup = true }, onOwnerStop: { cameraWantsLive = false },
                          stopsOnDisappear: false, preservesAwayPreview: controller.connectionUsesRemoteAccess,
                          divider: divider, onSurface: true, hero: true)
@@ -2243,8 +2277,10 @@ extension StudioDeviceView {
                 stagePageRow("Firmware", page: "Update")
                 Divider().overlay(StudioColor.divider)
                 stagePageRow(noticeCodes.isEmpty ? "Assistant" : "Assistant · \(noticeCodes.count)", page: "Assistant")
-                Divider().overlay(StudioColor.divider)
-                stageRow("Connection", detail: connection.summary, identifier: "device.connection.open") { showsConnectionPage = true }
+                if phone {
+                    Divider().overlay(StudioColor.divider)
+                    stageRow("Connection", detail: connection.summary, identifier: "device.connection.open") { device.showsConnection = true }
+                }
             }
     }
 
@@ -2675,7 +2711,7 @@ struct StudioLocalNetworkSettingsButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(StudioPressStyle(fill: .neutral, radius: StudioRadius.control))
-        .help("Open Studio's page in Settings to allow Local Network access")
+        .help("Open Polyform Slicer's page in Settings to allow Local Network access")
         .accessibilityIdentifier(identifier)
     }
 }
@@ -2806,7 +2842,7 @@ private struct StudioDeviceActionsMenu: View {
     fileprivate func content(alerts: StudioPrintAlerts?) -> some View {
         typealias Item = StudioNativeMenuButton.Item
         var sections: [[Item]] = []
-        var navigation = [Item(id: "device.connection.settings", title: "Connection settings", systemImage: "wifi")]
+        var navigation: [Item] = phone ? [Item(id: "device.connection.settings", title: "Connection settings", systemImage: "wifi")] : []
         var handlers: [String: () -> Void] = ["device.connection.settings": actions.connectionSettings]
         if state.hasSnapshot {
             navigation += [Item(id: "device.printOptions.open", title: "Print options", systemImage: "slider.horizontal.3")]
@@ -2820,7 +2856,7 @@ private struct StudioDeviceActionsMenu: View {
                 handlers["phone.printer.alerts"] = open
             }
         }
-        sections.append(navigation)
+        if !navigation.isEmpty { sections.append(navigation) }
         if let alerts {
             var preferences = [Item(id: "device.alerts.enabled", title: "Print alerts", systemImage: "bell", selected: alerts.enabled)]
             handlers["device.alerts.enabled"] = { alerts.setEnabled(!alerts.enabled) }

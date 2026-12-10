@@ -805,6 +805,355 @@ import UIKit
 
     /// The review sheet opens from the Device page; the sidebar's sync
     /// button applies the AMS in one tap with an Undo notice instead.
+    func testA1MiniVersionOnlyShowsFourSpoolsAndAppliesInPrepare() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "sync-a1-mini"
+        app.launchEnvironment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] = "saved-connection-one-button"
+        app.launchEnvironment["STUDIO_UI_TEST_KEYBOARD"] = "disconnected"
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        waitEnabled(app.buttons["document.actions"])
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        waitEnabled(app.inspectorButton("profiles.printer.open"))
+        let printer = app.inspectorButton("profiles.printer.open")
+        if !(printer.value as? String ?? "").contains("A1 mini") {
+            waitEnabled(app.inspectorButton("profiles.printer.sync")).tap()
+            let adapted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (printer.value as? String ?? "").contains("A1 mini")
+            }, object: printer)
+            XCTAssertEqual(XCTWaiter.wait(for: [adapted], timeout: 20), .completed)
+        }
+        waitEnabled(app.buttons["workspace.device"]).tap()
+        waitEnabled(app.buttons["device.filaments.syncToProject"]).tap()
+        for index in 0..<4 {
+            XCTAssertTrue(app.buttons["sync.slot.0:\(index)"].waitForExistence(timeout: 10))
+        }
+        XCTAssertTrue(app.staticTexts["Bambu Lab A1 mini"].exists)
+        waitEnabled(app.buttons["sync.cancel"]).tap()
+        assertDeviceSyncSentNoCommands(in: app)
+        waitEnabled(app.buttons["device.filaments.syncToProject"]).tap()
+        for index in 0..<4 {
+            let row = waitEnabled(app.buttons["sync.slot.0:\(index)"])
+            if row.label.contains("Selection required") {
+                row.tap()
+                let search = app.searchFields.firstMatch
+                if search.waitForExistence(timeout: 5) {
+                    search.tap()
+                    typeSearchUsingSoftwareKeyboard("Generic PLA", field: search, in: app)
+                }
+                let preset = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "sync.preset.Generic PLA")).firstMatch
+                waitEnabled(preset).tap()
+            }
+        }
+        waitEnabled(app.buttons["sync.apply"]).tap()
+        waitEnabled(app.buttons["device.filaments.syncToProject"])
+        assertDeviceSyncSentNoCommands(in: app)
+        waitEnabled(app.buttons["workspace.prepare"]).tap()
+        XCTAssertTrue(waitEnabled(app.inspectorButton("profiles.filament.open")).exists)
+        #else
+        throw XCTSkip("Synthetic A1 mini fixture is simulator-only.")
+        #endif
+    }
+
+    func testCapturedA1ReviewsOnlyLoadedSlotsOnDirectAndCompanion() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        for name in ["sync-a1-capture", "sync-a1-capture-companion"] {
+            let app = XCUIApplication()
+            defer { app.terminate() }
+            app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+            app.launchEnvironment["STUDIO_UI_TEST_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+            app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = name
+            app.launchEnvironment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] = "saved-connection-one-button"
+            app.launchEnvironment["STUDIO_UI_TEST_KEYBOARD"] = "disconnected"
+            XCUIDevice.shared.orientation = .landscapeLeft
+            app.launch()
+            waitEnabled(app.buttons["document.actions"])
+            app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+            let printer = waitEnabled(app.inspectorButton("profiles.printer.open"))
+            waitEnabled(app.inspectorButton("profiles.printer.sync")).tap()
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let value = printer.value as? String ?? ""
+                return value.contains("A1") && !value.contains("A1 mini")
+            }, object: printer)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 25), .completed, name)
+            waitEnabled(app.buttons["workspace.device"]).tap()
+            waitEnabled(app.buttons["device.filaments.syncToProject"]).tap()
+            XCTAssertTrue(app.staticTexts["Bambu Lab A1"].exists)
+            for (slot, material) in [(0, "PLA"), (1, "PETG")] {
+                let row = waitEnabled(app.buttons["sync.slot.0:\(slot)"])
+                if row.label.contains("Selection required") {
+                    row.tap()
+                    let search = app.searchFields.firstMatch
+                    XCTAssertTrue(search.waitForExistence(timeout: 5))
+                    search.tap()
+                    typeSearchUsingSoftwareKeyboard("Generic " + material, field: search, in: app)
+                    let candidates = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
+                        "sync.preset.Generic " + material))
+                    waitEnabled(candidates.firstMatch).tap()
+                }
+            }
+            XCTAssertFalse(app.buttons["sync.slot.0:2"].exists)
+            XCTAssertFalse(app.buttons["sync.slot.0:3"].exists)
+            waitEnabled(app.buttons["sync.apply"]).tap()
+            waitEnabled(app.buttons["device.filaments.syncToProject"])
+            assertDeviceSyncSentNoCommands(in: app)
+            waitEnabled(app.buttons["workspace.prepare"]).tap()
+            XCTAssertTrue(waitEnabled(app.inspectorButton("profiles.filament.open")).exists, name)
+        }
+        #else
+        throw XCTSkip("Captured A1 replay uses the simulator fixture transport.")
+        #endif
+    }
+
+    func testCapturedP1SAllowsReadOnlyAMSReviewWithoutRawModelCode() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "sync-p1s-capture"
+        app.launchEnvironment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] = "saved-connection-one-button"
+        app.launchEnvironment["STUDIO_UI_TEST_KEYBOARD"] = "disconnected"
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        waitEnabled(app.buttons["document.actions"])
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        let printer = waitEnabled(app.inspectorButton("profiles.printer.open"))
+        waitEnabled(app.inspectorButton("profiles.printer.sync")).tap()
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (printer.value as? String ?? "").contains("P1S")
+        }, object: printer)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 25), .completed)
+        waitEnabled(app.buttons["workspace.device"]).tap()
+        waitEnabled(app.buttons["device.filaments.syncToProject"]).tap()
+        for slot in [0, 1, 3] { waitEnabled(app.buttons["sync.slot.0:\(slot)"]) }
+        XCTAssertTrue(app.staticTexts["Bambu Lab P1S"].exists)
+        XCTAssertFalse(app.buttons["sync.slot.0:2"].exists)
+        waitEnabled(app.buttons["sync.cancel"]).tap()
+        assertDeviceSyncSentNoCommands(in: app)
+        #else
+        throw XCTSkip("The P1S replay uses the simulator fixture transport.")
+        #endif
+    }
+
+    func testP2SClearedSpoolShowsActionableSyncErrorAndKeepsPreparePreset() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "sync-p2s-cleared"
+        app.launchEnvironment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] = "saved-connection-one-button"
+        app.launchEnvironment["STUDIO_UI_TEST_KEYBOARD"] = "disconnected"
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        waitEnabled(app.buttons["document.actions"])
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        let printer = waitEnabled(app.inspectorButton("profiles.printer.open"))
+        let originalPrinter = try XCTUnwrap(printer.value as? String)
+        waitEnabled(app.buttons["workspace.device"]).tap()
+        waitEnabled(app.buttons["device.filaments.syncToProject"]).tap()
+        let notice = app.staticTexts["sync.notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertTrue(notice.label.contains("Set them on the printer"))
+        XCTAssertTrue(notice.label.contains("Project filaments are kept"))
+        XCTAssertFalse(app.buttons["sync.slot.0:0"].exists)
+        let apply = app.buttons["sync.apply"]
+        if apply.exists { XCTAssertFalse(apply.isEnabled) }
+        waitEnabled(app.buttons["sync.cancel"]).tap()
+        assertDeviceSyncSentNoCommands(in: app)
+        waitEnabled(app.buttons["workspace.prepare"]).tap()
+        XCTAssertEqual(waitEnabled(app.inspectorButton("profiles.printer.open")).value as? String, originalPrinter)
+        #else
+        throw XCTSkip("The P2S replay uses the simulator fixture transport.")
+        #endif
+    }
+
+    func testA1MiniPrintReviewEnablesDirectPrintAfterMatchingTheProfile() throws {
+        try verifyA1MiniPrintReview(fixture: "sync-a1-mini")
+    }
+
+    func testA1MiniPrintReviewRequiresConfirmationForAnExternalSpoolWithNoAMS() throws {
+        try verifyA1MiniPrintReview(fixture: "sync-a1-mini-external", externalSpool: true)
+    }
+
+    func testA1MiniPrintReviewStillRequiresMatchingPrinterProfile() throws {
+        try verifyA1MiniPrintReview(fixture: "sync-a1-mini", blockedBy: "This plate is set up for", adoptPrinter: false)
+    }
+
+    func testA1MiniFileOnlyConfirmationSavesWithoutStarting() throws {
+        try verifyA1MiniPrintReview(fixture: "sync-a1-mini", blockedBy: "Choose a slot for each filament", fileOnly: true)
+    }
+
+    func testA1MiniPrintReviewCanSaveLocallyWithoutStarting() throws {
+        try verifyA1MiniPrintReview(fixture: "sync-a1-mini", blockedBy: "Choose a slot for each filament", saveLocally: true)
+    }
+
+    func testA1MiniConflictingIdentityBlocksBothPrintAndFileOnly() throws {
+        try verifyA1MiniPrintReview(fixture: "sync-a1-mini-conflict", blockedBy: "conflicting model information", adoptPrinter: false, fileOnly: false)
+    }
+
+    func testH3CPrintReviewMatchesTheAMS3HAndOffersRecoveryForAChangedFeed() throws {
+        try verifyRackPrintReview(model: "H3C", ams: "AMS 3H", readyFixture: "sync-h3c-rack",
+                                  blockedFixture: "sync-h3c-rack-mismatch", recovery: "compatible, calibrated hotend")
+    }
+
+    func testP3CPrintReviewOffersManualLoadAndRefreshBeforeSending() throws {
+        try verifyRackPrintReview(model: "P3C", ams: "AMS 3P", readyFixture: "sync-p3c-rack",
+                                  blockedFixture: "sync-p3c-rack-unloaded", recovery: "Load each filament")
+    }
+
+    private func verifyRackPrintReview(model: String, ams: String, readyFixture: String,
+                                       blockedFixture: String, recovery: String) throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate() }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        for compatible in [true, false] {
+            app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+            app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = compatible ? readyFixture : blockedFixture
+            app.launchEnvironment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] = "saved-connection-one-button"
+            app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+            app.launchEnvironment["STUDIO_UI_TEST_CUBE_SIZE"] = "20"
+            app.launch()
+            let document = waitEnabled(app.buttons["document.actions"], timeout: 90)
+            let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "UI test cube"), object: document)
+            XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 90), .completed)
+            XCTAssertTrue((waitEnabled(app.inspectorButton("profiles.printer.open")).value as? String ?? "").contains(model))
+            waitEnabled(app.buttons["slice.plate"], timeout: 90).tap()
+            waitEnabled(app.buttons["print.plate"], timeout: 120).tap()
+            let send = app.buttons["print.sheet.send"]
+            XCTAssertTrue(send.waitForExistence(timeout: 20))
+            if compatible {
+                waitEnabled(send, timeout: 30)
+                XCTAssertTrue(app.staticTexts["Ready to print"].exists)
+                XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", ams)).firstMatch.exists)
+                capture(model.lowercased() + "-print-ready", in: app)
+                send.tap()
+                XCTAssertTrue(app.staticTexts["Printing"].waitForExistence(timeout: 20))
+            } else {
+                XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", recovery))
+                    .firstMatch.waitForExistence(timeout: 30))
+                XCTAssertFalse(send.isEnabled)
+                XCTAssertTrue(app.buttons["Refresh printer"].exists)
+                XCTAssertTrue(waitEnabled(app.buttons["print.sheet.saveSlicedFile"]).exists)
+                capture(model.lowercased() + "-print-check-feed", in: app)
+            }
+            app.terminate()
+        }
+        #else
+        throw XCTSkip("Synthetic tool changer report is simulator-only.")
+        #endif
+    }
+
+    private func verifyA1MiniPrintReview(fixture: String, blockedBy: String? = nil, adoptPrinter: Bool = true,
+                                        fileOnly: Bool? = nil, saveLocally: Bool = false, externalSpool: Bool = false) throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = fixture
+        app.launchEnvironment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] = "saved-connection-one-button"
+        if fileOnly != nil { app.launchEnvironment["STUDIO_UI_TEST_FILE_TRANSFER"] = "1" }
+        if blockedBy == nil {
+            // Use a single-PLA model that fits the A1 mini build plate.
+            app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+            app.launchEnvironment["STUDIO_UI_TEST_CUBE_SIZE"] = "20"
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        let document = waitEnabled(app.buttons["document.actions"], timeout: 90)
+        if blockedBy == nil {
+            let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "UI test cube"), object: document)
+            XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 90), .completed)
+        } else {
+            document.tap()
+            waitEnabled(app.buttons["Open sample project"]).tap()
+        }
+        if adoptPrinter {
+            let profile = waitEnabled(app.inspectorButton("profiles.printer.open"))
+            if !(profile.value as? String ?? "").contains("A1 mini") {
+                waitEnabled(app.inspectorButton("profiles.printer.sync")).tap()
+                let adopted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "A1 mini"), object: profile)
+                XCTAssertEqual(XCTWaiter.wait(for: [adopted], timeout: 40), .completed)
+            }
+        }
+        waitEnabled(app.buttons["slice.plate"], timeout: 90).tap()
+        waitEnabled(app.buttons["print.plate"], timeout: 120).tap()
+        let send = app.buttons["print.sheet.send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 20))
+        if let blockedBy {
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", blockedBy)).firstMatch
+                .waitForExistence(timeout: 60))
+            XCTAssertFalse(send.isEnabled)
+        } else {
+            if externalSpool {
+                XCTAssertFalse(send.isEnabled)
+                let choose = waitEnabled(app.buttons["print.sheet.externalSpool"])
+                choose.tap()
+                let confirmation = app.alerts["Print from the external spool?"]
+                XCTAssertTrue(confirmation.waitForExistence(timeout: 10))
+                confirmation.buttons["Cancel"].tap()
+                XCTAssertFalse(send.isEnabled)
+                waitEnabled(choose).tap()
+                waitEnabled(confirmation.buttons["Filament is loaded"]).tap()
+                XCTAssertTrue(app.staticTexts["print.sheet.externalSpool.selected"].exists)
+                capture("a1-mini-external-spool", in: app)
+            }
+            waitEnabled(send, timeout: 30)
+            XCTAssertTrue(app.staticTexts["Ready to print"].exists)
+            capture("a1-mini-print-ready", in: app)
+        }
+        let file = app.buttons["print.sheet.sendFileOnly"]
+        XCTAssertTrue(file.exists)
+        XCTAssertFalse(app.buttons["print.sheet.connect"].exists)
+        if externalSpool {
+            waitEnabled(send).tap()
+            XCTAssertTrue(app.staticTexts["Printing"].waitForExistence(timeout: 20))
+        }
+        if saveLocally {
+            let export = waitEnabled(app.buttons["print.sheet.saveSlicedFile"])
+            XCTAssertTrue(export.label.hasPrefix("Save sliced file"))
+            export.tap()
+            let save = waitEnabled(app.buttons["export.local.save"], timeout: 60)
+            XCTAssertTrue(app.textFields["export.filename"].exists)
+            save.tap()
+            XCTAssertTrue(save.waitForNonExistence(timeout: 30))
+            XCTAssertTrue(app.buttons["workspace.preview"].isSelected)
+        }
+        if let fileOnly {
+            if fileOnly {
+                waitEnabled(file).tap()
+                let review = app.alerts["Send file without printing?"]
+                XCTAssertTrue(review.waitForExistence(timeout: 10))
+                review.buttons["Cancel"].tap()
+                XCTAssertFalse(app.staticTexts["File saved"].exists)
+                waitEnabled(file).tap()
+                waitEnabled(review.buttons["Send file only"]).tap()
+                XCTAssertTrue(app.staticTexts["File saved"].waitForExistence(timeout: 20))
+                XCTAssertTrue(app.staticTexts["Saved to printer storage. It has not been started."].exists)
+                XCTAssertTrue(send.exists)
+                XCTAssertFalse(app.staticTexts["Printing"].exists)
+            } else {
+                XCTAssertFalse(file.isEnabled)
+                XCTAssertFalse(app.staticTexts["File saved"].exists)
+            }
+        }
+        #else
+        throw XCTSkip("Synthetic A1 mini fixture is simulator-only.")
+        #endif
+    }
+
     private func openSync(in app: XCUIApplication) {
         waitEnabled(app.buttons["workspace.device"]).tap()
         waitEnabled(app.buttons["device.filaments.syncToProject"]).tap()

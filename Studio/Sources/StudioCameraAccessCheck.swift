@@ -179,7 +179,7 @@ enum StudioCameraAccessCheck {
         guard valid(url, host: host) else { return .init(outcome: .failed("The printer doesn't report a usable camera address.")) }
         let anchors: [SecCertificate]
         do { anchors = try StudioPrinterTrust.bundledAnchors() } catch {
-            return .init(outcome: .failed("The printer certificate bundle is missing. Reinstall this version of Studio."))
+            return .init(outcome: .failed("The printer certificate bundle is missing. Reinstall this version of Polyform Slicer."))
         }
         let session = StudioCameraTLSSession(host: host, serial: serial, intermediates: Array(chain.dropFirst()), anchors: anchors)
         return await run(host: host, serial: serial, accessCode: accessCode, url: url,
@@ -257,7 +257,7 @@ enum StudioCameraAccessCheck {
         } catch Failure.timeout {
             result.outcome = .failed("The camera didn't answer in time. This does not establish whether live view is off or another app is watching. No further attempt was made.")
         } catch Failure.challenge, StudioRTSPError.unsupportedChallenge, StudioRTSPError.malformedChallenge {
-            result.outcome = .failed("The camera asked for a kind of sign-in Studio doesn't support. No further sign-in answer was sent.")
+            result.outcome = .failed("The camera asked for a kind of sign-in Polyform Slicer doesn't support. No further sign-in answer was sent.")
         } catch {
             result.outcome = .failed("The camera couldn't be reached or returned an invalid response. No further attempt was made.")
         }

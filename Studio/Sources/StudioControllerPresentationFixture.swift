@@ -3,6 +3,7 @@ import UIKit
 
 #if targetEnvironment(simulator)
 private enum StudioControllerPresentationFixtureMode: String {
+    case phase3CompanionOnly = "phase3-companion-only"
     case phase3Camera = "phase3-camera-offline"
     case phase3CameraStalled = "phase3-camera-stalled"
     case phoneAwayCamera = "phone-away-camera-h264"
@@ -11,7 +12,7 @@ private enum StudioControllerPresentationFixtureMode: String {
     case phase3StorageMismatch = "phase3-storage-mismatch"
     var isPhase3: Bool { rawValue.hasPrefix("phase3-") || self == .phoneAwayCamera }
     var hasPhase3Camera: Bool { self == .phase3Camera || self == .phase3CameraStalled || self == .phoneAwayCamera }
-    static let phase3WholeAppNames = ["phase3-camera-offline", "phase3-camera-stalled", "phase3-storage-offline", "phase3-storage-unavailable", "phase3-storage-mismatch", "phone-away-camera-h264"]
+    static let phase3WholeAppNames = ["phase3-companion-only", "phase3-camera-offline", "phase3-camera-stalled", "phase3-storage-offline", "phase3-storage-unavailable", "phase3-storage-mismatch", "phone-away-camera-h264"]
     case configurationError = "connected-configuration-error"
     case connectionRetry = "connection-retry-after-health-failure"
     case savedConnection = "saved-connection-one-button"
@@ -126,6 +127,13 @@ private enum StudioControllerPresentationFixtureMode: String {
         // This simulator-only fixture has no live Device or transfer work.
         // Production installs the composed whole-app fence in StudioView.
         store.automaticRouteChangeAllowed = { true }
+        if mode == .savedConnection, StudioPrinterConnectionAction.restoresMacLinkInThisProcess, let configuration {
+            // Match a just-committed pairing with no connection running yet.
+            do {
+                let saved = try store.prepareSetup(configuration, token: "synthetic-offline-ui-fixture")
+                try saved.write(); saved.publish()
+            } catch { failure = "The synthetic saved pairing could not be prepared." }
+        }
         setupError = failure
     }
     func prepare() async {
@@ -401,6 +409,10 @@ private enum StudioControllerPresentationFixtureMode: String {
     }
 
     private func phase3Status() -> StudioControllerStatus {
+        if mode == .phase3CompanionOnly {
+            return .init(api_version: 1, controller_id: controllerID, session_id: sessionID,
+                         worker: .init(connected: false, heartbeat_age_seconds: nil), capabilities: [:], printer: nil)
+        }
         let hash = mode == .phase3StorageMismatch ? String(repeating: "a", count: 64) : phase3SerialHash
         let storage = StudioRemoteStorageStatus(schema_version: 1, enabled: mode != .phase3StorageUnavailable,
             helper: mode == .phase3StorageUnavailable ? "unsupported" : "ready", printer_serial_sha256: hash,

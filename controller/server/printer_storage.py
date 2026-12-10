@@ -14,7 +14,7 @@ import time
 import unicodedata
 import uuid
 
-from .lan_print import open_private_database, UUID, SHA256, CODE
+from .lan_print import open_private_database, UUID, SHA256, CODE, LARGE_TRANSFER_HELPER_VERSION, RACK_REVIEW_HELPER_VERSION
 from .storage import StorageError
 
 LEGACY_MAX_BYTES = 30 * 1024 * 1024
@@ -24,7 +24,7 @@ MAX_RETAINED_DOWNLOAD_BYTES = 2 << 30
 ENTRY_LIFETIME = 30 * 60
 OPERATION_TIMEOUT = 60 * 60
 LEGACY_HELPER_VERSION = "studio-printer-link-1.0.2-storage-20261025"
-HELPER_VERSION = "studio-printer-link-1.0.3-large-storage-20261025"
+HELPER_VERSION = LARGE_TRANSFER_HELPER_VERSION
 BASE_KEYS = {"operation_id", "controller_id", "session_id", "printer_serial_sha256", "kind"}
 IDENTITY_KEYS = {"controller_id", "session_id", "printer_serial_sha256"}
 EXTRA_KEYS = {"list": {"directory_entry_id"}, "store_file": {"artifact_id", "artifact_sha256", "artifact_byte_count"},
@@ -183,11 +183,11 @@ class PrinterStorageOperations:
 
     def _supports_storage(self):
         if not self.enabled: return False
-        try: return self.link.snapshot().get("version") in (LEGACY_HELPER_VERSION, HELPER_VERSION)
+        try: return self.link.snapshot().get("version") in (LEGACY_HELPER_VERSION, HELPER_VERSION, RACK_REVIEW_HELPER_VERSION)
         except (AttributeError, TypeError, ValueError): return False
 
     def maximum_bytes(self):
-        try: return MAX_BYTES if self.link.snapshot().get("version") == HELPER_VERSION else LEGACY_MAX_BYTES
+        try: return MAX_BYTES if self.link.snapshot().get("version") in (HELPER_VERSION, RACK_REVIEW_HELPER_VERSION) else LEGACY_MAX_BYTES
         except (AttributeError, TypeError, ValueError): return LEGACY_MAX_BYTES
 
     def status(self):

@@ -1,6 +1,10 @@
 build/
 results/
 DerivedData*/
+Studio/Studio.xcodeproj/project.pbxproj
+Studio/Studio.xcodeproj/project.xcworkspace/contents.xcworkspacedata
+Studio/Studio.xcodeproj/xcshareddata/
+Packages/PrinterFileTransfer/Binary/
 __pycache__/
 *.xcuserstate
 xcuserdata/

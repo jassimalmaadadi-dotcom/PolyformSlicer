@@ -19,7 +19,7 @@ import SwiftUI
     }
 
     @Published private(set) var members: [Member]
-    @Published private(set) var pickedID: UUID
+    @Published private(set) var pickedID: UUID { didSet { if oldValue != pickedID { syncCompanion() } } }
     /// A change in any member's name or connection, for the printer menu.
     @Published private(set) var revision = 0
 
@@ -29,8 +29,10 @@ import SwiftUI
     var homeController: StudioControllerStore?
     private var companionWatch: AnyCancellable?
     private var companionSync: Task<Void, Never>?
-    /// The list the Mac last confirmed; nil until it has answered once.
-    private(set) var companionHosts: [String]?
+    private var companionHeartbeat: Task<Void, Never>?
+    private var reportingActive = false
+    private var sendAgain = false
+    private var legacyConnection: UUID?
     func controller(for member: Member) -> StudioControllerStore? { member.first ? firstController : homeController }
 
     private let roster: any StudioPrinterRosterStore
@@ -121,14 +123,18 @@ import SwiftUI
 
     // MARK: - Away from home for further printers
 
-    /// The saved further printers: what the paired route may carry and what the Mac pipes.
-    private var furtherPrinters: [StudioPrinterEndpoint] {
-        members.filter { !$0.first }.compactMap { $0.store.endpoint }
-            .filter { endpoint in ((try? roster.read())?.slots.contains { $0.serial == endpoint.serial }) == true }
-    }
-    private var furtherHosts: [String] {
-        Array(Set(furtherPrinters.map(\.host).filter(StudioFurtherPrinterRegistry.isHomeAddress))).sorted()
-            .prefix(StudioFurtherPrinterRegistry.limit).map { $0 }
+    private func savedPrinters() throws -> [(UUID, StudioPrinterEndpoint)] {
+        var entries: [(UUID, StudioPrinterEndpoint)] = []
+        if let primary = try members[0].store.savedFleetEndpoint() { entries.append((Self.firstID, primary)) }
+        entries += try roster.read().slots.prefix(Self.limit - 1).map { ($0.id, $0.endpoint) }
+        var serials = Set<String>(), hosts = Set<String>()
+        return entries.filter { _, endpoint in
+            let serial = endpoint.serial.uppercased()
+            guard StudioFurtherPrinterRegistry.isHomeAddress(endpoint.host), StudioMQTTCodec.validSerial(serial),
+                  !serials.contains(serial), !hosts.contains(endpoint.host) else { return false }
+            serials.insert(serial); hosts.insert(endpoint.host)
+            return true
+        }
     }
 
     private func bindCompanion() {
@@ -138,27 +144,75 @@ import SwiftUI
         }
     }
 
-    /// The route check's list, then the Mac's (when it is connected and its list differs).
     private func refreshFurtherPrinters() {
-        StudioFurtherPrinterRegistry.shared.set(furtherPrinters.map { (host: $0.host, serial: $0.serial) })
+        let saved = (try? savedPrinters()) ?? []
+        StudioFurtherPrinterRegistry.shared.set(saved.compactMap { id, endpoint in
+            guard id != Self.firstID else { return nil }
+            return (host: endpoint.host, serial: endpoint.serial)
+        })
         syncCompanion()
     }
 
-    /// Addresses only, over the Mac's authenticated API. An older Companion answers
-    /// "not found": nothing is registered and the further printers stay home-only.
-    func syncCompanion() {
-        guard let controller = firstController, controller.phase == .connected, companionSync == nil else { return }
-        let hosts = furtherHosts
-        guard hosts != companionHosts else { return }
-        companionSync = Task { @MainActor [weak self] in
-            let confirmed = try? await controller.registerFurtherPrinters(hosts: hosts)
-            guard let self else { return }
-            self.companionSync = nil
-            guard let confirmed else { return }
-            self.companionHosts = confirmed
-            // The list changed while the Mac was answering.
-            if confirmed != self.furtherHosts { self.syncCompanion() }
+    /// A foreground heartbeat renews this installation's selected-printer lease. The Mac expires
+    /// disconnected/backgrounded clients independently. The saved roster survives expiry.
+    func setReportingActive(_ active: Bool) {
+        guard reportingActive != active else { return }
+        reportingActive = active
+        companionHeartbeat?.cancel(); companionHeartbeat = nil
+        if !active {
+            companionSync?.cancel()
+            return
         }
+        syncCompanion()
+        companionHeartbeat = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                guard let self else { return }
+                self.syncCompanion()
+            }
+        }
+    }
+
+    /// Keep one writer even across rapid picker changes and background/foreground transitions.
+    /// A Companion which only implements the global replacement API keeps its existing routes.
+    func syncCompanion() {
+        guard reportingActive, let controller = firstController, controller.phase == .connected,
+              controller.clientInstanceID != nil, let presence = StudioMobilePresence.current,
+              legacyConnection != controller.recoveryConnectionGeneration else { return }
+        if companionSync != nil { sendAgain = true; return }
+        sendAgain = false
+        companionSync = Task { @MainActor [weak self, weak controller] in
+            guard let self, let controller else { return }
+            defer {
+                self.companionSync = nil
+                if self.sendAgain { self.syncCompanion() }
+            }
+            guard !Task.isCancelled, self.reportingActive, controller === self.firstController,
+                  controller.phase == .connected else { return }
+            // Build after Published's willSet notifications so the final pick and the saved endpoints agree.
+            self.sendAgain = false
+            let connection = controller.recoveryConnectionGeneration
+            do {
+                try await controller.reportFleet(try self.mobileInventory(), presence: presence)
+            } catch StudioControllerError.notFound {
+                self.legacyConnection = connection
+            } catch {
+                // The next change or heartbeat retries a fresh snapshot, with a new revision.
+            }
+        }
+    }
+
+    func mobileInventory() throws -> StudioMobileFleetInventory {
+        var inventory = StudioMobileFleetInventory()
+        for (id, endpoint) in try savedPrinters() {
+            guard let printer = StudioMobileFleetInventory.Printer(endpoint) else { continue }
+            inventory.printers.append(printer)
+            guard let store = members.first(where: { $0.id == id })?.store,
+                  let current = store.endpoint, printer.matches(current) else { continue }
+            if id == pickedID { inventory.selected = printer.id }
+            if let observation = store.fleetObservation(for: printer) { inventory.observations.append(observation) }
+        }
+        return inventory
     }
 
     /// Every printer follows the app's life (front, background, unlock) the same way.
@@ -166,18 +220,24 @@ import SwiftUI
 
     private func watch(_ member: Member) {
         let store = member.store
-        // Name, connection state and the printer's activity line, nothing per report.
-        watches[member.id] = store.$endpoint.map { $0?.displayName ?? "" }
-            .combineLatest(store.$phase.map { "\($0)" }, store.$snapshot.map { StudioPrinterFleet.activity($0) })
-            .map { "\($0)|\($1)|\($2)" }
+        // Menu progress changes need a redraw. Only endpoint, connection or job-state changes
+        // need a new dashboard report before the next heartbeat.
+        struct Connection: Equatable { let endpoint: StudioPrinterEndpoint?; let phase: StudioDeviceStore.Phase; let state: String? }
+        struct Menu: Equatable { let connection: Connection; let activity: String }
+        var previous = Connection(endpoint: store.endpoint, phase: store.phase, state: store.snapshot?.state)
+        watches[member.id] = store.$endpoint.combineLatest(store.$phase, store.$snapshot)
+            .map { Menu(connection: Connection(endpoint: $0, phase: $1, state: $2?.state), activity: Self.activity($2)) }
             .removeDuplicates().dropFirst()
-            .sink { [weak self] _ in
+            .sink { [weak self] change in
                 guard let self else { return }
                 self.revision &+= 1
-                // A new entry that now has a printer is saved as picked.
-                if member.id == self.pickedID, store.endpoint != nil { self.persistPicked() }
-                // A printer was saved, moved to another address or went: the route check and the Mac follow.
-                if !member.first { Task { @MainActor [weak self] in self?.refreshFurtherPrinters() } }
+                guard previous != change.connection else { return }
+                previous = change.connection
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if member.id == self.pickedID, store.endpoint != nil { self.persistPicked() }
+                    self.refreshFurtherPrinters()
+                }
             }
     }
 
@@ -209,6 +269,92 @@ import SwiftUI
         case .connecting, .authenticating, .awaitingStatus, .reconnecting: return "Connecting"
         case .disconnected, .suspended, .failed: return "Not connected"
         }
+    }
+}
+
+/// Saved printer identity, picker selection and fresh monitoring observations have independent lifetimes.
+struct StudioMobileFleetInventory: Equatable, Sendable {
+    struct Printer: Equatable, Encodable, Sendable {
+        let id: String
+        let host: String
+        let name: String
+
+        init?(_ endpoint: StudioPrinterEndpoint) {
+            guard StudioFurtherPrinterRegistry.isHomeAddress(endpoint.host), StudioMQTTCodec.validSerial(endpoint.serial) else { return nil }
+            id = StudioRemotePrintPolicy.printerSerialSHA256(endpoint.serial.uppercased())
+            host = endpoint.host
+            var cleaned = String.UnicodeScalarView()
+            for scalar in endpoint.displayName.unicodeScalars {
+                switch scalar.properties.generalCategory {
+                case .control, .format, .surrogate, .lineSeparator, .paragraphSeparator: cleaned.append(" ")
+                default: cleaned.append(scalar)
+                }
+            }
+            let trimmed = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
+            name = trimmed.isEmpty ? "Bambu printer" : String(trimmed.unicodeScalars.prefix(80)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func matches(_ endpoint: StudioPrinterEndpoint) -> Bool {
+            endpoint.host == host && StudioRemotePrintPolicy.printerSerialSHA256(endpoint.serial.uppercased()) == id
+        }
+    }
+    struct Observation: Equatable, Encodable, Sendable {
+        let id: String
+        let state: String
+        let age_seconds: Int
+    }
+    static let states = ["IDLE": "idle", "PREPARE": "preparing", "SLICING": "preparing", "RUNNING": "printing",
+                         "PAUSE": "paused", "FINISH": "finished", "FAILED": "failed"]
+    var printers: [Printer] = []
+    var selected: String?
+    var observations: [Observation] = []
+}
+
+struct StudioMobileFleetReport: Encodable, Sendable {
+    let inventory: StudioMobileFleetInventory
+    let presence: StudioMobilePresence
+    let installation: UUID
+    let controllerSession: UUID
+    let revision: Int
+
+    /// A full device restore may copy the regular client record to another iPhone or iPad.
+    /// Keep this dashboard identity in its own non-backed-up directory so the two installations diverge.
+    static func installationID(for client: UUID, root: URL? = nil) throws -> UUID {
+        let base = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        var directory = base.appendingPathComponent("StudioFleetIdentity", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var attributes = URLResourceValues()
+        attributes.isExcludedFromBackup = true
+        try directory.setResourceValues(attributes)
+        let file = directory.appendingPathComponent(client.uuidString.lowercased() + ".json")
+        return try StudioControllerLocalClientIdentity.loadOrCreate(at: file).id
+    }
+
+    /// Persist before transport so a late request from a previous foreground or launch loses.
+    @MainActor static func nextRevision(for installation: UUID, defaults: UserDefaults = .standard) throws -> Int {
+        let key = "StudioMobileFleetRevision." + installation.uuidString.lowercased()
+        let previous = defaults.integer(forKey: key)
+        guard (0..<9_007_199_254_740_991).contains(previous) else { throw StudioControllerError.invalidResponse }
+        let value = max(previous + 1, Int(Date().timeIntervalSince1970 * 1_000))
+        defaults.set(value, forKey: key)
+        return value
+    }
+
+    private enum Key: String, CodingKey {
+        case schema_version, installation_id, device_class, session_id, controller_session_id, revision
+        case printers, selected_printer_id, observations
+    }
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: Key.self)
+        try fields.encode(1, forKey: .schema_version)
+        try fields.encode(installation.uuidString.lowercased(), forKey: .installation_id)
+        try fields.encode(presence.device.rawValue, forKey: .device_class)
+        try fields.encode(presence.session.uuidString.lowercased(), forKey: .session_id)
+        try fields.encode(controllerSession.uuidString.lowercased(), forKey: .controller_session_id)
+        try fields.encode(revision, forKey: .revision)
+        try fields.encode(inventory.printers, forKey: .printers)
+        try fields.encode(inventory.selected, forKey: .selected_printer_id)
+        try fields.encode(inventory.observations, forKey: .observations)
     }
 }
 

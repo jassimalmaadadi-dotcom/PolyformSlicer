@@ -19,6 +19,7 @@ import re
 import ssl
 import stat
 import time
+import uuid
 
 MAX_HEADER = 8192
 CHUNK = 65536
@@ -56,7 +57,7 @@ def direct_tag_key(secret):
     return hashlib.sha256(b'studio-direct-v1|' + secret.encode('ascii')).digest()
 
 
-def parse_connect(data, authorization, targets, aliases=None, direct=False):
+def parse_connect(data, authorization, targets, aliases=None, direct=False, mobile_headers=None):
     """Strict HTTP/1 CONNECT only. Never forward proxy authorization upstream."""
     if len(data) > MAX_HEADER or not data.endswith(b'\r\n\r\n'):
         return 400, None
@@ -101,7 +102,78 @@ def parse_connect(data, authorization, targets, aliases=None, direct=False):
         return 403, None
     if headers.get(b'host') not in (None, fields[1]) or address not in targets:
         return 403, None
+    if mobile_headers is not None and address[1] == 8883:
+        for field in (b'x-polyform-device-class', b'x-polyform-mobile-session'):
+            if field in headers:
+                mobile_headers[field] = headers[field].decode('ascii', 'replace')
     return 200, address
+
+
+class TLSRecordActivity:
+    """Recognize complete TLS application records without retaining any payload."""
+    def __init__(self):
+        self.header = bytearray()
+        self.remaining = 0
+        self.application = False
+        self.valid = True
+
+    def feed(self, data):
+        offset = 0
+        completed = False
+        headers = 0
+        while self.valid and offset < len(data):
+            if self.remaining:
+                skip = min(self.remaining, len(data) - offset)
+                self.remaining -= skip
+                offset += skip
+                if self.remaining == 0 and self.application:
+                    completed = True
+                continue
+            count = min(5 - len(self.header), len(data) - offset)
+            self.header.extend(data[offset:offset + count])
+            offset += count
+            if len(self.header) != 5:
+                continue
+            # A pathological run of tiny records must not monopolize the relay
+            # loop. Stop observing this stream while its forwarding continues.
+            headers += 1
+            if headers > 256:
+                self.valid = False
+                break
+            kind, major, minor = self.header[:3]
+            self.remaining = int.from_bytes(self.header[3:], 'big')
+            self.application = kind == 23
+            self.valid = kind in (20, 21, 22, 23, 24) and major == 3 and minor <= 3 and self.remaining <= 18432
+            self.header.clear()
+        return completed and self.valid
+
+
+class MobileTunnelActivity:
+    """An authenticated mobile transport observation, independent of printer state."""
+    def __init__(self, presence, handle):
+        self.presence, self.handle = presence, handle
+        self.client, self.printer = TLSRecordActivity(), TLSRecordActivity()
+        self.awaiting_reply = False
+        self.exchanges = 0
+        self.last_update = None
+
+    def sent(self, data):
+        if self.client.feed(data):
+            self.awaiting_reply = True
+
+    def returned(self, data):
+        if not self.printer.feed(data) or not self.client.valid:
+            return
+        if self.awaiting_reply:
+            self.awaiting_reply = False
+            self.exchanges = min(2, self.exchanges + 1)
+        # A server handshake or an initial encrypted negotiation alone is
+        # insufficient. Wait for two client/peer application-record exchanges.
+        if self.exchanges >= 2:
+            now = self.presence.clock()
+            if self.last_update is None or now - self.last_update >= 1:
+                self.presence.flowing(self.handle)
+                self.last_update = now
 
 
 class Gateway:
@@ -136,6 +208,7 @@ class Gateway:
         self.idle_timeout = idle_timeout
         self.connect_timeout = connect_timeout
         self.dial = dial
+        self.mobile_connections = None
         self.active = 0
         self.budget = 30.0
         self.updated = time.monotonic()
@@ -165,7 +238,7 @@ class Gateway:
                      b'\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
         await asyncio.wait_for(writer.drain(), self.header_timeout)
 
-    async def pump(self, reader, writer, progress):
+    async def pump(self, reader, writer, progress, observe=None):
         while True:
             data = await reader.read(CHUNK)
             if not data:
@@ -173,11 +246,15 @@ class Gateway:
             writer.write(data)
             await asyncio.wait_for(writer.drain(), self.idle_timeout)
             progress()
+            if observe is not None:
+                observe(data)
 
     async def handle(self, reader, writer):
         upstream = None
         pumps = []
         admitted = False
+        presence = self.mobile_connections
+        handle = activity = None
         try:
             now = time.monotonic()
             self.budget = min(30.0, self.budget + max(0, now - self.updated) * 2)
@@ -193,8 +270,9 @@ class Gateway:
             except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
                 await self.reply(writer, 400)
                 return
+            mobile_headers = {}
             status, destination = parse_connect(data, self.authorization, self.targets | self.further(), self.aliases,
-                                                direct=self.direct is not None)
+                                                direct=self.direct is not None, mobile_headers=mobile_headers)
             if status != 200:
                 await self.reply(writer, status)
                 return
@@ -213,6 +291,17 @@ class Gateway:
             first = await asyncio.wait_for(reader.readexactly(5), self.header_timeout)
             if first[0] != 22 or first[1] != 3 or first[2] not in (1, 2, 3) or not 0 < int.from_bytes(first[3:], 'big') <= 18432:
                 return
+            if presence is not None and destination[1] == 8883:
+                negotiated = getattr(reader, 'mobile_device_class', None)
+                device = mobile_headers.get(b'x-polyform-device-class')
+                session = mobile_headers.get(b'x-polyform-mobile-session')
+                if negotiated and not mobile_headers:
+                    device, session = negotiated, str(uuid.uuid4())
+                if not negotiated or device == negotiated:
+                    handle = presence.open_tunnel(device, session)
+                if handle is not None:
+                    activity = MobileTunnelActivity(presence, handle)
+                    activity.sent(first)
             upstream.write(first)
             await asyncio.wait_for(upstream.drain(), self.header_timeout)
             last_progress = time.monotonic()
@@ -224,13 +313,15 @@ class Gateway:
                     remaining = self.idle_timeout - (time.monotonic() - last_progress)
                     if remaining <= 0: return
                     await asyncio.sleep(remaining)
-            pumps = [asyncio.create_task(self.pump(reader, upstream, progress)),
-                     asyncio.create_task(self.pump(upstream_reader, writer, progress)),
+            pumps = [asyncio.create_task(self.pump(reader, upstream, progress, activity.sent if activity else None)),
+                     asyncio.create_task(self.pump(upstream_reader, writer, progress, activity.returned if activity else None)),
                      asyncio.create_task(idle_watchdog())]
             await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
         except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             pass  # Fixed behavior; no raw data, credentials or errors logged.
         finally:
+            if handle is not None:
+                presence.close_tunnel(handle)
             for task in pumps:
                 task.cancel()
             if pumps:

@@ -78,11 +78,11 @@ final class StudioPrintAlertsTests: XCTestCase {
         let finished = StudioPrintAlertContent.make(.finished, job: "Benchy", printer: "JAJM H2C")
         XCTAssertEqual(finished, .init(title: "Print finished", body: "Benchy finished on JAJM H2C."))
         XCTAssertEqual(StudioPrintAlertContent.make(.failed(error: "0300-8003"), job: nil, printer: nil).body,
-                       "Your print stopped with error 0300-8003. Open Studio for details.")
+                       "Your print stopped with error 0300-8003. Open Polyform Slicer for details.")
         XCTAssertEqual(StudioPrintAlertContent.make(.runout, job: "Benchy", printer: nil).title, "Filament ran out")
         let notice = StudioPrintAlertContent.make(.attention(StudioPrinterHMS(attr: 0x0300_0100, code: 0x0002_0007)), job: nil, printer: nil,
                                                   notice: "The nozzle is clogged.")
-        XCTAssertEqual(notice.body, "The nozzle is clogged. Open Studio for details.")
+        XCTAssertEqual(notice.body, "The nozzle is clogged. Open Polyform Slicer for details.")
         let reminder = StudioPrintAlertContent.reminder(job: "Benchy")
         XCTAssertTrue(reminder.body.contains("expected to finish"))
         XCTAssertFalse(reminder.title.contains("finished"), "A reminder is an estimate, not a result")

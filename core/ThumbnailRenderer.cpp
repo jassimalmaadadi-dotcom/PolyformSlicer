@@ -16,6 +16,136 @@ namespace Studio::PrintPackage {
 RevisionThumbnail render_revision_thumbnail_full(const Slic3r::Model&,const Slic3r::DynamicPrintConfig&,std::uint64_t,const std::vector<std::size_t>&,const std::function<void()>&,ThumbnailLimits);
 RevisionThumbnail render_revision_thumbnail_sparse(const Slic3r::Model&,const Slic3r::DynamicPrintConfig&,std::uint64_t,const std::vector<std::size_t>&,const std::function<void()>&,ThumbnailLimits);
 RevisionThumbnail render_revision_thumbnail_snapshot(const Slic3r::Model&,const Slic3r::DynamicPrintConfig&,std::uint64_t,const std::vector<std::size_t>&,const std::function<void()>&,ThumbnailLimits);
+
+PlatePreviewVariants detail::render_x2d_plate_previews(const Slic3r::DynamicPrintConfig& config,
+    const std::function<Slic3r::Vec3d(const Slic3r::Vec3d&)>& iso_projection,
+    const Slic3r::Vec3d& iso_center, double iso_scale, const PreviewTriangleSource& triangles,
+    const std::function<void()>& checkpoint) {
+    using namespace Slic3r;
+    const auto* model = config.option<ConfigOptionString>("printer_model");
+    const auto* bed = config.option<ConfigOptionPoints>("printable_area");
+    if (!model || model->value != "Bambu Lab X2D" || !bed || bed->values.size() < 3) return {};
+
+    Vec2d low = Vec2d::Constant(std::numeric_limits<double>::infinity()), high = -low;
+    for (const auto& position : bed->values) {
+        low = low.cwiseMin(position);
+        high = high.cwiseMax(position);
+    }
+    const Vec2d span = high - low;
+    if (!span.allFinite() || span.minCoeff() <= 0) return {};
+
+    constexpr int dimension = 512;
+    const Vec2d bed_center = low + span * .5;
+    const double bed_scale = dimension / span.maxCoeff();
+    const Vec3d light = Vec3d(.35, -.45, .82).normalized(), fill = Vec3d(-.6, .2, .5).normalized();
+    // Optional previews run after the main render. A resource limit can omit
+    // them without consuming the main render's time budget or swallowing cancellation.
+    struct PreviewLimit {};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    auto check = [&] {
+        if (checkpoint) checkpoint();
+        if (std::chrono::steady_clock::now() >= deadline) throw PreviewLimit{};
+    };
+    std::uint64_t remaining_visits = 32000000;
+    PlatePreviewVariants result;
+    struct Target {
+        ThumbnailData& image;
+        std::vector<float> depth;
+        bool visible = false;
+    };
+    auto target = [](ThumbnailData& image) {
+        image.set(dimension, dimension);
+        std::fill(image.pixels.begin(), image.pixels.end(), 0);
+        return Target{image, std::vector<float>(dimension * dimension, -std::numeric_limits<float>::infinity())};
+    };
+    auto edge = [](const Vec3d& a, const Vec3d& b, double x, double y) {
+        return (x - a.x()) * (b.y() - a.y()) - (y - a.y()) * (b.x() - a.x());
+    };
+    auto draw = [&](Target& canvas, const PreviewTriangle& points, const auto& write_pixel) {
+        const double area = edge(points[0], points[1], points[2].x(), points[2].y());
+        if (!std::isfinite(area) || std::abs(area) < 1e-10) return;
+        auto first = [](double a, double b, double c) { return int(std::clamp(std::floor(std::min({a,b,c})), 0., double(dimension))); };
+        auto last = [](double a, double b, double c) { return int(std::clamp(std::ceil(std::max({a,b,c})), -1., double(dimension - 1))); };
+        const int x0 = first(points[0].x(), points[1].x(), points[2].x());
+        const int x1 = last(points[0].x(), points[1].x(), points[2].x());
+        const int y0 = first(points[0].y(), points[1].y(), points[2].y());
+        const int y1 = last(points[0].y(), points[1].y(), points[2].y());
+        if (x1 < x0 || y1 < y0) return;
+        const auto visits = std::uint64_t(x1 - x0 + 1) * std::uint64_t(y1 - y0 + 1);
+        if (visits > remaining_visits) throw PreviewLimit{};
+        remaining_visits -= visits;
+        for (int y = y0; y <= y1; ++y) {
+            if ((y & 15) == 0) check();
+            for (int x = x0; x <= x1; ++x) {
+                const double a = edge(points[1], points[2], x + .5, y + .5) / area;
+                const double b = edge(points[2], points[0], x + .5, y + .5) / area;
+                const double c = 1 - a - b;
+                if (a < -1e-12 || b < -1e-12 || c < -1e-12) continue;
+                const double depth = a * points[0].z() + b * points[1].z() + c * points[2].z();
+                const auto index = std::size_t(y * dimension + x);
+                if (depth < canvas.depth[index]) continue;
+                canvas.depth[index] = float(depth);
+                canvas.visible = true;
+                write_pixel(4 * index);
+            }
+        }
+    };
+    try {
+        auto no_light = target(result.no_light);
+        auto top = target(result.top);
+        result.pick.set(dimension, dimension);
+        std::fill(result.pick.pixels.begin(), result.pick.pixels.end(), 0);
+        triangles([&](const PreviewTriangle& world, bool reflected, const auto& rgb,
+                      std::size_t material, std::size_t instance_id) {
+            if (material == 0 || material > 255 || instance_id == 0 || instance_id > 0x00ffffff) throw PreviewLimit{};
+            Vec3d normal = (world[1] - world[0]).cross(world[2] - world[0]);
+            if (normal.squaredNorm() < 1e-24) return;
+            if (reflected) normal = -normal;
+            normal.normalize();
+            if (!normal.allFinite()) return;
+            PreviewTriangle iso_points, top_points;
+            for (std::size_t i = 0; i < world.size(); ++i) {
+                iso_points[i] = iso_projection(world[i]) - iso_center;
+                iso_points[i].head<2>() = iso_points[i].head<2>() * iso_scale + Vec2d::Constant(dimension * .5);
+                const Vec2d on_bed = (world[i].head<2>() - bed_center) * bed_scale;
+                top_points[i] = Vec3d(dimension * .5 + on_bed.x(), dimension * .5 - on_bed.y(), world[i].z());
+                if (!iso_points[i].allFinite() || !top_points[i].allFinite()) return;
+            }
+            // Bambu's unlit image encodes the zero-based project filament slot
+            // in alpha. Sampling once per pixel keeps those slot values exact.
+            const std::array<unsigned char, 4> unlit{rgb[0], rgb[1], rgb[2], static_cast<unsigned char>(256 - material)};
+            draw(no_light, iso_points, [&](std::size_t offset) {
+                std::copy(unlit.begin(), unlit.end(), no_light.image.pixels.begin() + offset);
+            });
+            const double shade = .36 + .52 * std::max(0., normal.dot(light)) + .12 * std::max(0., normal.dot(fill));
+            std::array<unsigned char, 4> shaded{0, 0, 0, 255};
+            for (std::size_t channel = 0; channel < rgb.size(); ++channel)
+                shaded[channel] = static_cast<unsigned char>(std::lround(rgb[channel] * shade));
+            // The pick image uses the completed slice's identify_id in RGB.
+            // Sharing the top raster pass gives both images identical visibility.
+            const std::array<unsigned char, 4> pick_color{
+                static_cast<unsigned char>(instance_id & 0xff),
+                static_cast<unsigned char>((instance_id >> 8) & 0xff),
+                static_cast<unsigned char>((instance_id >> 16) & 0xff),
+                255
+            };
+            draw(top, top_points, [&](std::size_t offset) {
+                std::copy(shaded.begin(), shaded.end(), top.image.pixels.begin() + offset);
+                std::copy(pick_color.begin(), pick_color.end(), result.pick.pixels.begin() + offset);
+            });
+        }, check);
+        check();
+        if (!top.visible) {
+            result.top.reset();
+            result.pick.reset();
+        }
+        if (!no_light.visible) result.no_light.reset();
+        return result;
+    } catch (const PreviewLimit&) {
+        return {};
+    }
+}
+
 static std::array<unsigned char, 4> decode_thumbnail_color(std::string_view value) {
     using detail::require;
     require((value.size() == 7 || value.size() == 9) && value.front() == '#',

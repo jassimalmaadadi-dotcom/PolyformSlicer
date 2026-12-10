@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import XCTest
@@ -41,6 +42,42 @@ final class StudioPrinterTrustTests: XCTestCase {
         XCTAssertThrowsError(try StudioPrinterTrust.loadVendorAnchors(at: path))
         try Data(pem("root").utf8).write(to: path)
         XCTAssertThrowsError(try StudioPrinterTrust.loadVendorAnchors(at: path), "A test CA cannot replace the pinned vendor bundle.")
+    }
+
+    func testScopedLegacyIssuerAndDirectSignedPath() throws {
+        let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-07T10:26:39Z"))
+        let allowed = try certificate("scoped-allowed")
+        let other = try certificate("scoped-other-trusted")
+        let fixturePin = SHA256.hash(data: SecCertificateCopyData(allowed) as Data).map { String(format: "%02x", $0) }.joined()
+
+        func accepted(_ leaf: String, _ through: [String] = [], serial expected: String? = nil,
+                      anchors: [SecCertificate]? = nil, offset: TimeInterval = 0) throws -> Bool {
+            let trust = try makeTrust("scoped-" + leaf, intermediates: through.map { "scoped-" + $0 })
+            let moment = date.addingTimeInterval(offset)
+            // Production trust never gives synthetic issuers the legacy exception. Apply its
+            // unchanged native validation first, then exercise the profile with the fixture issuer.
+            _ = StudioPrinterTrust.evaluate(trust, serial: expected ?? serial, anchors: anchors ?? [allowed, other],
+                                            verificationDate: moment)
+            guard SecTrustEvaluateWithError(trust, nil),
+                  let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate] else { return false }
+            return StudioPrinterCertificatePolicy.accepts(chain, expectedSerial: expected ?? serial, at: moment,
+                                                         legacyIssuer: fixturePin)
+        }
+
+        XCTAssertFalse(try evaluate("scoped-v1-direct"))
+        XCTAssertFalse(StudioPrinterTrust.evaluate(try makeTrust("scoped-v1-direct"), serial: serial,
+                                                  anchors: [allowed], verificationDate: date))
+        XCTAssertTrue(try accepted("v1-direct"))
+        XCTAssertFalse(try accepted("v1-other-direct"))
+        XCTAssertFalse(try accepted("v1-via-intermediate", ["intermediate"]))
+        XCTAssertFalse(try accepted("v1-via-v1-intermediate", ["v1-intermediate"]))
+        XCTAssertFalse(try accepted("v3-missing-basic-allowed"))
+        XCTAssertTrue(try accepted("v3-normal-other"))
+        XCTAssertFalse(try accepted("v1-direct", serial: "OTHERTEST123"))
+        XCTAssertFalse(try accepted("v1-direct", offset: 90 * 86400))
+        XCTAssertFalse(try accepted("v1-direct", offset: -10 * 86400))
+        XCTAssertFalse(try accepted("v1-direct", anchors: [other]))
+        XCTAssertFalse(try accepted("v1-direct", anchors: [try certificate("scoped-v1-direct")]))
     }
 
     func testLegacyTenYearCNOnlyLeafPassesExplicitVendorPolicy() throws {

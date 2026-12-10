@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Saves an independent copy under Files > On My iPad > PolyformSlicer > Exports.
+/// Saves an independent copy under Files > On My iPad > Polyform Slicer > Exports.
 /// Publish only after the complete copy exists and never replace an older export.
 enum StudioLocalFilesExport {
     nonisolated static func save(_ source: URL, named name: String, to directory: URL) throws -> URL {
@@ -62,10 +62,27 @@ struct StudioPackageExportDestination: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: StudioSpace.x16) {
+                if let data = request.x2dPlatePreview, let preview = UIImage(data: data) {
+                    HStack(spacing: StudioSpace.x16) {
+                        Image(uiImage: preview).resizable().scaledToFit()
+                            .frame(width: 88, height: 88)
+                            .accessibilityLabel("Exported plate preview")
+                            .accessibilityIdentifier("export.x2d.preview")
+                        VStack(alignment: .leading, spacing: StudioSpace.x4) {
+                            if let hotendSummary {
+                                Text(hotendSummary).studioFont(.value, weight: .semibold)
+                                    .accessibilityIdentifier("export.x2d.hotends")
+                            }
+                            Text("On the X2D, open Print Files from USB. Check the filament source for each nozzle and match the AMS slots before starting.")
+                                .studioFont(.body)
+                                .accessibilityIdentifier("export.x2d.filament")
+                        }
+                    }
+                }
                 TextField("File name", text: $name)
                     .textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
                     .accessibilityLabel("File name").accessibilityIdentifier("export.filename")
-                Text(folder?.lastPathComponent ?? "On My iPad › PolyformSlicer › Exports")
+                Text(folder?.lastPathComponent ?? "On My iPad › Polyform Slicer › Exports")
                     .studioFont(.body).foregroundStyle(StudioColor.textSecondary)
                     .accessibilityIdentifier("export.destination")
                 Button("Choose another folder…") { choosingLocation = true }
@@ -99,6 +116,15 @@ struct StudioPackageExportDestination: View {
         }
         .interactiveDismissDisabled(saving)
         .presentationDetents([.medium, .large])
+    }
+
+    private var hotendSummary: String? {
+        switch request.x2dHotends {
+        case [1]: return "Sliced for the left (main) hotend"
+        case [2]: return "Sliced for the right (auxiliary) hotend"
+        case [1, 2]: return "Sliced for both hotends"
+        default: return nil
+        }
     }
 
     private func saveCopy() {
