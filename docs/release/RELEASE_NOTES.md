@@ -21,3 +21,5 @@ On iPhone, 1.1.1 keeps the camera in portrait and adds full-screen pinch-to-zoom
 [Previous 124.70 release](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.0-beta.12470) · [Build from source](BUILD.md)
 
 If you report an issue, include the app and Companion builds, printer model, firmware and the step where it went wrong. Keep access codes and personal project files private.
+
+[Original public source beta (v0.1.0-beta)](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v0.1.0-beta).
