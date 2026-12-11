@@ -61,7 +61,7 @@ def copy_release_notices(folder, wheels):
     project = NATIVE / "THIRD_PARTY_NOTICES.md"
     shutil.copyfile(project, notices / "PROJECT-THIRD-PARTY-NOTICES.md")
     tag = "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer"
-    version = "v1.1.0-beta.12470"
+    version = "v1.1.2-companion.12473"
 
     def project_link(match):
         path = match.group(1)
@@ -79,7 +79,7 @@ def copy_release_notices(folder, wheels):
 
 def windows_release_version():
     version, display = release_version()
-    return f"{version}.12470", f"{display} (124.70)"
+    return f"{version}.12473", f"{display} (124.73)"
 
 
 def launcher_resources(version, display):

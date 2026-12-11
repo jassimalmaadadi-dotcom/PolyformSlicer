@@ -48,7 +48,7 @@ if ((Get-FileHash (Join-Path $app 'LICENSE')).Hash -ne (Get-FileHash 'LICENSE').
         if ($source -cne $packed) { throw "Project notice does not match the checkout: $($pair[0])" }
     }
 }
-$expectedSource = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.0-beta.12470/Polyform-Slicer-Companion-Windows-124.70-source.tar.gz'
+$expectedSource = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.2-companion.12473/Polyform-Slicer-Companion-Windows-124.73-source.tar.gz'
 if (!(Get-Content -Raw -LiteralPath (Join-Path $app 'CORRESPONDING-SOURCE.md')).Contains($expectedSource)) {
     throw 'Missing corresponding project source URL'
 }
@@ -63,7 +63,7 @@ foreach ($binary in @($setup, $launcher)) {
     $info = (Get-Item -LiteralPath $binary).VersionInfo
     $version = @($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart) -join '.'
     if ($info.ProductName -cne 'Polyform Slicer Companion') { throw "Incorrect product branding on $binary" }
-    if ($version -ne '0.1.0.12470') { throw "Unexpected Windows file version $version for $binary" }
+    if ($version -ne '0.1.0.12473') { throw "Unexpected Windows file version $version for $binary" }
 }
 $dashboardTest = Join-Path $PSScriptRoot '../tests/test_device_rows.py'
 @'
@@ -134,6 +134,6 @@ if ($nativeX64) {
     & $bundled -I -B "$PSScriptRoot\upgrade_profile.py" $app verify $profileReceipt
     if ($LASTEXITCODE -ne 0) { throw 'Encrypted profile migration check failed' }
     Run-Checked (Join-Path $app 'Uninstall.exe') @('/S')
-    Write-Host '124.69 to 124.70 upgrade, branding, registry, login, and DPAPI continuity passed'
+    Write-Host '124.69 to 124.73 fixture upgrade, branding, registry, login, and DPAPI continuity passed'
 
 }

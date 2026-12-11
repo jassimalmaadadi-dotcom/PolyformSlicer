@@ -1,14 +1,14 @@
 # Polyform Slicer Companion v0.1 Beta installer
 
-Download the unsigned Windows x64 Setup asset and its checksum from the customer beta release. The installed executable displays Companion v0.1 Beta (124.71). The project source and checksums are available with the installer. [Release downloads](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.1-beta.12471)
+Download the unsigned Windows x64 Setup asset and its checksum from the customer beta release. The installed executable displays Companion v0.1 Beta (124.73). The project source and checksums are available with the installer. [Release downloads](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.2-companion.12473)
 
 Open the downloaded Setup executable on a Windows 11 x64 PC. Choose **Polyform Slicer Companion** from the Start menu after setup. The installer uses your Windows account and includes the same application and runtime as the portable ZIP.
 
-Setup uses `%LOCALAPPDATA%\Programs\Polyform Slicer Companion`. To update an installed 124.70 copy, stop Companion, close it, then run Setup from the same Windows account. Setup keeps your saved printers, paired devices and existing sign-in preference. If Setup finds an unknown installation or occupied destination it stops and explains how to continue.
+Setup uses `%LOCALAPPDATA%\Programs\Polyform Slicer Companion`. To update an installed 124.71 copy, stop Companion, close it, then run Setup from the same Windows account. Setup keeps your saved printers, paired devices and existing sign-in preference. If Setup finds an unknown installation or occupied destination it stops and explains how to continue.
 
 Uninstall removes the installed application, its shortcut, and its registration. Companion’s setup and printer credentials remain under your account in `%LOCALAPPDATA%\PolyformSlicer Companion`. Uninstall clears a sign-in entry when it points to the copy being removed.
 
-This is an unsigned preview. Hosted Windows Server 2025 x64 checks passed the clean install, Start menu launch, uninstall and 124.70 upgrade with startup both on and off. On Windows 11 ARM64 use the x64 portable ZIP under emulation. Setup is for x64 Windows. Acceptance on a Windows 11 x64 PC with a paired mobile device and printer remains pending.
+This is an unsigned preview. The release validation covers clean installation, Start menu launch, uninstall and upgrade from 124.71 with startup both on and off on Windows Server 2025 x64. On Windows 11 ARM64 use the x64 portable ZIP under emulation. Setup is for x64 Windows. Acceptance on a Windows 11 x64 PC with a paired mobile device and printer remains pending.
 
 ## Build from the verified ZIP
 
