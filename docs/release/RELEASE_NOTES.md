@@ -1,5 +1,11 @@
 # Polyform Slicer release notes
 
+## Mac Companion 29 beta
+
+[Signed Mac ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-macOS-arm64-build29.zip) · [Mac source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-macOS-build29-source.tar.gz) · [Mac checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/SHA256SUMS-macOS.txt)
+
+Leave your existing installation in place. Open the separate numbered app and follow the [update and recovery instructions](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.3-companion.12474). Clean setup, upgrade from 28 and restart passed on a local Apple silicon virtual Mac with synthetic data. Live printer and remote pairing behavior remain unverified.
+
 ## Windows Companion 124.74 beta
 
 [Windows Setup, portable ZIP, matching source and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.3-companion.12474) · [Upgrade guide](../../controller/windows/INSTALLER.md)
