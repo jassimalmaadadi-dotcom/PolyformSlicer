@@ -1,10 +1,18 @@
 # Polyform Slicer release notes
 
+## Windows Companion 124.74 beta
+
+[Windows Setup, portable ZIP, matching source and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.3-companion.12474) · [Upgrade guide](../../controller/windows/INSTALLER.md)
+
+Windows Companion now checks filament and nozzle assignments before a reviewed print and distinguishes an upload from a confirmed start. Check the printer before retrying an uncertain job. Polyform Slicer 1.1.2 and Mac Companion 28 remain available.
+
+The unsigned packages rebuilt byte for byte. Software checks covered 16 printer profiles. Build 124.74 has not been run on Windows 11. Clean installation, upgrades, pairing retention, restart and physical printing remain unverified.
+
 ## Companion for 1.1.2 (124.73)
 
-[Current downloads, source and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.2-companion.12473) · [Matching iPhone/iPad source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.2-beta.12473)
+[124.73 downloads, source and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.2-companion.12473) · [Matching iPhone/iPad source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.2-beta.12473)
 
-The current desktop packages are Mac build 28 (signed and notarized) and Windows build 124.73 (unsigned Setup or portable ZIP). Clean installation and in-place upgrade checks passed with synthetic settings and pairings. Printer compatibility changes were verified in software; physical printing has not been verified.
+The desktop packages in this release were Mac build 28 (signed and notarized) and Windows build 124.73 (unsigned Setup or portable ZIP). Clean installation and in-place upgrade checks passed with synthetic settings and pairings. Printer compatibility changes were verified in software; physical printing has not been verified.
 
 ## Companion for 1.1.1 (124.71)
 

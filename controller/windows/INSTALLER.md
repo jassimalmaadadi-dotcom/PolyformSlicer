@@ -1,16 +1,20 @@
 # Install or update Polyform Slicer Companion for Windows
 
-[Download Setup 124.73](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.2-companion.12473/Polyform-Slicer-Companion-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.2-companion.12473/Polyform-Slicer-Companion-Windows-x64.zip) · [SHA-256 checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.2-companion.12473/SHA256SUMS.txt)
+[Download Setup 124.74](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-Windows-x64.zip) · [SHA-256 checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/SHA256SUMS.txt)
 
-Run Setup from your Windows account on an x64 PC, then open **Polyform Slicer Companion** from Start. Windows may show **Unknown publisher**; this installer is unsigned. Windows 11 on ARM can run the portable x64 app under emulation, but not the installer.
+On Windows 11 x64, run Setup from your Windows account and open **Polyform Slicer Companion** from Start. Windows may show **Unknown publisher** because this preview is unsigned. On Windows 11 ARM64, use the full portable x64 ZIP under emulation. Setup requires x64 Windows.
 
-## Update build 124.71 in place
+## Update build 124.73 in place
 
-1. On the existing account, stop Companion and exit it.
-2. Run the new 124.71 Setup under the same Windows account. Do not uninstall first; both versions have the same installer filename, so check the download’s release and hash.
-3. Open Companion from Start. Verify your printers, pairings and **Start when I sign in** setting are still there.
+1. Stop Companion and exit it. Keep the existing installation in place.
+2. Run Setup 124.74 under the same Windows account. Both releases use the same filename, so check the release and SHA-256 checksum before opening the file.
+3. Open Companion from Start and check for **v0.1 Beta (124.74)**. Verify your saved printers, paired devices and **Start when I sign in** preference.
 
-The exact upgrade from public build 124.71 was tested on a Windows Server 2025 x64 VM with synthetic pairs. If Setup cannot recognize your existing installation, stop instead of deleting its folder or saved profiles. Uninstall removes the app and Start shortcut, not the saved settings under your account. It clears a sign-in entry only when it points to the removed copy.
+If Setup cannot recognize your installation, stop and check the installed build. Keep the existing app and saved profiles. Setup uses `%LOCALAPPDATA%\Programs\Polyform Slicer Companion`. Uninstall removes the application, shortcut and registration. Saved settings stay in `%LOCALAPPDATA%\PolyformSlicer Companion`. Uninstall clears a sign-in entry only if it points to the removed copy.
+
+The previous upgrade from public 124.71 to 124.73 was tested on a Windows Server 2025 x64 VM with synthetic pairings and startup both enabled and disabled. Clean installation, upgrade from 124.73 and restart on Windows 11 x64 remain unverified for 124.74.
+
+If an update is interrupted after the old app is removed, Setup may need to run again. Keep your saved profiles. [Previous release and recovery download](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.2-companion.12473)
 
 ## Build from the verified ZIP
 
