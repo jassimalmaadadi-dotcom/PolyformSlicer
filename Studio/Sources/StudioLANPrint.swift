@@ -4,6 +4,14 @@ import CoreFoundation
 import PrinterFileTransfer
 import SwiftUI
 
+/// This boundary receives only a local correlation key, an admission time,
+/// and closed enums. No printer response, filename or device identity.
+@MainActor protocol StudioPrintUsageRecording: AnyObject {
+    var enabled: Bool { get }
+    func printOutcome(_ event: StudioUsageSharing.Event, route: StudioUsageSharing.Route, jobKey: String, startedAt: Date)
+}
+extension StudioUsageSharing: StudioPrintUsageRecording {}
+
 /// A print started over the printer's own local interface, which the owner
 /// opens with LAN-only + Developer Mode: the sliced project is uploaded to the
 /// printer with the access code (FTPS), then Bambu's `project_file` print
@@ -21,7 +29,7 @@ struct StudioLANPrintJob: Codable, Equatable, Identifiable {
     /// but never saw the print start). Every other Mac-route state mirrors the
     /// Mac's own record of the job (uploading = the Mac uploading to the printer).
     enum State: String, Codable {
-        case uploading, sending, sent, printing, attention, failed, uncertain
+        case uploading, sending, sent, printing, completed, attention, failed, uncertain
         case uploadingToMac, submitting, unconfirmed
     }
     /// direct: this iPad uploads and sends on its own local session.
@@ -59,20 +67,51 @@ struct StudioLANPrintJob: Codable, Equatable, Identifiable {
     /// answer is never evidence about this job. nil on records written
     /// before the binding existed.
     var macControllerID: UUID?
+    /// Prior helpers combined RUNNING and FINISH into a single “printing”
+    /// receipt. Never count that ambiguous historical outcome as RUNNING.
+    var macReportsRunningOnly = false
     /// Mac route: the owner checked the printer and dismissed this job on the
     /// iPad because its Mac could no longer settle it. Kept in the history;
     /// nothing was claimed about the print and nothing is sent again.
     var settledOnIPad = false
+    /// Preserve the command transport across a lost POST reply. A GET
+    /// after reconnect can travel over a different route. No marker on
+    /// older jobs, calibration, or a print admitted without sharing.
+    var pendingUsageRoute: StudioUsageSharing.Route?
+
+    /// The first conclusive observation consumes the marker. In particular,
+    /// never infer RUNNING from upload, acceptance, FINISH, or older helpers
+    /// that merged RUNNING and FINISH. A lost POST can still resolve by GET.
+    mutating func takeUsageOutcome(sawRunning: Bool = false, matchedFailure: Bool = false,
+                                   lookupExpired: Bool = false) -> (StudioUsageSharing.Event, StudioUsageSharing.Route)? {
+        guard let carrier = pendingUsageRoute else { return nil }
+        let event: StudioUsageSharing.Event
+        switch state {
+        case .printing:
+            event = (route == .direct ? commandAccepted : macReportsRunningOnly) ? .printStarted : .printUnconfirmed
+        case .completed:
+            event = route == .direct && commandAccepted && sawRunning ? .printStarted : .printUnconfirmed
+        case .failed: event = .printFailed
+        case .attention: event = matchedFailure ? .printFailed : .printUnconfirmed
+        case .uncertain where wantsMacLookup && !lookupExpired: return nil
+        case .uncertain, .unconfirmed: event = .printUnconfirmed
+        case .uploading, .sending, .sent, .uploadingToMac, .submitting:
+            guard lookupExpired else { return nil }
+            event = .printUnconfirmed
+        }
+        pendingUsageRoute = nil
+        return (event, carrier)
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, createdAt, state, taskName, remoteFile, uploadedBytes, totalBytes, reason, acknowledged, commandAccepted
         case route, artifactID, macState, macStage, macUploadedBytes, macTotalBytes, macRecordMissing
-        case macControllerID, settledOnIPad
+        case macControllerID, settledOnIPad, macReportsRunningOnly, pendingUsageRoute
     }
 
     var finished: Bool {
-        if route == .viaMac { return [.sent, .printing, .attention, .unconfirmed, .failed, .uncertain].contains(state) }
-        return [.sent, .printing, .attention, .failed, .uncertain].contains(state)
+        if route == .viaMac { return [.sent, .printing, .completed, .attention, .unconfirmed, .failed, .uncertain].contains(state) }
+        return [.sent, .printing, .completed, .attention, .failed, .uncertain].contains(state)
     }
     /// In flight, or unknown and not yet checked by the owner. A Mac-route
     /// job also blocks while the Mac watches for the start, and after a
@@ -109,6 +148,7 @@ struct StudioLANPrintJob: Codable, Equatable, Identifiable {
         case .sending: return "Starting the print…"
         case .sent: return "Sent. The printer is getting ready…"
         case .printing: return "Printing"
+        case .completed: return "Print completed"
         case .attention: return "The printer needs attention"
         case .failed: return "The print didn't start"
         case .uncertain: return commandAccepted ? "Print start not confirmed" : "Check the printer"
@@ -123,7 +163,8 @@ struct StudioLANPrintJob: Codable, Equatable, Identifiable {
         case .uploading: return "Your computer is uploading to the printer…"
         case .sending: return "Your computer is starting the print…"
         case .sent: return "Sent. The printer is getting ready…"
-        case .printing: return "Printing"
+        case .printing: return macReportsRunningOnly ? "Printing" : "Companion reported a start or completion"
+        case .completed: return "Print completed"
         case .attention: return "The printer needs attention"
         case .unconfirmed: return "Check the printer"
         case .failed: return "The print didn't start"
@@ -145,7 +186,7 @@ struct StudioLANPrintJob: Codable, Equatable, Identifiable {
                 return "It may have started; the printer's answer was lost. Check the printer before printing again. Nothing will be resent." + (reason.map { " (\($0))" } ?? "")
             case .unconfirmed:
                 return "Your computer sent it, but the printer hasn't shown it starting. Check the printer." + (reason.map { " \($0)" } ?? "")
-            case .sent, .attention, .printing, .uploading, .sending: return reason
+            case .sent, .attention, .printing, .completed, .uploading, .sending: return reason
             case .uploadingToMac, .submitting: return nil
             }
         }
@@ -179,7 +220,7 @@ extension StudioLANPrintJob {
         acknowledged = try values.decode(Bool.self, forKey: .acknowledged)
         route = try values.decodeIfPresent(Route.self, forKey: .route) ?? .direct
         commandAccepted = try values.decodeIfPresent(Bool.self, forKey: .commandAccepted) ?? false
-        if route == .direct && [.sent, .printing, .attention].contains(state) { commandAccepted = true }
+        if route == .direct && [.sent, .printing, .completed, .attention].contains(state) { commandAccepted = true }
         artifactID = try values.decodeIfPresent(UUID.self, forKey: .artifactID)
         macState = try values.decodeIfPresent(String.self, forKey: .macState)
         macStage = try values.decodeIfPresent(String.self, forKey: .macStage)
@@ -187,7 +228,10 @@ extension StudioLANPrintJob {
         macTotalBytes = try values.decodeIfPresent(Int.self, forKey: .macTotalBytes)
         macRecordMissing = try values.decodeIfPresent(Bool.self, forKey: .macRecordMissing) ?? false
         macControllerID = try values.decodeIfPresent(UUID.self, forKey: .macControllerID)
+        macReportsRunningOnly = try values.decodeIfPresent(Bool.self, forKey: .macReportsRunningOnly) ?? false
         settledOnIPad = try values.decodeIfPresent(Bool.self, forKey: .settledOnIPad) ?? false
+        // An unknown analytics value cannot make print history unreadable.
+        pendingUsageRoute = try? values.decode(StudioUsageSharing.Route.self, forKey: .pendingUsageRoute)
     }
 
     /// The iPad state for the Mac's job state. Anything unknown is uncertain.
@@ -197,6 +241,7 @@ extension StudioLANPrintJob {
         case "sending": return .sending
         case "sent": return .sent
         case "printing": return .printing
+        case "completed": return .completed
         case "attention": return .attention
         case "unconfirmed": return .unconfirmed
         case "failed": return .failed
@@ -211,7 +256,7 @@ extension StudioLANPrintJob {
         case .uploading: return 0
         case .sending: return 1
         case .sent: return 2
-        case .printing, .attention, .unconfirmed, .failed, .uncertain: return 3
+        case .printing, .completed, .attention, .unconfirmed, .failed, .uncertain: return 3
         }
     }
 }
@@ -256,9 +301,9 @@ struct StudioLANStartWatch: Equatable, Sendable {
         var hms: [String] = []
     }
     enum Verdict: Equatable, Sendable {
-        /// Our file is running (or finished after the printer moved on from
-        /// the state it showed before the command).
+        /// RUNNING was observed. Completion alone never counts as observed running.
         case printing(newHMS: [String])
+        case completed
         /// Our file paused, failed or raised a new error after the command.
         case attention(String)
         /// Our file is being prepared (heating, leveling, calibrating). Shown once.
@@ -276,6 +321,7 @@ struct StudioLANStartWatch: Equatable, Sendable {
     private(set) var announcedPreparing = false
     /// A busy state (not IDLE/FINISH/FAILED) was reported after the command.
     private(set) var sawBusy = false
+    private(set) var matchedFailure = false
 
     static let stoppedBeforeStart = "The print stopped before it started (canceled or failed)."
 
@@ -311,13 +357,15 @@ struct StudioLANStartWatch: Equatable, Sendable {
             }
             return nil
         }
+        matchedFailure = stateMoved && state == "FAILED"
         let newError = (report.printError ?? 0) != 0 && report.printError != baseline.printError
         if newError { return .attention("The printer reported an error.") }
         guard stateMoved else { return nil }
         switch state {
         case "PAUSE": return .attention("The printer paused the print.")
         case "FAILED": return .attention("The printer stopped the print.")
-        case "RUNNING", "FINISH": return .printing(newHMS: report.hms.filter { !baseline.hms.contains($0) })
+        case "FINISH": return .completed
+        case "RUNNING": return .printing(newHMS: report.hms.filter { !baseline.hms.contains($0) })
         case "PREPARE", "SLICING":
             guard !announcedPreparing else { return nil }
             announcedPreparing = true
@@ -341,6 +389,8 @@ extension StudioLANStartWatch.Report {
 @MainActor private final class StudioA1StartObservation {
     private(set) var preparing = false
     private(set) var started = false
+    private(set) var completed = false
+    private(set) var failed = false
     private(set) var attention: String?
     private var observer: AnyCancellable?
 
@@ -350,12 +400,15 @@ extension StudioLANStartWatch.Report {
         observer = device.jobObservations.dropFirst().compactMap { $0 }.sink { [weak self] value in
             guard value.transportSessionID == session, value.printerSerialSHA256 == serialHash,
                   value.receipt.receivedUptime >= after,
-                  value.report[.subtaskID] == taskID else { return }
+                  value.report.localSubtaskID == taskID else { return }
             switch value.report[.state]?.uppercased() {
             case "PREPARE", "SLICING": self?.preparing = true
             case "RUNNING": self?.started = true
+            case "FINISH": self?.completed = true
             case "PAUSE": self?.attention = "The printer paused the print. Check the printer's screen."
-            case "FAILED": self?.attention = "The print stopped during startup. Check the printer's screen."
+            case "FAILED":
+                self?.failed = true
+                self?.attention = "The print stopped during startup. Check the printer's screen."
             default: break
             }
         }
@@ -363,6 +416,10 @@ extension StudioLANStartWatch.Report {
 }
 
 @MainActor final class StudioLANPrinter: ObservableObject {
+    struct FeedEvidence: Equatable {
+        let feeds: [StudioFeedReview.Feed]
+        let tools: [StudioFeedReview.Tool]
+    }
     struct Request {
         let package: StudioPrintPackage
         let taskName: String
@@ -384,6 +441,7 @@ extension StudioLANStartWatch.Report {
         /// retains its dedicated local review.
         var printerModel: String? = nil
         var rackPrintReview: StudioRackPrintReview? = nil
+        var feedEvidence: FeedEvidence? = nil
         /// Calibration tasks only (flow dynamics wizard): the real plate and
         /// Bambu's bed_leveling boolean. nil keeps an ordinary print's fields.
         var bedType: String? = nil
@@ -441,6 +499,7 @@ extension StudioLANStartWatch.Report {
     @Published private(set) var watchingJob: UUID?
     private var watchTask: Task<Void, Never>?
     private let recordURL: URL?
+    private let usage: any StudioPrintUsageRecording
     /// Mac route: jobs whose answer was lost and that the Mac says it has no
     /// record of (read this session). Only these can be voided.
     @Published private(set) var missingOnMac: Set<UUID> = []
@@ -502,7 +561,9 @@ extension StudioLANStartWatch.Report {
     init(storageRoot: URL? = nil,
          macPollDelay: @escaping @Sendable (TimeInterval) async -> Void = { seconds in _ = try? await Task.sleep(for: .seconds(seconds)) },
          backgroundActivity: StudioBackgroundActivity = .application, sendActivity: StudioPrintSendActivity? = nil,
-         testUpload: TestUpload? = nil, printerReplyTimeout: TimeInterval = 20) {
+         testUpload: TestUpload? = nil, printerReplyTimeout: TimeInterval = 20,
+         usage: any StudioPrintUsageRecording = StudioUsageSharing.shared) {
+        self.usage = usage
         self.testUpload = testUpload
         self.printerReplyTimeout = printerReplyTimeout
         self.macPollDelay = macPollDelay
@@ -523,16 +584,28 @@ extension StudioLANStartWatch.Report {
         // An app that closed mid-job: an upload alone printed nothing; a print
         // command may have been sent, so that one is unknown, never resent.
         for index in loaded.indices {
-            if loaded[index].route == .viaMac { Self.recoverMacJobAfterRelaunch(&loaded[index]); continue }
-            switch loaded[index].state {
-            case .uploading:
-                loaded[index].state = .failed
-                loaded[index].reason = "Polyform Slicer closed during the upload."
-            case .sending, .sent:
-                loaded[index].state = .uncertain
-                loaded[index].acknowledged = false
-                loaded[index].reason = "Polyform Slicer closed before the print's start was confirmed. Check the printer's screen."
-            default: break
+            let previousState = loaded[index].state
+            if loaded[index].route == .viaMac {
+                Self.recoverMacJobAfterRelaunch(&loaded[index])
+            } else {
+                switch loaded[index].state {
+                case .uploading:
+                    loaded[index].state = .failed
+                    loaded[index].reason = "Polyform Slicer closed during the upload."
+                case .sending, .sent:
+                    loaded[index].state = .uncertain
+                    loaded[index].acknowledged = false
+                    loaded[index].reason = "Polyform Slicer closed before the print's start was confirmed. Check the printer's screen."
+                default: break
+                }
+            }
+            // Only a genuine recovery transition can generate an outcome.
+            // Pending Companion jobs wait for the bound controller's GET.
+            guard loaded[index].pendingUsageRoute != nil else { continue }
+            if !usage.enabled || (previousState == loaded[index].state && !loaded[index].wantsMacLookup) {
+                loaded[index].pendingUsageRoute = nil
+            } else if let (event, route) = loaded[index].takeUsageOutcome() {
+                usage.printOutcome(event, route: route, jobKey: loaded[index].id.uuidString, startedAt: loaded[index].createdAt)
             }
         }
         jobs = loaded
@@ -555,6 +628,7 @@ extension StudioLANStartWatch.Report {
             if [.uploading, .sending, .sent].contains(jobs[index].state) { jobs[index].state = .uncertain }
             jobs[index].acknowledged = true
             jobs[index].settledOnIPad = true
+            recordOutcome(index)
             missingOnMac.remove(id)
         }
         try? persist()
@@ -593,8 +667,12 @@ extension StudioLANStartWatch.Report {
         defer { isSending = false }
         let id = UUID()
         jobs.append(StudioLANPrintJob(id: id, createdAt: Date(), state: .uploading, taskName: request.taskName,
-                                      totalBytes: size.intValue))
+                                      totalBytes: size.intValue,
+                                      pendingUsageRoute: !request.isCalibrationTask && usage.enabled ? .unknown : nil))
         do { try persist() } catch { jobs.removeLast(); throw StudioLANPrintError.recordUnavailable }
+        if !request.isCalibrationTask, let job = jobs.last {
+            StudioUsageMilestones.shared.record(.printAttempt, startedAt: job.createdAt)
+        }
         created(id)
         // Switching apps mid-send keeps the connection and borrows background
         // time until the print command has its answer (UX #20).
@@ -652,6 +730,26 @@ extension StudioLANStartWatch.Report {
             update(id) { $0.state = .failed; $0.reason = "The printer status is unavailable or no longer idle, so the print command wasn't sent." }
             return
         }
+        if request.feedEvidence != nil {
+            // Require a complete new report on the retained session after
+            // upload. A temperature delta cannot renew the reviewed sources.
+            let boundary = device.printReviewBoundary()
+            func freshReview() -> Bool {
+                device.existingLocalPrintSession() == access.session &&
+                    device.printFullReceipt?.arrived(after: boundary) == true
+            }
+            device.refreshInventoryForSync()
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !Task.isCancelled, !cancelledUploads.contains(id), !expiredUploads.contains(id),
+                  device.existingLocalPrintSession() == access.session,
+                  !freshReview(), ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            guard !Task.isCancelled, !cancelledUploads.contains(id), !expiredUploads.contains(id), freshReview() else {
+                update(id) { $0.state = .failed; $0.reason = "File uploaded. No fresh nozzle and filament report arrived. No print command was sent." }
+                return
+            }
+        }
         if let review = request.rackPrintReview {
             func needsFreshRackReport() -> Bool {
                 device.withExistingBackgroundPrintReview(id, session: access.session) {
@@ -701,11 +799,18 @@ extension StudioLANStartWatch.Report {
             update(id) { $0.state = .failed; $0.reason = Self.backgroundExpiredText }
             return
         }
-        guard update(id, persistOrFail: true, { $0.state = .sending }) else {
+        let a1TaskID = Self.a1LocalTaskID(request: request, jobID: id)
+        if let a1TaskID, StudioPrinterJobReport.localID(device.snapshot?.reportTree["subtask_id"]) == a1TaskID {
+            update(id) { $0.state = .failed; $0.reason = "The printer is already using this task ID. No print command was sent." }
+            return
+        }
+        guard update(id, persistOrFail: true, {
+            $0.state = .sending
+            if $0.pendingUsageRoute != nil { $0.pendingUsageRoute = .direct }
+        }) else {
             update(id) { $0.state = .failed; $0.reason = StudioLANPrintError.recordUnavailable.errorDescription }
             return
         }
-        let a1TaskID = Self.a1LocalTaskID(request: request, jobID: id)
         let evidence = a1TaskID.map {
             StudioA1StartObservation(device: device, session: access.session, serial: access.serial, taskID: $0)
         }
@@ -764,17 +869,18 @@ extension StudioLANStartWatch.Report {
         // 3. Watch the printer's own report for the start (read-only), in the
         // background so the sheet is free; no other print starts meanwhile.
         followLocalStart(id, file: uploadedFilename, taskName: request.taskName, baseline: baseline,
-                         session: access.session, device: device, a1Evidence: evidence)
+                         session: access.session, device: device, a1Evidence: evidence, requiresTaskID: evidence != nil,
+                         recordRunning: !request.isCalibrationTask)
     }
 
     private func followLocalStart(_ id: UUID, file: String, taskName: String, baseline: StudioLANStartWatch.Report,
                                   session: UUID, device: StudioDeviceStore, a1Evidence: StudioA1StartObservation?,
-                                  requiresTaskID: Bool = false) {
+                                  requiresTaskID: Bool = false, recordRunning: Bool = true) {
         let watch = StudioLANStartWatch(marker: String(file.prefix { $0 != "." }), taskName: taskName, baseline: baseline)
         watchingJob = id
         watchTask = Task { [weak self] in
             await self?.watchStart(id, watch: watch, session: session, device: device,
-                                   a1Evidence: a1Evidence, requiresTaskID: requiresTaskID)
+                                   a1Evidence: a1Evidence, requiresTaskID: requiresTaskID, recordRunning: recordRunning)
             // A watch the owner stopped may finish after a newer one began.
             guard let self, self.watchingJob == id else { return }
             self.watchingJob = nil
@@ -788,11 +894,11 @@ extension StudioLANStartWatch.Report {
     /// only what the printer reported after the command counts
     /// (StudioLANStartWatch).
     private func watchStart(_ id: UUID, watch initial: StudioLANStartWatch, session: UUID, device: StudioDeviceStore,
-                            a1Evidence: StudioA1StartObservation?, requiresTaskID: Bool) async {
+                            a1Evidence: StudioA1StartObservation?, requiresTaskID: Bool, recordRunning: Bool) async {
         var watch = initial
         var sessionLostAt: ContinuousClock.Instant?
         let checkingUntil = ContinuousClock.now + .seconds(30)
-        for _ in 0..<(25 * 60) {
+        for tick in 0..<(25 * 60) {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
             // Reports from another session never settle this watch, so a changed
@@ -811,14 +917,18 @@ extension StudioLANStartWatch.Report {
             let fresh = device.statusIsFresh || device.canObserveBackgroundPrint(session: session)
             if let a1Evidence, current == session, fresh {
                 if let attention = a1Evidence.attention {
-                    update(id) { $0.state = .attention; $0.commandAccepted = true; $0.reason = attention }
+                    update(id, matchedFailure: a1Evidence.failed) { $0.state = .attention; $0.commandAccepted = true; $0.reason = attention }
+                    return
+                }
+                if a1Evidence.completed && !a1Evidence.started {
+                    update(id) { $0.state = .completed; $0.commandAccepted = true; $0.reason = nil }
                     return
                 }
                 if a1Evidence.started {
                     if let job = jobs.first(where: { $0.id == id }) {
                         StudioUsageMilestones.shared.record(.printStarted, startedAt: job.createdAt)
                     }
-                    update(id) { $0.state = .printing; $0.commandAccepted = true; $0.reason = nil }
+                    update(id, sawRunning: true) { $0.state = a1Evidence.completed ? .completed : .printing; $0.commandAccepted = true; $0.reason = nil }
                     return
                 }
                 if a1Evidence.preparing, jobs.first(where: { $0.id == id })?.state == .sending {
@@ -826,6 +936,7 @@ extension StudioLANStartWatch.Report {
                 }
             }
             if requiresTaskID {
+                if fresh, current == session, tick % 10 == 9 { device.refreshInventoryForSync() }
                 // Only the uniquely identified A1 job can settle a missing reply.
                 // A generic state change or a stale filename is insufficient.
                 if jobs.first(where: { $0.id == id })?.state == .sending, ContinuousClock.now >= checkingUntil { break }
@@ -836,12 +947,15 @@ extension StudioLANStartWatch.Report {
                                  expectedSession: session, isFresh: fresh) {
             case .attention(let what)?:
                 let detail = Self.readableErrors(snapshot, serial: device.endpoint?.serial)
-                update(id) { $0.state = .attention; $0.reason = what + (detail.map { " " + $0 } ?? "") +
+                update(id, matchedFailure: watch.matchedFailure) { $0.state = .attention; $0.reason = what + (detail.map { " " + $0 } ?? "") +
                     " Check the printer's screen." }
+                return
+            case .completed?:
+                update(id) { $0.state = .completed; $0.reason = nil }
                 return
             case .printing(let newHMS)?:
                 let notices = Self.readableNotices(snapshot, codes: newHMS, serial: device.endpoint?.serial)
-                if let job = jobs.first(where: { $0.id == id }), job.commandAccepted {
+                if recordRunning, let job = jobs.first(where: { $0.id == id }), job.commandAccepted {
                     StudioUsageMilestones.shared.record(.printStarted, startedAt: job.createdAt)
                 }
                 update(id) { $0.state = .printing; $0.reason = notices }
@@ -953,8 +1067,14 @@ extension StudioLANStartWatch.Report {
             return "The upload finished but the printer didn't confirm it, so the print wasn't sent." + partial
         case .connectionFailed, .timeout: return "The printer didn't accept the upload connection. Is Developer Mode on?" + partial
         case .remoteRejected where failure.remoteWriteState == .uncertain:
-            return "The printer couldn't save to its USB stick. Check it's in, has space and isn't locked." + partial
-        case .remoteRejected, .protocolRejected: return "The printer refused the upload. Check the access code and Developer Mode." + partial
+            return "The printer couldn't save the file. Check for writable printer storage with enough space." + partial
+        case .remoteRejected, .protocolRejected:
+            switch failure.replyCode {
+            case 530: return "The printer refused upload sign-in. Check the LAN access code." + partial
+            case 452, 552: return "The printer reported insufficient storage space." + partial
+            case 500, 501, 502, 522: return "The printer rejected a transfer command. Check firmware and protected file transfer compatibility." + partial
+            default: return "The printer didn't confirm the file transfer. Check printer storage and LAN transfer settings." + partial
+            }
         case .sessionNotResumed: return "The printer's upload channel wasn't accepted." + partial
         case .packageChanged, .integrityMismatch: return "The print file changed during the upload. Slice the plate again." + partial
         case .cancelled, .staleSelection: return "The upload was stopped." + partial
@@ -982,15 +1102,28 @@ extension StudioLANStartWatch.Report {
     }
 
     @discardableResult
-    private func update(_ id: UUID, persistOrFail: Bool = false, persisting: Bool = true, _ change: (inout StudioLANPrintJob) -> Void) -> Bool {
+    private func update(_ id: UUID, persistOrFail: Bool = false, persisting: Bool = true,
+                        sawRunning: Bool = false, matchedFailure: Bool = false,
+                        _ change: (inout StudioLANPrintJob) -> Void) -> Bool {
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return false }
         let previous = jobs[index]
         change(&jobs[index])
         guard persisting else { return true }
+        if !persistOrFail { recordOutcome(index, sawRunning: sawRunning, matchedFailure: matchedFailure) }
         do { try persist(); return true } catch {
             if persistOrFail { jobs[index] = previous; return false }
             return true
         }
+    }
+
+    private func recordOutcome(_ index: Int, sawRunning: Bool = false, matchedFailure: Bool = false,
+                               lookupExpired: Bool = false) {
+        guard jobs[index].pendingUsageRoute != nil else { return }
+        let id = jobs[index].id
+        guard usage.enabled, !cancelledUploads.contains(id) else { jobs[index].pendingUsageRoute = nil; return }
+        guard let (event, route) = jobs[index].takeUsageOutcome(sawRunning: sawRunning, matchedFailure: matchedFailure,
+                                                              lookupExpired: lookupExpired) else { return }
+        usage.printOutcome(event, route: route, jobKey: id.uuidString, startedAt: jobs[index].createdAt)
     }
 
     /// What happens when iPadOS ends the background time while a print is
@@ -1139,10 +1272,30 @@ extension StudioLANPrinter {
         } else {
             try Self.requireProjectPrinter(request, reported: modelProof.exactModel)
         }
+        // A previous unresolved submission takes priority over a host feature
+        // update. Resolve that job on its bound controller before changing it.
+        guard link.remotePrintStatus?.lan_print?.blocks != true else { throw StudioLANPrintError.blocked }
+        var feedReview: StudioFeedReview?
+        if request.rackPrintReview == nil {
+            guard link.remotePrintStatus?.lan_print?.feed_review == 1 else {
+                throw StudioLANPrintError.otherLedger("Update Companion to verify the filament and nozzle before printing.")
+            }
+            guard let code = modelProof.printerModel, let evidence = request.feedEvidence else {
+                throw StudioLANPrintError.otherLedger("Refresh the printer and review the filament and nozzle before printing.")
+            }
+            let review = StudioFeedReview(schema_version: 1, printer_serial_sha256: modelProof.printerSerialSHA256,
+                printer_type: code, subscription_id: modelProof.printerSubscription.uuidString.lowercased(),
+                artifact_sha256: request.package.archiveSHA256, plate_index: request.plateIndex,
+                feeds: evidence.feeds, tools: evidence.tools, nozzle_mapping: request.nozzleMapping ?? [])
+            guard review.matches(sha: request.package.archiveSHA256, plate: request.plateIndex, useAMS: request.useAMS,
+                                 trays: request.amsMapping, slots: request.amsMapping2, mapping: request.nozzleMapping) else {
+                throw StudioLANPrintError.otherLedger("The reviewed feeders no longer match this plate.")
+            }
+            feedReview = review
+        }
         guard controllerID == modelProof.controllerID, initialSession == modelProof.controllerSession else {
             throw StudioLANPrintError.macUnavailable(readiness.reason ?? "")
         }
-        guard link.remotePrintStatus?.lan_print?.blocks != true else { throw StudioLANPrintError.blocked }
         let file = request.package.url
         guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber,
               size.intValue > 0 else { throw StudioLANPrintError.packageUnavailable }
@@ -1153,8 +1306,12 @@ extension StudioLANPrinter {
         let id = UUID(), artifactID = UUID()
         jobs.append(StudioLANPrintJob(id: id, createdAt: Date(), state: .uploadingToMac, taskName: request.taskName,
                                       totalBytes: size.intValue, route: .viaMac, artifactID: artifactID,
-                                      macControllerID: controllerID))
+                                      macControllerID: controllerID, macReportsRunningOnly: link.remotePrintStatus?.lan_print?.feed_review == 1,
+                                      pendingUsageRoute: usage.enabled ? .unknown : nil))
         do { try persist() } catch { jobs.removeLast(); throw StudioLANPrintError.recordUnavailable }
+        if !request.isCalibrationTask, let job = jobs.last {
+            StudioUsageMilestones.shared.record(.printAttempt, startedAt: job.createdAt)
+        }
         created(id)
 
         // 1. The package to the Mac on the existing artifact route. Nothing
@@ -1197,6 +1354,7 @@ extension StudioLANPrinter {
         let current = link.remotePrintReadinessForPrinter(request.printerSerialSHA256)
         guard case .ready(let currentController, let sessionID) = current,
               currentController == controllerID, sessionID == modelProof.controllerSession,
+              feedReview == nil || link.remotePrintStatus?.lan_print?.feed_review == 1,
               currentModelProof() == modelProof, let api = link.remotePrintAPI else {
             update(id) {
                 $0.state = .failed
@@ -1214,7 +1372,8 @@ extension StudioLANPrinter {
             plateIndex: request.plateIndex, taskName: request.taskName, bedLeveling: request.bedLeveling,
             flowCalibration: request.flowCalibration, nozzleOffsetCalibration: request.nozzleOffsetCalibration,
             timelapse: request.timelapse, useAMS: request.useAMS, amsMapping: request.amsMapping,
-            amsMapping2: request.amsMapping2, nozzleMapping: request.nozzleMapping, rackReview: request.rackPrintReview)
+            amsMapping2: request.amsMapping2, nozzleMapping: request.nozzleMapping, rackReview: request.rackPrintReview,
+            feedReview: feedReview)
         guard (try? submission.body()) != nil else {
             update(id) { $0.state = .failed; $0.reason = "The print request couldn't be built, so nothing was sent." }
             return
@@ -1223,14 +1382,19 @@ extension StudioLANPrinter {
         // 3. Recorded as in flight first, then one POST. From here a missing
         // answer is unknown: it is settled by reading the Mac's record (GET)
         // or a void the owner confirms, never by sending the POST again.
-        guard update(id, persistOrFail: true, { $0.state = .submitting }) else {
+        let commandRoute = api.printSubmissionRoute
+        guard update(id, persistOrFail: true, {
+            $0.state = .submitting
+            if $0.pendingUsageRoute != nil { $0.pendingUsageRoute = commandRoute }
+        }) else {
             update(id) { $0.state = .failed; $0.reason = StudioLANPrintError.recordUnavailable.errorDescription }
             return
         }
         do {
             let receipt = try await api.submitLanPrint(submission)
             guard receipt.job.job_id == id else { throw StudioControllerError.invalidResponse }
-            adopt(id, receipt.job)
+            // A pre-existing row is not evidence of a new start.
+            adopt(id, receipt.job, duplicate: !receipt.created)
         } catch StudioLanPrintFailure.notSent {
             update(id) { $0.state = .failed; $0.reason = "The print request couldn't be built, so nothing was sent." }
         } catch StudioLanPrintFailure.refused(_, let code) where code != "job_id_conflict" {
@@ -1238,7 +1402,10 @@ extension StudioLANPrinter {
         } catch {
             let hint: String? = (error as? StudioLanPrintFailure)?.code == "job_id_conflict"
                 ? "your computer already has a print with this ID" : nil
-            update(id) { $0.state = .uncertain; $0.reason = hint }
+            update(id) {
+                $0.state = .uncertain; $0.reason = hint
+                if hint != nil { $0.pendingUsageRoute = nil }
+            }
         }
         if jobs.first(where: { $0.id == id })?.wantsMacLookup == true { followMac(id, link: link) }
     }
@@ -1381,6 +1548,14 @@ extension StudioLANPrinter {
     /// don't leave the job unread. Past that the owner can check again.
     private func pollMac(_ id: UUID, link: any StudioRemotePrintLink) async {
         var deadline = Date().addingTimeInterval(StudioRemotePrintPolicy.macFollowWindow)
+        defer {
+            // Ending a poll to switch sheets or reconnect is not a timeout.
+            if !Task.isCancelled, Date() >= deadline, let index = jobs.firstIndex(where: { $0.id == id }),
+               jobs[index].wantsMacLookup, jobs[index].pendingUsageRoute != nil {
+                recordOutcome(index, lookupExpired: true)
+                try? persist()
+            }
+        }
         for _ in 0..<4_000 {
             guard !Task.isCancelled, Date() < deadline, let job = jobs.first(where: { $0.id == id }),
                   job.wantsMacLookup, !missingOnMac.contains(id) else { return }
@@ -1432,18 +1607,19 @@ extension StudioLANPrinter {
 
     /// Takes the Mac's record of the job as this job's state. An older answer
     /// never moves a job backwards, and a job the owner settled here stays so.
-    private func adopt(_ id: UUID, _ remote: StudioLanPrintJob) {
+    private func adopt(_ id: UUID, _ remote: StudioLanPrintJob, duplicate: Bool = false) {
         guard remote.job_id == id, let job = jobs.first(where: { $0.id == id }), job.route == .viaMac,
               !job.settledOnIPad else { return }
         let next = StudioLANPrintJob.mirroredState(remote.state)
         if job.macState != nil, !job.macRecordMissing,
            StudioLANPrintJob.macProgress(next) < StudioLANPrintJob.macProgress(job.state) { return }
         missingOnMac.remove(id)
-        if next == .printing, job.state != .printing {
+        if next == .printing, job.state != .printing, job.macReportsRunningOnly {
             StudioUsageMilestones.shared.record(.printStarted, startedAt: job.createdAt)
         }
         update(id) {
             $0.state = next
+            if duplicate { $0.pendingUsageRoute = nil }
             $0.macState = remote.state
             $0.macStage = remote.stage
             $0.acknowledged = remote.acknowledged

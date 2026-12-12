@@ -140,6 +140,109 @@ final class GoTokenAndRecheckTests: XCTestCase {
         ]
     }
 
+    func testOrdinaryReviewIsBoundToActualFeedAndToolThroughGo() throws {
+        for (unit, change) in [(0, ""), (254, ""), (255, ""), (0, "removed"), (0, "material"),
+                               (0, "diameter"), (0, "delta"), (254, "wrong"), (255, "blank")] {
+            let h = try Harness()
+            var project = Harness.defaultProject
+            let serial = SHA256.hash(data: Data(Fixture.serial.utf8)).map { String(format: "%02x", $0) }.joined()
+            let feed = StudioFeedReview.Feed(index: 0, ams_id: unit, slot_id: 0, physical: 0,
+                                             material: "PLA", color: unit == 0 ? "#ABCDEF12" : "")
+            let review = StudioFeedReview(schema_version: 1, printer_serial_sha256: serial, printer_type: "N1",
+                subscription_id: UUID().uuidString.lowercased(), artifact_sha256: String(repeating: "a", count: 64),
+                plate_index: 2, feeds: [feed], tools: [.init(id: 0, diameter_um: 400)], nozzle_mapping: [])
+            var options = try XCTUnwrap(project["options"] as? [String: Any])
+            options["use_ams"] = unit == 0
+            project["options"] = options
+            project["mapping"] = ["ams_mapping": [unit == 0 ? 0 : -1],
+                                  "ams_mapping2": [["ams_id": unit, "slot_id": 0]]] as [String: Any]
+            project["feed_review"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(review))
+            func status(_ fault: String) -> [String: Any] {
+                let tray = ["id": "0", "tray_type": fault == "material" ? "PETG" : "PLA", "tray_color": "ABCDEF12"]
+                let ams: [String: Any] = ["ams_exist_bits": "1", "tray_exist_bits": fault == "removed" ? "0" : "1",
+                                         "ams": [["id": "0", "info": "002", "tray": [tray]]]]
+                return ["printer_type": "N1", "nozzle_diameter": fault == "diameter" ? "0.6" : "0.4",
+                        "vt_tray": ["id": fault == "wrong" ? "255" : String(unit), "tray_type": fault == "blank" ? "" : "PLA"],
+                        "ams": ams]
+            }
+            h.command(h.startCommand(project: project))
+            h.subscribe()
+            h.idleReport(status(""))
+            XCTAssertEqual(h.uploader.requests.count, 1)
+            h.uploader.finish(.success(Fixture.printerFile))
+            h.idleReport(status(""))
+            XCTAssertEqual(h.events("ready").count, 1)
+            if change == "delta" { h.report(["msg": 1, "ams": [:] as [String: Any]]) }
+            else if !change.isEmpty { h.idleReport(status(change)) }
+            h.go()
+            h.go()
+            XCTAssertEqual(h.channel.projectFileCount(), change.isEmpty ? 1 : 0, "\(unit) \(change)")
+        }
+    }
+
+    func testReviewedTwoColorPermutationAndCorrectNozzleAcrossNonRackModels() throws {
+        for model in ["N1", "N2S", "N9", "C11", "C12", "N7", "BL-P001", "BL-P002", "C13", "N6",
+                      "O1S", "O1D", "O1E", "O1C2"] {
+            let h = try Harness()
+            var project = Harness.defaultProject
+            let serial = SHA256.hash(data: Data(Fixture.serial.utf8)).map { String(format: "%02x", $0) }.joined()
+            let unit = model == "N9" ? 16 : 0
+            let info = model == "N9" ? "005" : (["N1", "N2S"].contains(model) ? "002" : "003")
+            let first = StudioFeedReview.Feed(index: 0, ams_id: unit, slot_id: 2, physical: 0, material: "PETG", color: "#ABCDEF12")
+            let second = StudioFeedReview.Feed(index: 1, ams_id: unit, slot_id: 0, physical: 0, material: "PLA", color: "#112233FF")
+            let review = StudioFeedReview(schema_version: 1, printer_serial_sha256: serial, printer_type: model,
+                subscription_id: UUID().uuidString.lowercased(), artifact_sha256: String(repeating: "a", count: 64),
+                plate_index: 2, feeds: [first, second], tools: [.init(id: 0, diameter_um: 400)], nozzle_mapping: [])
+            let slots = [["ams_id": unit, "slot_id": 2], ["ams_id": unit, "slot_id": 0]]
+            project["mapping"] = ["ams_mapping": [unit * 4 + 2, unit * 4], "ams_mapping2": slots] as [String: Any]
+            project["feed_review"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(review))
+            let trays = [["id": "0", "tray_type": "PLA", "tray_color": "112233FF"],
+                         ["id": "2", "tray_type": "PETG", "tray_color": "ABCDEF12"]]
+            let ams: [String: Any] = ["ams_exist_bits": unit == 0 ? "1" : "1000", "tray_exist_bits": unit == 0 ? "5" : "5000000",
+                                    "ams": [["id": String(unit), "info": info, "tray": trays]]]
+            var status: [String: Any] = ["printer_type": model, "nozzle_diameter": "0.4", "ams": ams]
+            if ["N6", "O1D", "O1E", "O1C2"].contains(model) {
+                status["device"] = ["nozzle": ["info": [["id": 0, "diameter": 0.4, "stat": 0], ["id": 1, "diameter": 0.6, "stat": 0]]]]
+            }
+            h.command(h.startCommand(project: project))
+            h.subscribe()
+            h.idleReport(status)
+            h.uploader.finish(.success(Fixture.printerFile))
+            h.idleReport(status)
+            h.go()
+            h.go()
+            XCTAssertEqual(h.channel.projectFileCount(), 1, model)
+            let command = try XCTUnwrap(h.channel.publishedObjects().compactMap { $0["print"] as? [String: Any] }
+                .first { $0["command"] as? String == "project_file" })
+            XCTAssertEqual(command["ams_mapping2"] as? [[String: Int]], slots)
+            XCTAssertNil(command["feed_review"])
+            if ["N1", "N2S"].contains(model) {
+                h.report(["gcode_state": "RUNNING", "subtask_id": try XCTUnwrap(command["subtask_id"] as? String)])
+            } else {
+                h.reply(["result": "success"], sequence: try XCTUnwrap(command["sequence_id"] as? String))
+                h.report(["gcode_state": "RUNNING", "gcode_file": Fixture.printerFile])
+            }
+            XCTAssertEqual(h.events("watch").last?["state"] as? String, "printing", model)
+        }
+    }
+
+    func testA1IdentifiedTerminalStateIsNotRunning() throws {
+        for (raw, expected) in [("PAUSE", "attention"), ("FAILED", "attention"), ("FINISH", "completed")] {
+            let h = try a1Ready("N1")
+            h.go()
+            let command = try XCTUnwrap(h.channel.publishedObjects()
+                .compactMap { $0["print"] as? [String: Any] }.first { $0["command"] as? String == "project_file" })
+            let task = try XCTUnwrap(command["subtask_id"] as? String)
+            h.report(["gcode_state": "RUNNING", "subtask_id": "0" + task])
+            h.report(["gcode_state": "RUNNING", "subtask_id": true])
+            XCTAssertTrue(h.events("watch").isEmpty)
+            h.report(["gcode_state": raw, "subtask_id": try XCTUnwrap(Int(task))])
+            h.go()
+            XCTAssertEqual(h.events("watch").map { $0["state"] as? String }, [expected])
+            XCTAssertEqual(h.channel.projectFileCount(), 1)
+        }
+    }
+
     func testA1FamilyUsesLocalTaskIDAndConfirmsStartWithoutACommandReply() throws {
         for model in ["N1", "N2S"] {
             let h = try a1Ready(model)
@@ -164,7 +267,7 @@ final class GoTokenAndRecheckTests: XCTestCase {
     }
 
     func testA1VersionOnlyUsesMatchedVersionOnSameCommandSubscription() throws {
-        for model in ["N1", "N2S"] {
+        for (model, projectsOnly) in [("N1", false), ("N1", true), ("N2S", true)] {
             let h = try Harness()
             var project = Harness.defaultProject
             project["a1_version_printer_type"] = model
@@ -172,14 +275,14 @@ final class GoTokenAndRecheckTests: XCTestCase {
             h.subscribe()
             h.idleReport()
             let first = try a1VersionSequence(h)
-            a1VersionReply(h, model: model, sequence: "9900123")
+            a1VersionReply(h, model: model, sequence: "9900123", projectsOnly: projectsOnly)
             XCTAssertTrue(h.uploader.requests.isEmpty, "Wrong sequence cannot prove a model")
-            a1VersionReply(h, model: model, sequence: first)
+            a1VersionReply(h, model: model, sequence: first, projectsOnly: projectsOnly)
             XCTAssertEqual(h.uploader.requests.count, 1)
             h.uploader.finish(.success(Fixture.printerFile))
             let second = try a1VersionSequence(h)
             XCTAssertNotEqual(first, second)
-            a1VersionReply(h, model: model, sequence: second)
+            a1VersionReply(h, model: model, sequence: second, projectsOnly: projectsOnly)
             XCTAssertTrue(h.events("ready").isEmpty, "Need a new idle report on the same subscription")
             h.idleReport()
             XCTAssertEqual(h.events("ready").count, 1)
@@ -210,13 +313,39 @@ final class GoTokenAndRecheckTests: XCTestCase {
         }
     }
 
+    func testA1VersionOnlyRejectsUncorroboratedMiniProjects() throws {
+        let ota = ["name": "ota", "project_name": "N1"]
+        let board = ["name": "esp32", "hw_ver": "AP05", "project_name": "N1"]
+        for modules in [
+            [ota, ["name": "esp32", "hw_ver": "AP05"]],
+            [["name": "ota"], board],
+            [ota, ["name": "esp32", "hw_ver": "AP05", "project_name": "N2S"]],
+            [ota, ["name": "esp32", "hw_ver": "AP04", "project_name": "N1"]],
+            [ota, ["name": "esp32", "hw_ver": "AP05", "project_name": "N1", "product_name": "Bambu Lab A1"]],
+            [["name": "ota", "project_name": "N1", "product_name": "Bambu Lab A1"], board],
+            [ota, ota, board], [ota, board, board]
+        ] {
+            let h = try Harness()
+            var project = Harness.defaultProject
+            project["a1_version_printer_type"] = "N1"
+            h.command(h.startCommand(project: project))
+            h.subscribe()
+            let sequence = try a1VersionSequence(h)
+            h.channel.deliver(Harness.publish(["info": ["command": "get_version", "sequence_id": sequence,
+                "result": "success", "module": modules]]))
+            h.idleReport()
+            XCTAssertTrue(h.uploader.requests.isEmpty)
+            XCTAssertEqual(h.events("not_sent").last?["code"] as? String, "printer_identity_unavailable")
+        }
+    }
+
     private func a1VersionSequence(_ h: Harness) throws -> String {
         try XCTUnwrap(h.channel.publishedObjects().compactMap { $0["info"] as? [String: Any] }
             .last(where: { $0["command"] as? String == "get_version" })?["sequence_id"] as? String)
     }
 
-    private func a1VersionReply(_ h: Harness, model: String, sequence: String, board: String = "AP05") {
-        let ota = model == "N1" ? ["name": "ota", "product_name": "Bambu Lab A1 mini"] : ["name": "ota", "project_name": model]
+    private func a1VersionReply(_ h: Harness, model: String, sequence: String, board: String = "AP05", projectsOnly: Bool = false) {
+        let ota = model == "N1" && !projectsOnly ? ["name": "ota", "product_name": "Bambu Lab A1 mini"] : ["name": "ota", "project_name": model]
         h.channel.deliver(Harness.publish(["info": ["command": "get_version", "sequence_id": sequence, "result": "success",
             "module": [ota, ["name": "esp32", "hw_ver": board, "project_name": model]]]]))
     }

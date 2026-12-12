@@ -34,11 +34,11 @@ import XCTest
             transport.emit(.message(Data(StudioFilamentUIFixture.initial.utf8)))
             return transport
         }
-        let old = try connect()
+        let old = try connect(), usage = StudioPrintUsageSpy()
         try await until({ device.phase == .connected && (try? device.printerSyncInventory(.printer)) != nil }, "Fake full report must establish current H2C identity")
         let stick = StudioStorageMemoryBrowser(requiresConnection: true)
         let store = StudioStorageStore(makeBrowser: { _ in stick }, availability: { _ in true }, ledgerBlock: { nil },
-            downloadsRoot: root.appendingPathComponent("downloads-A"), historyURL: historyURL)
+            downloadsRoot: root.appendingPathComponent("downloads-A"), historyURL: historyURL, usage: usage)
         store.refresh(device)
         try await until({ store.listState == .loaded }, "Memory storage list")
         let item = try XCTUnwrap(store.visibleItems().items.first { $0.name == "Benchy.gcode.3mf" })
@@ -74,7 +74,7 @@ import XCTest
         let newTransport = try connect()
         try await until({ device.phase == .connected }, "Fresh fake MQTT session")
         let reopened = StudioStorageStore(makeBrowser: { _ in stick }, availability: { _ in true }, ledgerBlock: { nil },
-            downloadsRoot: root.appendingPathComponent("downloads-B"), historyURL: historyURL)
+            downloadsRoot: root.appendingPathComponent("downloads-B"), historyURL: historyURL, usage: usage)
         XCTAssertEqual(reopened.printJob?.id, uncertain.id); XCTAssertTrue(reopened.printJob?.blocks == true)
         await reopened.startPrint(item, plateIndex: 1, choices: [:], device: device)
         XCTAssertTrue(newTransport.commands.isEmpty, "Relaunch must not resubmit or upload the retained operation")
@@ -87,6 +87,61 @@ import XCTest
         for _ in 0..<5 { await Task.yield() }
         XCTAssertEqual(reopened.printJob?.state, .uncertain)
         XCTAssertTrue(newTransport.commands.isEmpty); XCTAssertEqual(old.commands.count, 1)
+        XCTAssertEqual(usage.events, [.printUnconfirmed])
+        XCTAssertEqual(usage.routes, [.direct])
+        XCTAssertEqual(usage.keys, [uncertain.id.uuidString])
+    }
+
+    func testStoredPrintUsageRequiresMatchingFileAndAllowsIntentionalReprints() async throws {
+        let root = try root(), transport = StoredPrintDropTransport(), usage = StudioPrintUsageSpy()
+        let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+            makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+        defer { device.disconnect() }
+        XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: "31BTEST000001",
+                                     accessCode: "synthetic-code", remember: false))
+        transport.emit(.subscribed)
+        transport.emit(.message(Data(StudioFilamentUIFixture.initial.utf8)))
+        try await until({ device.phase == .connected && (try? device.printerSyncInventory(.printer)) != nil }, "Current inventory")
+        let stick = StudioStorageMemoryBrowser(requiresConnection: true)
+        let store = StudioStorageStore(makeBrowser: { _ in stick }, availability: { _ in true }, ledgerBlock: { nil },
+            downloadsRoot: root.appendingPathComponent("downloads"), historyURL: root.appendingPathComponent("records.json"), usage: usage)
+        store.refresh(device)
+        try await until({ store.listState == .loaded }, "Storage list")
+        let item = try XCTUnwrap(store.visibleItems().items.first { $0.name == "Benchy.gcode.3mf" })
+        store.download(item, device: device)
+        try await until({ store.downloads[item.path] != nil }, "Verified memory archive")
+        transport.beforeSend = { [weak transport] data in
+            guard let packet = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let command = packet["print"] as? [String: Any], let sequence = command["sequence_id"],
+                  let ack = try? JSONSerialization.data(withJSONObject: ["print": ["command": "project_file",
+                    "sequence_id": sequence, "result": "success"]]) else { return XCTFail("Expected project_file") }
+            transport?.emit(.message(ack))
+        }
+        func running(_ file: String) throws {
+            let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(StudioFilamentUIFixture.initial.utf8)) as? [String: Any])
+            var body = try XCTUnwrap(object["print"] as? [String: Any])
+            body["gcode_state"] = "RUNNING"; body["gcode_file"] = file
+            transport.emit(.message(try JSONSerialization.data(withJSONObject: ["print": body])))
+        }
+        for attempt in 0..<2 {
+            await store.startPrint(item, plateIndex: 1, choices: [:], device: device)
+            XCTAssertEqual(store.printJob?.state, .accepted)
+            XCTAssertEqual(usage.events.count, attempt)
+            if attempt == 0 {
+                try running("other-" + item.name)
+                try await Task.sleep(for: .milliseconds(1200))
+                XCTAssertTrue(usage.events.isEmpty)
+            }
+            try running(item.name)
+            try await until({ store.printJob?.state == .printing }, "Stored file observed running")
+            XCTAssertEqual(usage.keys.last, store.printJob?.id.uuidString)
+            transport.emit(.message(Data(StudioFilamentUIFixture.initial.utf8)))
+            try await until({ device.snapshot?.state == "IDLE" }, "Printer ready again")
+        }
+        XCTAssertEqual(usage.events, [.printStarted, .printStarted])
+        XCTAssertEqual(usage.routes, [.direct, .direct])
+        XCTAssertEqual(Set(usage.keys).count, 2)
+        XCTAssertEqual(transport.commands.count, 2)
     }
 
     func testFixedLeftStoreRejectsWrongFlowHealthAndSpoolChangesDuringVerification() async throws {

@@ -35,7 +35,7 @@ enum StudioMacPairingWords {
 
     // Step words (I-3).
     static let title = "Pair a computer"
-    static let firstDetail = "Open Polyform Slicer Companion on your Mac or Windows PC."
+    static let firstDetail = "Open Companion on a Mac or Windows PC on this same network. Keep it running for away access."
     static var againDetail: String {
         "Use the six-digit code in Polyform Slicer Companion. To get a code, choose Pair " + StudioDeviceWord.name + " or Pair another device."
     }
@@ -48,7 +48,7 @@ enum StudioMacPairingWords {
     static let finishTitle = "Your computer sets itself up"
     static let finishDetail = "Nothing else to do. This takes about a minute."
     static let finishing = "Setting up your computer…"
-    static let shortcut = "Already set up a Mac?"
+    static let shortcut = "Companion already set up?"
     static let shortcutAction = "Pair it instead"
 
     /// The line for a v3 failure, or nil when nothing needs saying (the person said Cancel).

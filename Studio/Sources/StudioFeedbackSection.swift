@@ -7,12 +7,41 @@ enum StudioSupportEmail: String, CaseIterable {
 
     static let address = "info@polyform.qa"
 
-    var draft: URL {
+    var draft: URL { draft(details: nil) }
+
+    func draft(details: StudioSupportDetails?) -> URL {
         var mail = URLComponents()
         mail.scheme = "mailto"
         mail.path = Self.address
         mail.queryItems = [URLQueryItem(name: "subject", value: rawValue)]
+        if self == .bug, let details {
+            mail.queryItems?.append(URLQueryItem(name: "body", value: details.preview))
+        }
         return mail.url!
+    }
+}
+
+/// A draft can contain only these public choices. No project, file, printer
+/// name, serial, network values, account data or logs are accepted.
+struct StudioSupportDetails {
+    static let models = StudioPrinterIdentityPolicy.products.union(StudioRackPrinter.allCases.map(\.model)).sorted()
+    static let routes = ["Offline", "USB", "Direct LAN", "Local Companion", "Non-local Companion"]
+    static let steps = ["Setup", "Import", "Prepare", "Slice", "Preview", "Save", "Upload", "Start print", "Monitor", "Camera"]
+    let phone: Bool
+    var model = ""
+    var route = ""
+    var step = ""
+    var code: Int?
+
+    var preview: String {
+        var lines = [phone ? "iPhone" : "iPad", StudioBuildInfo.label]
+        if Self.models.contains(model) { lines.append("Printer · " + model) }
+        if Self.routes.contains(route) { lines.append("Connection · " + route) }
+        if Self.steps.contains(step) { lines.append("Step · " + step) }
+        if let code, code <= Int(Int32.max), StudioPrinterErrorCode.isActive(code) {
+            lines.append("Printer code · " + StudioPrinterErrorCode.display(code))
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -20,6 +49,17 @@ struct StudioFeedbackSection: View {
     @Environment(\.openURL) private var openURL
     @State private var mailUnavailable = false
     @State private var copied = false
+    @State private var includeDetails = false
+    @State private var details = StudioSupportDetails(phone: StudioPhoneLaunch.isPhone)
+    var printerCode: Int? = nil
+
+    private func choice(_ title: String, _ options: [String], selection: Binding<String>) -> some View {
+        Picker(title, selection: selection) {
+            Text("Omit").tag("")
+            ForEach(options, id: \.self) { Text($0).tag($0) }
+        }
+        .pickerStyle(.menu)
+    }
 
     var body: some View {
         Section {
@@ -38,6 +78,27 @@ struct StudioFeedbackSection: View {
             .accessibilityLabel("Copy support email address")
             .accessibilityValue(copied ? "Copied" : StudioSupportEmail.address)
             .accessibilityIdentifier("support.copyEmail")
+            Toggle("Include details in bug report", isOn: $includeDetails)
+                .accessibilityIdentifier("support.includeDetails")
+                .onChange(of: includeDetails) { _, include in
+                    if !include { details = StudioSupportDetails(phone: StudioPhoneLaunch.isPhone) }
+                }
+            if includeDetails {
+                choice("Printer model", StudioSupportDetails.models, selection: $details.model)
+                choice("Connection", StudioSupportDetails.routes, selection: $details.route)
+                choice("Step", StudioSupportDetails.steps, selection: $details.step)
+                if let code = details.code ?? printerCode, StudioPrinterErrorCode.isActive(code) {
+                    Toggle("Include printer code " + StudioPrinterErrorCode.display(code),
+                           isOn: Binding(get: { details.code != nil }, set: { details.code = $0 ? code : nil }))
+                }
+                VStack(alignment: .leading, spacing: StudioSpace.x8) {
+                    Text("Bug report preview").studioFont(.rowLabel)
+                    Text(details.preview).studioFont(.footnote).textSelection(.enabled)
+                        .accessibilityIdentifier("support.preview")
+                    Text("Review these details, then tap Report a Bug to open a draft. No logs or files are attached.")
+                        .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                }
+            }
         } header: {
             StudioFormHeader("Support")
         } footer: {
@@ -50,7 +111,7 @@ struct StudioFeedbackSection: View {
     private func draftButton(_ title: String, icon: String, email: StudioSupportEmail) -> some View {
         Button {
             mailUnavailable = false
-            openURL(email.draft) { opened in mailUnavailable = !opened }
+            openURL(email.draft(details: includeDetails ? details : nil)) { opened in mailUnavailable = !opened }
         } label: {
             Label(title, systemImage: icon)
         }

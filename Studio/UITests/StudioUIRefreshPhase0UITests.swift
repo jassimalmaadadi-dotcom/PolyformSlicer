@@ -151,6 +151,18 @@ import XCTest
         XCTAssertEqual(app.buttons.matching(identifier: "export.menu").count, 1)
         singleAction("print.plate", app, requireHittable: true)
         targetGeometry("export.menu", app, requireHittable: true)
+        targetGeometry("preview.results.edit", app, requireHittable: true)
+        targetGeometry("preview.results.saveUSB", app, requireHittable: true)
+        let edit = app.buttons["preview.results.edit"], save = app.buttons["preview.results.saveUSB"]
+        XCTAssertFalse(edit.frame.intersects(save.frame))
+        if large {
+            XCTAssertLessThanOrEqual(edit.frame.maxY, save.frame.minY)
+            XCTAssertTrue(app.frame.contains(save.frame))
+        }
+        let preview = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        preview.name = "preview-actions-" + suffix
+        preview.lifetime = .keepAlways
+        add(preview)
         exported.tap()
         for id in ["export.plate", "export.gcode", "export.toolpaths"] {
             XCTAssertTrue(app.buttons[id].waitForExistence(timeout: 5), "Export retains \(id)")

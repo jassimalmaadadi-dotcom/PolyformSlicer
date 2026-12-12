@@ -208,7 +208,102 @@ final class PrinterStorageTests: XCTestCase {
         XCTAssertThrowsError(try bare.append(Array("200 ok\n".utf8)))
     }
 
+    // MARK: File-service trust (same synthetic signed fixtures as MQTT and Windows)
+
+    func testLegacyV1PinMatchesExactlyOneBundledRoot() throws {
+        let anchors = try CameraBootstrapCandidate.vendorAnchors(PrinterTrustResources.bundledData())
+        let pins = anchors.map { root in
+            SHA256.hash(data: SecCertificateCopyData(root) as Data).map { String(format: "%02x", $0) }.joined()
+        }
+        XCTAssertEqual(pins.filter { $0 == VendorChainCompletionPolicy.ftpsV1IssuerSHA256 }.count, 1)
+    }
+
+    func testLegacyV1DirectIssuerAndIdenticalLiveLeafOnly() throws {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../Studio/Tests/TrustFixtures").standardizedFileURL
+        func der(_ name: String) throws -> Data {
+            try Data(contentsOf: fixtures.appendingPathComponent("scoped-\(name).der"))
+        }
+        let root = try der("allowed"), other = try der("other-trusted")
+        let anchors = try [root, other].map { try XCTUnwrap(SecCertificateCreateWithData(nil, $0 as CFData)) }
+        let pin = SHA256.hash(data: root).map { String(format: "%02x", $0) }.joined()
+        let date = utc(2026, 12, 7, 10, 26, 39)
+        let serial = "TESTH2C123456789"
+        let selection = try CameraSelection(serial: serial, ip: "127.0.0.1", generation: UUID())
+        let mismatched = try CameraSelection(serial: serial.lowercased(), ip: "127.0.0.1", generation: UUID())
+        let leaf = try der("v1-direct"), alternate = try der("v1-other-direct")
+        let normal = try der("v3-normal-other")
+        let expired = date.addingTimeInterval(90 * 86400)
+        func policy(_ chain: [Data], for printer: CameraSelection? = nil, at time: Date? = nil) throws -> VendorChainCompletionPolicy {
+            try VendorChainCompletionPolicy(sourceDER: chain, selection: printer ?? selection,
+                anchors: anchors, at: time ?? date, ftpsV1Issuer: pin)
+        }
+
+        // Reproduce the original v3-only rejection even with a valid native
+        // path. Camera bootstrap and the real production pin remain strict.
+        XCTAssertThrowsError(try VendorChainCompletionPolicy(sourceDER: [leaf], selection: selection, anchors: anchors, at: date))
+        XCTAssertThrowsError(try CameraBootstrapCandidate.makeCandidate(sourceDER: [leaf], selection: selection,
+            anchors: anchors, at: .init(wall: date)))
+        XCTAssertThrowsError(try VendorChainCompletionPolicy(sourceDER: [leaf], selection: selection,
+            anchors: anchors, at: date, ftpsV1Issuer: VendorChainCompletionPolicy.ftpsV1IssuerSHA256))
+        let legacy = try policy([leaf])
+        try legacy.validateTransferPeer(peerDER: [leaf], at: date)
+        try legacy.validateTransferPeer(peerDER: [leaf, root], at: date)
+        XCTAssertThrowsError(try legacy.validateCameraPeer(peerDER: [leaf], at: date))
+        XCTAssertThrowsError(try legacy.validateTransferPeer(peerDER: [], at: date))
+        XCTAssertThrowsError(try legacy.validateTransferPeer(peerDER: [alternate], at: date))
+        XCTAssertThrowsError(try legacy.validateTransferPeer(peerDER: [normal], at: date))
+        XCTAssertThrowsError(try legacy.validateTransferPeer(peerDER: [leaf], at: expired))
+        let modern = try policy([normal])
+        try modern.validateTransferPeer(peerDER: [normal], at: date)
+        XCTAssertThrowsError(try modern.validateTransferPeer(peerDER: [leaf], at: date))
+
+        var tampered = leaf
+        tampered[tampered.count - 1] ^= 1
+        XCTAssertThrowsError(try policy([tampered]))
+        XCTAssertThrowsError(try policy([leaf], for: mismatched))
+        XCTAssertThrowsError(try policy([leaf], at: expired))
+        XCTAssertThrowsError(try policy([leaf], at: date.addingTimeInterval(-10 * 86400)))
+        XCTAssertThrowsError(try policy([alternate]))
+        let noConstraints = try der("v3-missing-basic-allowed")
+        let throughCA = try [der("v1-via-intermediate"), der("intermediate")]
+        let throughV1 = try [der("v1-via-v1-intermediate"), der("v1-intermediate")]
+        XCTAssertThrowsError(try policy([noConstraints]))
+        XCTAssertThrowsError(try policy(throughCA))
+        XCTAssertThrowsError(try policy(throughV1))
+    }
+
     // MARK: Listing over protected, resumed sessions
+
+    func testLegacyV1StorageListsModelsWithSameVerifiedLeaf() async throws {
+        let fixture = try StorageFixture(mode: "legacy-v1", version: "1.3")
+        let client = PrinterStorageClient(testPort: fixture.port, limits: try TransferLimits()) {
+            try legacyFTPSVerifier(directory: fixture.directory, selection: $0)
+        }
+        let listing = try await client.list(.root, selection: lease(), accessCode: "TESTONLY")
+        XCTAssertEqual(listing.serverCompletionCode, 226)
+        XCTAssertTrue(listing.entries.contains { $0.name == "Benchy.gcode.3mf" })
+        let report = try fixture.readJSON()
+        XCTAssertEqual(report["commands"] as? [String], ["USER", "PASS", "PBSZ", "PROT", "TYPE", "EPSV", "MLSD", "QUIT"])
+        XCTAssertEqual(report["data_resumed"] as? Bool, true)
+    }
+
+    func testLegacyV1ReplacementWithSameIssuerAndSerialFailsBeforeLogin() async throws {
+        let fixture = try StorageFixture(mode: "legacy-v1-replaced", version: "1.2")
+        let client = PrinterStorageClient(testPort: fixture.port, limits: try TransferLimits()) {
+            try legacyFTPSVerifier(directory: fixture.directory, selection: $0)
+        }
+        do {
+            _ = try await client.list(.root, selection: lease(), accessCode: "TESTONLY")
+            XCTFail("Accepted a different v1 file service leaf")
+        } catch {
+            XCTAssertEqual(failure(error)?.code, .certificateRejected)
+            XCTAssertEqual(failure(error)?.remoteWriteState, .notAttempted)
+        }
+        let report = try fixture.readJSON()
+        XCTAssertEqual(report["commands"] as? [String], [])
+        XCTAssertEqual(report["data_resumed"] as? Bool, false)
+    }
 
     func testListRootWithMLSD() async throws {
         let fixture = try StorageFixture(mode: "mlsd")

@@ -7,6 +7,8 @@ import UIKit
 
 @MainActor protocol StudioControllerAPI: AnyObject {
     var hasActiveRequests: Bool { get }
+    /// The transport bound to this client, independent of the saved pairing.
+    var printSubmissionRoute: StudioUsageSharing.Route { get }
     /// True when this client reaches the Mac through a v3 pairing, whose gateway
     /// credentials the relay cannot read. False for the original pairing and for
     /// the home network.
@@ -65,6 +67,7 @@ import UIKit
 
 extension StudioControllerAPI {
     var usesProtectedRemotePairing: Bool { false }
+    var printSubmissionRoute: StudioUsageSharing.Route { .unknown }
     func invalidate(afterCamera cleanup: Task<Void, Never>?) { invalidate() }
     func uploadForStorage(file: URL, id: UUID, sha256: String, byteCount: Int64, progress: @escaping @Sendable (Int64) -> Void) async throws -> StudioControllerArtifact {
         let result = try await upload(file: file, id: id, sha256: sha256, byteCount: byteCount)
@@ -176,6 +179,7 @@ struct StudioMobilePresence: Sendable {
     private let peerVerification: StudioControllerPeerVerification
     private var invalidated = false
     private(set) var usesProtectedRemotePairing = false
+    private(set) var printSubmissionRoute: StudioUsageSharing.Route = .unknown
     var hasActiveRequests: Bool { activeRequests > 0 || !videoStreams.isEmpty }
     private func trackedData(for request: URLRequest) async throws -> (Data, URLResponse) {
         guard !invalidated else { throw CancellationError() }
@@ -234,6 +238,9 @@ struct StudioMobilePresence: Sendable {
             try remoteAccess.validate(controller: configuration)
             sessionConfiguration.proxyConfigurations = [try remoteAccess.proxyConfiguration()]
         }
+        // The non-proxied session sends to the paired computer itself. Custom
+        // proxies and historical pairings cannot prove a particular carrier.
+        if remoteAccess == nil, sessionConfiguration.proxyConfigurations.isEmpty { printSubmissionRoute = .local }
         session = StudioControllerRequestSession(configuration: sessionConfiguration,
                              delegate: StudioControllerSessionDelegate(configuration: configuration, proxyHost: remoteAccess?.proxyHost, verification: verification), delegateQueue: nil)
         // Only file transfer receives the longer total budget. Keep command
@@ -268,6 +275,9 @@ struct StudioMobilePresence: Sendable {
             let client = try StudioControllerClient(configuration: configuration, token: token, sessionConfiguration: session)
             client.remoteBridge = bridge
             client.usesProtectedRemotePairing = route.schemaVersion == 3
+            // v3 carries opaque TLS exclusively over WSS. Legacy streams
+            // can use direct QUIC and are deliberately left unattributed.
+            client.printSubmissionRoute = route.schemaVersion == 3 ? .relay : .unknown
             return client
         } catch { bridge.cancel(); throw error }
     }

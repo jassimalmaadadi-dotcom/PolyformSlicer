@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased 1.1.3 candidate
+
+See the [combined mobile and Companion release notes](docs/release/RELEASE_NOTES.md) for the proposed changes and current public downloads.
+
 ## Apple 1.1.1 build 124.71
 
 - Guide first-time Companion pairing when a printer still needs verification. Add desktop downloads and support email drafts to both mobile interfaces.

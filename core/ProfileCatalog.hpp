@@ -142,6 +142,11 @@ public:
     // this engine's default, sized to fit. Identity and routing keys are never
     // touched. Returns [{key, was, now}] for the warning shown on open.
     static nlohmann::json repair_value_extents(Slic3r::DynamicPrintConfig& config, std::size_t materials);
+    // Only replace the known stale stock H2C restriction. An embedded process
+    // or an explicitly authored restriction takes precedence over its name.
+    enum class X2DProcess { unchanged, corrected, review };
+    X2DProcess reconcile_x2d_process(Slic3r::DynamicPrintConfig& config, bool embedded);
+    static std::string x2d_ams_issue(const Slic3r::DynamicPrintConfig& config);
     // Auto authoring maps are seeds. Resolve only a working copy onto retained
     // exact material variants before Print.apply; never overwrite authoring data.
     static Slic3r::DynamicPrintConfig prepare_slice_config(const Slic3r::DynamicPrintConfig& config);

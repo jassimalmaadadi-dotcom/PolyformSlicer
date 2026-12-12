@@ -590,6 +590,7 @@ struct StudioPreviewOverlay: View {
     @StateObject private var gcodeLines = StudioGcodeLines()
     /// Decoded once per slice; Play redraws about 60 times a second.
     @State private var statistics: StudioSliceStatistics?
+    @Environment(\.dynamicTypeSize) private var previewTypeSize
     @ScaledMetric(relativeTo: .body) private var legendWidth: CGFloat = 360
     @State private var resultsHeaderHeight: CGFloat = 68
     @State private var detailChipHeight: CGFloat = StudioSize.minimumTarget
@@ -793,17 +794,19 @@ struct StudioPreviewOverlay: View {
         let detailReserve = detail.enabled ? min(240, maxHeight * 0.30) : 0
         let gaps = (gcodeShown == nil ? 0 : StudioSpace.x8) + (detail.enabled ? StudioSpace.x8 : 0)
         return VStack(alignment: .leading, spacing: StudioSpace.x8) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: StudioSpace.x8) {
-                        resultsTitle
-                        Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: StudioSpace.x4) {
+                    resultsTitle
+                    // Use the real available width for each action. Avoid
+                    // instantiating duplicate clipped buttons for measurement.
+                    let actions = previewTypeSize >= .xxLarge
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: StudioSpace.x4))
+                        : AnyLayout(HStackLayout(spacing: StudioSpace.x12))
+                    actions {
                         editSettingsButton
-                    }
-                    VStack(alignment: .leading, spacing: 0) {
-                        resultsTitle
-                        editSettingsButton
+                        savePlateButton
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, StudioSpace.x12).padding(.vertical, StudioSpace.x8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // On its own chrome, like every other piece over the canvas: the
@@ -843,7 +846,28 @@ struct StudioPreviewOverlay: View {
         VStack(alignment: .leading, spacing: StudioSpace.x4) {
             Text("Print preview").studioFont(.sectionTitle).foregroundStyle(StudioColor.textPrimary)
             Text(model.gcodeViewer == nil ? model.activePlate.displayName : "G-code file")
-                .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary).lineLimit(1)
+                .studioFont(.footnote).foregroundStyle(StudioColor.textPrimary).lineLimit(1)
+        }
+    }
+
+    /// A shortcut to the same guarded package export as Export > Sliced plate.
+    /// Never offer to package the project while looking at a standalone file.
+    @ViewBuilder private var savePlateButton: some View {
+        if model.gcodeViewer == nil, model.canExportGcode, model.slicedPlate == model.plateLayout.active {
+            Button {
+                Task { await model.prepareSlicedPackageExport() }
+            } label: {
+                Label("Save for USB", systemImage: "externaldrive")
+                    .studioFont(.footnote, weight: .semibold)
+                    .foregroundStyle(StudioColor.accentText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 2)
+                    .frame(minWidth: StudioSize.minimumTarget, minHeight: StudioSize.minimumTarget)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("preview.results.saveUSB")
+            .accessibilityHint("Saves this sliced plate as a 3MF file on your iPad or a connected drive. No pairing required.")
+            .disabled(!model.canExportSlicedPackage)
         }
     }
 
@@ -852,7 +876,11 @@ struct StudioPreviewOverlay: View {
             Button(action: editSettings) {
                 Label("Edit settings", systemImage: "slider.horizontal.3")
                     .studioFont(.footnote, weight: .semibold)
-                    .frame(minHeight: StudioSize.minimumTarget)
+                    .foregroundStyle(StudioColor.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 2)
+                    .frame(minWidth: StudioSize.minimumTarget, minHeight: StudioSize.minimumTarget)
+                    .contentShape(Rectangle())
             }
             .accessibilityIdentifier("preview.results.edit")
             .disabled(model.busy)
@@ -1402,7 +1430,9 @@ struct StudioPreviewLegend: View {
                          alignment: .leading, spacing: StudioSpace.x12) {
             ForEach(items) { item in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title).studioFont(.caption).foregroundStyle(StudioColor.textMuted)
+                    Text(item.title).studioFont(.caption).foregroundStyle(StudioColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 1)
                     if item.id == "stats.summary.cost", let slot = missingPrices.first {
                         Button { editFilamentPrice(slot) } label: {
                             HStack(spacing: StudioSpace.x4) {

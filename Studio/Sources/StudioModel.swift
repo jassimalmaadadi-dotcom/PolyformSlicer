@@ -511,6 +511,8 @@ private enum StudioRecoveryProject {
     @Published var showExporter = false
     @Published private(set) var printPackage: StudioPrintPackage?
     @Published private(set) var packageExportRequest: StudioPackageExportRequest?
+    private var packageExportStartedAt: Date?
+    private var gcodeExportStartedAt: Date?
     @Published private(set) var preparingPackage = false
     @Published private(set) var packagePickerPresentedID: UUID?
     @Published private(set) var needsDocumentRefresh = false
@@ -589,6 +591,9 @@ private enum StudioRecoveryProject {
     private var sliceRevision: UInt64?
     private(set) var gcodeURL: URL?
     private var sliceOperation: UUID?
+    private var sliceStartedAt: Date?
+    private var usageSliceOperation: UUID?
+    private let recordUsage: StudioUsageSharing.ActivityRecorder
     /// Slice all reports one overall progress across its plates.
     private var sliceProgressRange: (offset: Double, span: Double, prefix: String)?
     private let root: URL
@@ -1040,6 +1045,7 @@ private enum StudioRecoveryProject {
     }
 
     init(autosavePolicy: StudioAutosaveSchedule.Policy = .standard, storageRoot: URL? = nil,
+         recordUsage: @escaping StudioUsageSharing.ActivityRecorder = StudioUsageSharing.recordActivityEvent,
          sliceOutputLoader: @escaping @Sendable (URL, UInt64) async throws -> StudioSliceOutput = { url, revision in
              let worker = Task.detached(priority: .userInitiated) { try StudioSliceOutput.load(url: url, expectedRevision: revision) }
              return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
@@ -1048,6 +1054,7 @@ private enum StudioRecoveryProject {
          progressDelay: Duration = .milliseconds(400),
          startupAfterLibrary: (@MainActor () async -> Void)? = nil,
          groupingPreflightAfterApply: (@MainActor () async -> Void)? = nil) {
+        self.recordUsage = recordUsage
         self.autosaveSchedule = StudioAutosaveSchedule(policy: autosavePolicy)
         self.sliceOutputLoader = sliceOutputLoader
         self.responseInterceptor = responseInterceptor
@@ -1095,6 +1102,17 @@ private enum StudioRecoveryProject {
 
     private func command(_ request: [String: Any], didSucceed: (() -> Void)? = nil) async throws -> [String: Any] {
         try requireResolvedOpenCommit()
+        if let kind = request["command"] as? String, ["slice", "slice_package", "slice_all_package"].contains(kind),
+           let sliceStartedAt, let sliceOperation {
+            // Cache revalidation and selecting a preview never count as a fresh attempt.
+            StudioUsageMilestones.shared.record(.sliceAttempt, startedAt: sliceStartedAt)
+            // Slice All issues one command per uncached plate. It is one operation,
+            // successful only after every requested result passes verification.
+            if usageSliceOperation != sliceOperation {
+                usageSliceOperation = sliceOperation
+                recordUsage(.sliceAttempt, sliceStartedAt)
+            }
+        }
         // Commands that may return meshes send them only when the display
         // geometry differs from what the canvas already shows.
         // Colour paint likewise comes only when it differs from what is drawn.
@@ -3115,7 +3133,7 @@ private enum StudioRecoveryProject {
     /// Preview; the project is untouched and its own slice comes back on Close.
     /// A sliced project (.gcode.3mf) shows its plate's G-code: `plate`
     /// (1-based), else its first sliced plate.
-    func openGcode(_ url: URL, plate: Int? = nil) async {
+    @discardableResult func openGcode(_ url: URL, plate: Int? = nil) async -> StudioImportResult {
         let previewOwner = beginPreviewLoad()
         let startingError = errorRevision
         let staging = FileManager.default.temporaryDirectory.appendingPathComponent("gcode-view-" + UUID().uuidString, isDirectory: true)
@@ -3133,9 +3151,9 @@ private enum StudioRecoveryProject {
             }
             try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
             guard previewLoadIsCurrent(previewOwner) else { throw CancellationError() }
-        } catch is CancellationError { return } catch {
+        } catch is CancellationError { return .cancelled } catch {
             if previewLoadIsCurrent(previewOwner) { reportFileFailure(error, operation: .read, filename: url.lastPathComponent) }
-            return
+            return StudioFilesFailure.isCancellation(error) ? .cancelled : .failed
         }
         do {
             var request: [String: Any] = ["command": "gcode_preview", "path": copy.path,
@@ -3177,7 +3195,8 @@ private enum StudioRecoveryProject {
             kept = true
             if errorRevision == startingError, error != nil { error = nil; setStatus(restingStatus) }
             workspace = .preview
-        } catch is CancellationError {} catch {
+            return .success
+        } catch is CancellationError { return .cancelled } catch {
             if previewLoadIsCurrent(previewOwner) {
                 if error is StudioSliceOutputError {
                     self.error = "Couldn't display the toolpaths in “\(url.lastPathComponent)”. Try a fresh copy of the sliced file."
@@ -3186,6 +3205,7 @@ private enum StudioRecoveryProject {
                     self.error = error.localizedDescription
                 }
             }
+            return StudioFilesFailure.isCancellation(error) ? .cancelled : .failed
         }
     }
 
@@ -3821,7 +3841,7 @@ private enum StudioRecoveryProject {
     /// Opens a file as the project (`append` false), or adds its models to
     /// the current project as one undo step (every model format desktop opens;
     /// a 3MF's own settings are not loaded, as desktop's "Import geometry only").
-    func open(url: URL, append: Bool = false) async {
+    @discardableResult func open(url: URL, append: Bool = false) async -> StudioImportResult {
         await importFiles([url], append: append)
     }
 
@@ -3837,10 +3857,10 @@ private enum StudioRecoveryProject {
     /// can't load doesn't stop the rest). Files chosen with a model that it
     /// names (an OBJ's MTL, a glTF's .bin) are copied beside it. A sliced
     /// project (.gcode.3mf) shows its print in the G-code viewer instead.
-    func importFiles(_ urls: [URL], append: Bool) async {
+    @discardableResult func importFiles(_ urls: [URL], append: Bool) async -> StudioImportResult {
         if urls.contains(where: { StudioProjectHistory.isPoseArchive($0) }) {
             error = "Open this snapshot from Project history in the project menu to keep its object positions. Use Save project copy to make a normal 3MF."
-            return
+            return .failed
         }
         // Managed archives may be hard links to an older checkpoint with
         // required position metadata stored separately. Their spelling can
@@ -3856,14 +3876,14 @@ private enum StudioRecoveryProject {
         }
         if urls.contains(where: { isInManagedFolder($0, name: "Projects") }) {
             error = "Open this saved version from Project history in the project menu. Use Save project copy to make a normal 3MF."
-            return
+            return .failed
         }
         if urls.contains(where: { isInManagedFolder($0, name: "Library") }) {
             error = "Open this project from Projects Home, then use Save project copy to make a normal 3MF."
-            return
+            return .failed
         }
-        guard await applyPendingSettings() else { return }
-        if !append, !(await saveBeforeLeavingWorkspace()) { return }
+        guard await applyPendingSettings() else { return .failed }
+        if !append, !(await saveBeforeLeavingWorkspace()) { return .failed }
         let batch = StudioImportFile.group(urls)
         if batch.models.isEmpty && batch.slicedProjects.isEmpty {
             if let companion = batch.companions.first {
@@ -3871,25 +3891,35 @@ private enum StudioRecoveryProject {
             } else if let skipped = batch.skipped.first {
                 error = StudioImportFile.problem(with: skipped)
             }
-            return
+            return .failed
         }
         var failures: [String] = []
+        var opened = false
+        var cancelled = false
         importStopped = false
         for (index, url) in batch.models.enumerated() {
             // Stop ends the whole batch, not just the file it stopped.
-            if importStopped { return }
+            if importStopped { return opened ? .partial : .cancelled }
             let appending = append || index > 0
             // Desktop first adds the filaments a project file brings
             // (Plater::load_files, set_num_filaments), so its parts keep theirs.
             let imported = await importModel(url, companions: batch.companions, append: appending)
             // Nothing is added to a project that didn't open.
-            if !appending && imported != true { return }
+            if !appending && imported != true { return imported == nil ? .cancelled : .failed }
+            if imported == true { opened = true }
+            if imported == nil { cancelled = true }
             if imported == false, let error {
                 failures.append(error.contains(url.lastPathComponent) ? error : "“\(url.lastPathComponent)” — " + error)
             }
         }
-        if importStopped { return }
-        if let sliced = batch.slicedProjects.first { await openGcode(sliced) }
+        if importStopped { return opened ? .partial : .cancelled }
+        if let sliced = batch.slicedProjects.first {
+            let outcome = await openGcode(sliced)
+            if outcome.didOpen { opened = true }
+            else if outcome == .cancelled { cancelled = true }
+            else if let error { failures.append(error) }
+            else { return opened ? .partial : .failed }
+        }
         if failures.count > 1 {
             error = "\(failures.count) files couldn't be added."
             fileFailureDetails = failures.joined(separator: "\n")
@@ -3898,6 +3928,8 @@ private enum StudioRecoveryProject {
             error = failure
             setStatus("Needs attention")
         }
+        if !opened { return failures.isEmpty && cancelled ? .cancelled : .failed }
+        return failures.isEmpty && !cancelled && batch.skipped.isEmpty && batch.slicedProjects.count <= 1 ? .success : .partial
     }
 
     /// One model through desktop's import steps: Import STEP's question, a
@@ -5383,10 +5415,11 @@ private enum StudioRecoveryProject {
     }
     /// Desktop "Slice all": every plate with objects, each its own result.
     func sliceAllPlates() async {
+        let startedAt = Date()
         guard canSliceAllPlates, await applyPendingSettings(), canSliceAllPlates else { return }
         await perform("Slicing all plates…", kind: .slice) {
             let presentationOwner = beginPreviewLoad()
-            let token = beginSliceOperation(package: false)
+            let token = beginSliceOperation(package: false, startedAt: startedAt)
             defer { finishSliceOperation(token); sliceProgressRange = nil }
             let expected = revision
             #if STUDIO_SLICE_RESOURCE_DIAGNOSTICS
@@ -5416,6 +5449,7 @@ private enum StudioRecoveryProject {
                 // All results passed verification. Commit only descriptors;
                 // no await can expose a partially committed plate collection.
                 for item in prepared { plateCache[item.plate] = item; plateSummaries[item.plate] = item.summary }
+                recordSliceSuccess(token)
                 if let current = prepared.first(where: { $0.plate == presentationOwner.activePlate }),
                    previewPresentationIsCurrent(presentationOwner) {
                     do { try await adopt(current, owner: previewLoadOwner(), allowPreviewJoin: true) }
@@ -5992,6 +6026,7 @@ private enum StudioRecoveryProject {
     }
 
     func slice(liveRevision: UInt64? = nil) async {
+        let startedAt = Date()
         if let liveRevision {
             guard !Task.isCancelled, liveSliceRequest == liveRevision else { return }
         } else {
@@ -6017,7 +6052,7 @@ private enum StudioRecoveryProject {
             guard hasObjects, let chosen = plateLayout.plate(plate), plateLayout.count == 1 || !chosen.isEmpty else {
                 throw StudioActionConflict(message: "Plate \(plate + 1) has nothing to slice now.")
             }
-            let token = beginSliceOperation(package: false)
+            let token = beginSliceOperation(package: false, startedAt: startedAt)
             if hasStaleLivePreview { liveSliceOperation = token }
             defer { finishSliceOperation(token) }
             let expected = revision
@@ -6044,6 +6079,7 @@ private enum StudioRecoveryProject {
                 try checkPreviewProject(presentationOwner)
                 if let liveRevision, liveSliceRequest != liveRevision { throw StudioActionStopped() }
                 remember(staged)
+                recordSliceSuccess(token)
                 if staged.plate == presentationOwner.activePlate, previewPresentationIsCurrent(presentationOwner) {
                     adopt(staged)
                 }
@@ -6091,6 +6127,7 @@ private enum StudioRecoveryProject {
     /// `plate` is 0-based (nil = the active plate); the package's G-code is
     /// Metadata/plate_<plate + 1>.gcode, the plate the printer is told to print.
     func prepareControllerPackage(plate: Int? = nil, confirmedConflict: StudioPackageConflict? = nil) async -> StudioPrintPackage? {
+        let startedAt = Date()
         guard canExportSlicedPackage, await applyPendingSettings(), canExportSlicedPackage else { return nil }
         let target = plate ?? plateLayout.active
         guard let chosen = plateLayout.plate(target), plateLayout.count == 1 || !chosen.isEmpty else {
@@ -6101,7 +6138,7 @@ private enum StudioRecoveryProject {
             let acceptConflicts = try acceptPackageConflict(confirmedConflict, plate: target, purpose: .print)
             let expected = revision
             let presentationOwner = target == plateLayout.active ? beginPreviewLoad() : previewLoadOwner()
-            let token = beginSliceOperation(package: true)
+            let token = beginSliceOperation(package: true, startedAt: startedAt)
             defer { finishSliceOperation(token) }
             if let reusable = try reusablePackageSlice(plate: target, revision: expected, acceptConflicts: acceptConflicts, purpose: .print),
                let current = reusable.package {
@@ -6120,6 +6157,7 @@ private enum StudioRecoveryProject {
                 try checkSliceOperation(token, revision: expected)
                 try checkPreviewProject(presentationOwner)
                 remember(generated)
+                recordSliceSuccess(token)
                 adoptIfCurrent(generated, owner: presentationOwner)
                 prepared = package
             }
@@ -6173,19 +6211,21 @@ private enum StudioRecoveryProject {
         if export && review.revision == revision && review.projectID == historyProjectID && !previewHasPendingEdits {
             showSlicedFileExport(review.file)
         } else if case .package(let request) = review.file {
+            packageExportStartedAt = nil
             // The staged export copy lives in its own temporary directory.
             try? FileManager.default.removeItem(at: request.url.deletingLastPathComponent())
-        }
+        } else { gcodeExportStartedAt = nil }
     }
 
     func prepareSlicedPackageExport(plate: Int? = nil, confirmedConflict: StudioPackageConflict? = nil) async {
+        let startedAt = Date()
         guard canExportSlicedPackage, await applyPendingSettings(), canExportSlicedPackage else { return }
         let target = plate ?? plateLayout.active
         guard plateLayout.nonEmptyPlates.contains(where: { $0.index == target }) else { return }
         await perform("Preparing sliced 3MF…", kind: .slice) {
             let acceptConflicts = try acceptPackageConflict(confirmedConflict, plate: target, purpose: .export)
             let expected = revision
-            let token = beginSliceOperation(package: true)
+            let token = beginSliceOperation(package: true, startedAt: startedAt)
             defer { finishSliceOperation(token) }
             var staged: StudioPreparedSlice?
             var reused: StudioCachedPlateSlice?
@@ -6202,15 +6242,18 @@ private enum StudioRecoveryProject {
                 staged = generated; package = generatedPackage
             }
             try checkSliceOperation(token, revision: expected)
+            recordSliceSuccess(token)
             let exports = root.appendingPathComponent("PackageExports", isDirectory: true)
             let filename = StudioPackageExportRequest.filename(for: exportName(plate: target))
             let isX2D = catalog.printers.first { $0.name == selection.printer }?.printerModel == "Bambu Lab X2D"
             let completed = staged?.routing ?? plateCache[target]?.routing
             let hotends = isX2D ? Set(completed?.materials.flatMap { $0.nozzles.map(\.extruder) } ?? []).sorted() : []
+            let x2dAMS = isX2D && StudioNozzleGrouping.directX2DAMS(effectiveSettings)
+                ? StudioNozzleGrouping.X2DUSBAMS(serialized: effectiveSettings["extruder_ams_count"]) : nil
             let request = try await Task.detached(priority: .userInitiated) {
                 let copy = try package.prepareExport(in: exports, filename: filename)
                 guard isX2D else { return StudioPackageExportRequest(url: copy) }
-                do { return try StudioPackageExportRequest(url: copy, x2dPlate: target + 1, hotends: hotends) }
+                do { return try StudioPackageExportRequest(url: copy, x2dPlate: target + 1, hotends: hotends, ams: x2dAMS) }
                 catch {
                     try? FileManager.default.removeItem(at: copy.deletingLastPathComponent())
                     throw error
@@ -6235,18 +6278,20 @@ private enum StudioRecoveryProject {
             }
             if let staged { remember(staged); adoptIfCurrent(staged, owner: previewOwner) }
             let sliceWarnings = staged?.warnings ?? plateCache[target]?.warnings ?? []
+            packageExportStartedAt = startedAt
             presentOfflineExport(.package(request),
                                  needsReview: sliceWarnings.contains(Self.offlineToolWarning))
         }
     }
 
     func prepareAllPlatesSlicedPackageExport(confirmedConflict: StudioPackageConflict? = nil) async {
+        let startedAt = Date()
         guard canExportAllPlatesSlicedPackage, await applyPendingSettings(), canExportAllPlatesSlicedPackage else { return }
         await perform("Preparing all-plate sliced 3MF…", kind: .slice) {
             let acceptConflicts = try acceptPackageConflict(confirmedConflict, plate: -1, purpose: .exportAll)
             let expected = revision, plateCount = plateLayout.count
             let slicedPlates = plateLayout.nonEmptyPlates.map(\.index)
-            let token = beginSliceOperation(package: true)
+            let token = beginSliceOperation(package: true, startedAt: startedAt)
             defer { finishSliceOperation(token) }
             let output = root.appendingPathComponent("Slices/\(UUID().uuidString)", isDirectory: true)
             let result: [String: Any]
@@ -6290,9 +6335,14 @@ private enum StudioRecoveryProject {
                 try? await Task.detached { try FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }.value
                 throw error
             }
+            if let sliceStartedAt, sliceOperation == token, Self.jsonBoolean(result["reused"]) != true {
+                StudioUsageMilestones.shared.record(.slice, startedAt: sliceStartedAt)
+                recordSliceSuccess(token)
+            }
             // Preserve the selected plate, its preview and its printable cache.
             // A collection goes only to Files and never becomes printPackage.
             let plateReports = report["plates"] as? [[String: Any]] ?? []
+            packageExportStartedAt = startedAt
             presentOfflineExport(.package(StudioPackageExportRequest(url: copy)), needsReview: plateReports.contains {
                 Self.requiresOfflineToolReview(report: $0, settings: effectiveSettings)
             })
@@ -6302,6 +6352,10 @@ private enum StudioRecoveryProject {
     func packageExportCompleted(requestID: UUID, destination: URL?) {
         guard packageExportRequest?.id == requestID else { return }
         packageExportRequest = nil
+        if destination != nil, let packageExportStartedAt {
+            recordUsage(.usbExport, packageExportStartedAt)
+        }
+        packageExportStartedAt = nil
         status = destination == nil ? "Sliced 3MF export canceled" : "Sliced 3MF exported to Files"
     }
     func packagePickerPresented(requestID: UUID) {
@@ -6312,8 +6366,13 @@ private enum StudioRecoveryProject {
         if packagePickerPresentedID == requestID { packagePickerPresentedID = nil }
     }
 
-    private func beginSliceOperation(package: Bool) -> UUID {
-        let token = UUID(); sliceOperation = token
+    private func recordSliceSuccess(_ token: UUID) {
+        guard usageSliceOperation == token, sliceOperation == token, let sliceStartedAt else { return }
+        usageSliceOperation = nil
+        recordUsage(.sliceSuccess, sliceStartedAt)
+    }
+    private func beginSliceOperation(package: Bool, startedAt: Date) -> UUID {
+        let token = UUID(); sliceOperation = token; sliceStartedAt = startedAt
         slicing = true; preparingPackage = package
         // Ask iPadOS for time to finish if Studio goes to the background.
         holdBackgroundTime()
@@ -6321,7 +6380,8 @@ private enum StudioRecoveryProject {
         return token
     }
     private func finishSliceOperation(_ token: UUID) {
-        if sliceOperation == token { sliceOperation = nil }
+        if usageSliceOperation == token { usageSliceOperation = nil }
+        if sliceOperation == token { sliceOperation = nil; sliceStartedAt = nil }
         if liveSliceOperation == token { liveSliceOperation = nil }
         try? FileManager.default.removeItem(at: interruptedSliceMarker)
     }
@@ -6584,7 +6644,9 @@ private enum StudioRecoveryProject {
                 warningTargets[message] = target
             }
         }
-        if Self.jsonBoolean(result["reused"]) != true { StudioUsageMilestones.shared.record(.slice) }
+        if Self.jsonBoolean(result["reused"]) != true, let sliceStartedAt, sliceOperation == token {
+            StudioUsageMilestones.shared.record(.slice, startedAt: sliceStartedAt)
+        }
         return StudioPreparedSlice(preview: preparedPreview, previewURL: previewURL, reducedOverviewForUITest: reduceOverview,
             summary: SliceSummary(estimatedSeconds: estimate.doubleValue, layers: loaded.layerHeights.count, toolCount: tools.count,
                                   statisticsJSON: (report["statistics"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }),
@@ -6771,7 +6833,8 @@ private enum StudioRecoveryProject {
         if let task = slicePreparationTask { previewResourceRetirement.retainCancelled(task) }
         slicePreparationTask = nil; cancelPreviewLoad()
         if completedRouting != nil { completedRouting = nil }; sliceRevision = nil; gcodeURL = nil
-        if printPackage != nil { printPackage = nil }; if packageExportRequest != nil { packageExportRequest = nil }
+        if printPackage != nil { printPackage = nil }
+        if packageExportRequest != nil { packageExportRequest = nil; packageExportStartedAt = nil }
         plateCache = retained
         let retainedSummaries = retained.mapValues(\.summary)
         if Set(plateSummaries.keys) != Set(retainedSummaries.keys) { plateSummaries = retainedSummaries }
@@ -7376,6 +7439,7 @@ private enum StudioRecoveryProject {
         }
     }
     func prepareGcodeExport() async {
+        let startedAt = Date()
         guard canExportGcode, offlineExportReview == nil, let expectedURL = gcodeURL,
               let plate = slicedPlate, plate == plateLayout.active else { return }
         let project = historyProjectID, expectedRevision = revision
@@ -7386,6 +7450,7 @@ private enum StudioRecoveryProject {
             }
             guard FileManager.default.isReadableFile(atPath: url.path) else { throw StudioProblem.message("The completed G-code is missing or unreadable.") }
             let item = StudioExport(document: StudioFileDocument(url: url), type: .studioGcode, name: exportName(plate: plate) + ".gcode")
+            gcodeExportStartedAt = startedAt
             presentOfflineExport(.gcode(item), needsReview: warnings.contains(Self.offlineToolWarning))
         }
     }
@@ -7421,6 +7486,10 @@ private enum StudioRecoveryProject {
         }
     }
     func exportCompleted(_ result: Result<URL, Error>) {
+        if case .success = result, exportItem?.type == .studioGcode, let gcodeExportStartedAt {
+            recordUsage(.usbExport, gcodeExportStartedAt)
+        }
+        gcodeExportStartedAt = nil
         let projectRevision = exportItem?.type == .studioProject ? projectExportRevision : nil
         projectExportRevision = nil
         switch result {

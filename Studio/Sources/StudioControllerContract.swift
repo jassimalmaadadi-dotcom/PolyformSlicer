@@ -2081,6 +2081,7 @@ struct StudioControllerLanPrintStatus: Equatable, Sendable {
     var unreadable = false
     var admission_blocker: StudioControllerPrintAdmissionBlocker? = nil
     var max_package_bytes: Int? = nil
+    var feed_review: Int? = nil
     var rack_print_review: Int? = nil
     var rack_printer_model: String? = nil
     var a1_version_printer_type: String? = nil
@@ -2102,7 +2103,7 @@ struct StudioControllerLanPrintStatus: Equatable, Sendable {
 }
 
 extension StudioControllerLanPrintStatus: Decodable {
-    private enum Keys: String, CodingKey { case enabled, helper, blocking_job_id, blocking_state, active, printer_serial_sha256, max_package_bytes, admission_blocker, rack_print_review, rack_printer_model, a1_version_printer_type }
+    private enum Keys: String, CodingKey { case enabled, helper, blocking_job_id, blocking_state, active, printer_serial_sha256, max_package_bytes, admission_blocker, feed_review, rack_print_review, rack_printer_model, a1_version_printer_type }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Keys.self)
         let enabled = try? values.decode(Bool.self, forKey: .enabled)
@@ -2131,6 +2132,7 @@ extension StudioControllerLanPrintStatus: Decodable {
                   blocking_state: try? values.decodeIfPresent(String.self, forKey: .blocking_state),
                   active: try? values.decodeIfPresent(StudioLanPrintJob.self, forKey: .active),
                   printer_serial_sha256: printer, unreadable: malformed, admission_blocker: admission, max_package_bytes: try? values.decodeIfPresent(Int.self, forKey: .max_package_bytes),
+                  feed_review: try? values.decodeIfPresent(Int.self, forKey: .feed_review),
                   rack_print_review: try? values.decodeIfPresent(Int.self, forKey: .rack_print_review),
                   rack_printer_model: try? values.decodeIfPresent(String.self, forKey: .rack_printer_model),
                   a1_version_printer_type: try? values.decodeIfPresent(String.self, forKey: .a1_version_printer_type))
@@ -2192,6 +2194,7 @@ struct StudioLanPrintSubmission: Equatable, Sendable {
     let amsMapping2: [[String: Int]]
     let nozzleMapping: [Int]?
     var rackReview: StudioRackPrintReview? = nil
+    var feedReview: StudioFeedReview? = nil
 
     /// The exact request keys. Throws `.notSent` for anything outside the
     /// controller's limits, so a request that can't be valid never leaves.
@@ -2214,6 +2217,12 @@ struct StudioLanPrintSubmission: Equatable, Sendable {
                 "session_id": sessionID.uuidString.lowercased(), "artifact_id": artifactID.uuidString.lowercased(),
                 "artifact_sha256": artifactSHA256, "artifact_byte_count": artifactByteCount, "plate_index": plateIndex,
                 "task_name": taskName, "options": options, "mapping": mapping]
+        if let feedReview {
+            guard rackReview == nil,
+                  feedReview.matches(sha: artifactSHA256, plate: plateIndex, useAMS: useAMS, trays: amsMapping,
+                                     slots: amsMapping2, mapping: nozzleMapping) else { throw StudioLanPrintFailure.notSent }
+            body["feed_review"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(feedReview))
+        }
         if let rackReview {
             guard rackReview.archiveSHA256 == artifactSHA256, rackReview.plate == plateIndex,
                   StudioControllerReviewValidation.digest(rackReview.binding.deviceKey),
@@ -2289,6 +2298,7 @@ enum StudioLanPrintFailure: LocalizedError, Equatable {
         case "artifact_missing": return "Your computer couldn't find the uploaded print file."
         case "plate_not_in_artifact": return "The print file doesn't contain this plate. Slice the plate again."
         case "rack_review_unavailable": return "Refresh the printer, then review the hotends and filament assignments again."
+        case "feed_review_changed": return "The printer connection or feed review changed. Refresh the printer and check the filament and nozzle again."
         case "controller_changed": return "Polyform Slicer Companion on your computer restarted before the print was handed over."
         case "job_voided": return "This print was already marked as not sent."
         case "job_id_conflict": return "Your computer already has a different print with this ID."

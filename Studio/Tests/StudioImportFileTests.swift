@@ -282,7 +282,9 @@ final class StudioImportFileTests: XCTestCase {
         // The known-small download has no second plate. Its real importer
         // must also preserve the live document when a previously offered choice fails.
         for attempt in 1...2 {
-            await model.open(url: incoming)
+            let outcome = await model.open(url: incoming)
+            XCTAssertEqual(outcome, attempt == 1 ? .cancelled : .failed)
+            XCTAssertFalse(outcome.didOpen)
             XCTAssertEqual(asked, attempt)
             if attempt == 1 { XCTAssertNil(model.error) } else { XCTAssertNotNil(model.error) }
             XCTAssertNil(model.importQuestion)
@@ -299,6 +301,32 @@ final class StudioImportFileTests: XCTestCase {
 
     /// Import STEP asks before anything is read; Cancel leaves the project,
     /// its history and the remembered choice as they were.
+    @MainActor func testHomeImportReportsPartialOnlyAfterAProjectActuallyOpened() async throws {
+        let (model, root) = try await cubeProject("home-outcome")
+        let cube = root.appendingPathComponent("Second.stl")
+        try StudioPackageUITestFixture.writeCube(to: cube)
+        let step = root.appendingPathComponent("Cancel.step")
+        model.importAnswerer = { _ in .cancel }
+        let oldID = model.historyProjectID
+        let cancelled = await model.importFiles([step, cube], append: false)
+        XCTAssertEqual(cancelled, .cancelled)
+        XCTAssertFalse(cancelled.didOpen)
+        XCTAssertEqual(model.historyProjectID, oldID)
+        let partial = await model.importFiles([cube, step], append: false)
+        XCTAssertEqual(partial, .partial)
+        XCTAssertTrue(partial.didOpen)
+        XCTAssertNotEqual(model.historyProjectID, oldID)
+        XCTAssertEqual(model.title, "Second")
+        XCTAssertEqual(model.objects.count, 1)
+        let opened = await model.open(url: root.appendingPathComponent("cube.stl"))
+        XCTAssertEqual(opened, .success)
+        XCTAssertTrue(opened.didOpen)
+        let failed = await model.open(url: root.appendingPathComponent("missing.stl"))
+        XCTAssertEqual(failed, .failed)
+        XCTAssertFalse(failed.didOpen)
+        XCTAssertEqual(model.title, "cube")
+    }
+
     @MainActor func testCancelingImportSTEPLeavesTheProjectUnchanged() async throws {
         let (model, root) = try await cubeProject("step-cancel")
         let title = model.title, objects = model.objects.map(\.id), canUndo = model.canUndo, filaments = model.selection.filaments
@@ -319,7 +347,9 @@ final class StudioImportFileTests: XCTestCase {
         XCTAssertEqual(model.selection.filaments, filaments)
         XCTAssertEqual(StudioSTEPOptions.remembered(), remembered, "A canceled choice isn't remembered")
         // Opening one instead: the project stays too.
-        await model.open(url: step)
+        let outcome = await model.open(url: step)
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertFalse(outcome.didOpen)
         XCTAssertEqual(asked.count, 2)
         XCTAssertEqual(model.title, title)
         XCTAssertEqual(model.objects.map(\.id), objects)
@@ -347,7 +377,8 @@ final class StudioImportFileTests: XCTestCase {
         model.answerImport(.cancel, to: asked.id)
         XCTAssertNil(model.importQuestion)
         model.answerImport(.step(StudioSTEPOptions()), to: asked.id)
-        await importing.value
+        let outcome = await importing.value
+        XCTAssertEqual(outcome, .cancelled)
         XCTAssertNil(model.importQuestion)
         XCTAssertNil(model.error, "Cancel is no failure")
         XCTAssertEqual(model.objects.map(\.id), objects)

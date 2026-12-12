@@ -101,6 +101,8 @@ import XCTest
         try launch()
         XCTAssertTrue(element("home.empty").exists)
         XCTAssertFalse(element("workspace.prepare").exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "home.open").count, 1)
+        XCTAssertTrue(app.buttons["home.open"].isHittable)
         capture("home-empty-light")
         tap("home.new"); wait(element("workspace.prepare"))
         sample()

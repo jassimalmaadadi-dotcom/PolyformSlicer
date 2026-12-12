@@ -3194,7 +3194,7 @@ import UIKit
             let displayedValue = value.label.isEmpty ? (value.value as? String ?? "") : value.label
             XCTAssertFalse(displayedValue.isEmpty)
             XCTAssertNotEqual(displayedValue, "Not reported")
-            if label == "Location" { XCTAssertEqual(displayedValue, "USB stick") }
+            if label == "Location" { XCTAssertEqual(displayedValue, "Printer storage") }
         }
         let review = overnightDeviceElement("storage.detail.print", app)
         try overnightDeviceReveal(review, in: detailScroll, app: app)

@@ -25,6 +25,9 @@ if __package__ in (None, ""):
 from controller.release_version import release_version
 
 NAME = "Polyform Slicer Companion"
+WINDOWS_BUILD = "124.74"
+WINDOWS_REVISION = WINDOWS_BUILD.replace(".", "")
+WINDOWS_TAG = f"v1.1.3-companion.{WINDOWS_REVISION}"
 OPENSSL_VERSION = "3.5.9"
 WIN_RUNTIME_IGNORES = shutil.ignore_patterns("*.pdb", "*.pyc", "__pycache__", "pip", "pip-*.dist-info",
                                              "Scripts", "test", "tests", "idlelib", "ensurepip")
@@ -61,7 +64,9 @@ def copy_release_notices(folder, wheels):
     project = NATIVE / "THIRD_PARTY_NOTICES.md"
     shutil.copyfile(project, notices / "PROJECT-THIRD-PARTY-NOTICES.md")
     tag = "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer"
-    version = "v1.1.0-beta.12470"
+    source_url = f"{tag}/releases/download/{WINDOWS_TAG}/Polyform-Slicer-Companion-Windows-{WINDOWS_BUILD}-source.tar.gz"
+    if source_url not in (folder / "CORRESPONDING-SOURCE.md").read_text(encoding="utf-8"):
+        raise ValueError("windows_corresponding_source_version_mismatch")
 
     def project_link(match):
         path = match.group(1)
@@ -71,7 +76,7 @@ def copy_release_notices(folder, wheels):
         if not target.exists():
             raise ValueError("unresolved_project_notice_link")
         kind = "tree" if target.is_dir() else "blob"
-        return f"]({tag}/{kind}/{version}/{path})"
+        return f"]({tag}/{kind}/{WINDOWS_TAG}/{path})"
 
     index = re.sub(r"\]\(([^)]+)\)", project_link, project.read_text(encoding="utf-8"))
     (folder / "THIRD_PARTY_NOTICES.md").write_text(index, encoding="utf-8")
@@ -79,7 +84,7 @@ def copy_release_notices(folder, wheels):
 
 def windows_release_version():
     version, display = release_version()
-    return f"{version}.12470", f"{display} (124.70)"
+    return f"{version}.{WINDOWS_REVISION}", f"{display} ({WINDOWS_BUILD})"
 
 
 def launcher_resources(version, display):

@@ -109,6 +109,7 @@ struct StudioView: View {
     /// The bottom-left camera controls' width, measured: they grow with the
     /// text size, and the object bar keeps clear of them.
     @State private var cameraControlsSize: CGSize = .zero
+    @State private var narrowCanvas = false
     /// The bottom-centre stack's height (object or paint bar, Undo banner),
     /// measured: the Cut card ends above it at every text size.
     @State private var selectionStackHeight: CGFloat = 0
@@ -324,6 +325,11 @@ struct StudioView: View {
             let wide = geometry.size.width >= 1000 && !dynamicTypeSize.isAccessibilitySize
             let settingsInSheet = settingsOpen
             workspaceScreen(wide: wide, windowWidth: geometry.size.width)
+                .modifier(StudioUsageInvitation(
+                    ready: showsProjectHome && model.initialized && !model.busy && !model.working &&
+                        model.error == nil && canPresentProjectChange && pendingOpenURL == nil &&
+                        pendingProjectImport == nil && pendingNavigatorImport == nil,
+                    controller: controller, additionalCheck: { lanPrinter.blockingJob == nil }))
             // A project error shows in the thin bar over the bottom edge and stays until it is
             // closed. Nothing on the screen moves for it.
             .studioNotice(projectError?.text, tone: .failure, identifier: "studio.error", dismissIdentifier: "studio.error.dismiss",
@@ -518,6 +524,10 @@ struct StudioView: View {
                 case .success(let urls): importChosen(urls, append: appendImport)
                 case .failure(let error): model.reportFileFailure(error, operation: .read)
                 }
+            } onCancellation: {
+                gcodeImport = false
+                model.volumeFileRequest = nil
+                appendImport = false
             }
             .confirmationDialog("\u{201C}\(pendingProjectImport?.lastPathComponent ?? "This file")\u{201D} has its own print settings",
                                 isPresented: Binding(get: { pendingProjectImport != nil }, set: { if !$0 { pendingProjectImport = nil } }),
@@ -899,7 +909,9 @@ struct StudioView: View {
                     workspaceTabs(deviceStatus)
                     topBarTrailing(wide: wide)
                 }
-                StudioTopBarLayout(spacing: StudioSpace.x12) {
+                // Keep the compact switcher close to the window centre on
+                // iPad mini without reducing any control’s touch target.
+                StudioTopBarLayout(spacing: StudioSpace.x8) {
                     projectNavigation
                     workspaceTabs(deviceStatus)
                     topBarTrailing(wide: wide, compactActions: true)
@@ -971,7 +983,7 @@ struct StudioView: View {
     }
 
     private func topBarTrailing(wide: Bool, compactActions: Bool = false) -> some View {
-        HStack(spacing: StudioSpace.x8) {
+        HStack(spacing: compactActions ? StudioSpace.x4 : StudioSpace.x8) {
             HStack(spacing: 0) {
                 if model.workspace != .device && model.gcodeViewer == nil { undoControls }
                 if model.workspace != .device {
@@ -1146,6 +1158,9 @@ struct StudioView: View {
         // Prepare after slicing shows Sliced, Export and Print plate together: the first two as their
         // icons, so the cluster is no wider than on Preview and the centred switcher never slides.
         let compact = grouped && model.workspace == .prepare
+        // On narrow iPads keep the next step legible. The secondary action
+        // retains its full accessible name and 44 pt touch target.
+        let compactPrint = compactActions && showSlice && !current
         return HStack(spacing: StudioSpace.x8) {
             HStack(spacing: grouped ? 0 : StudioSpace.x8) {
             // Preview retains progress/cancel while working, then just Export and Print.
@@ -1153,11 +1168,11 @@ struct StudioView: View {
                 let identifier = model.slicing ? "slice" : model.importStopLabel != nil ? "import" : "slice.plate"
                 let showsOptions = model.plateLayout.count > 1
                 StudioActivityProgressReader(progress: model.activityProgress) { fraction, _ in
-                    StudioSplitButton(current ? "Sliced" : (showsOptions ? "Slice plate \(model.activePlate.number)" : "Slice plate"), symbol: current ? "checkmark" : (compactActions ? "square.3.layers.3d" : nil),
+                    StudioSplitButton(current ? "Sliced" : (showsOptions ? "Slice plate \(model.activePlate.number)" : "Slice plate"), symbol: current ? "checkmark" : nil,
                                       prominence: current ? .neutral : .primary, state: sliceState(fraction),
                                       identifier: identifier,
                                       drawsBackground: !grouped, showsOptions: showsOptions,
-                                      iconOnly: compactActions || (compact && current),
+                                      iconOnly: current && (compactActions || compact),
                                       action: sliceOrShowPreview) { AnyView(sliceMenu) }
                 }
             }
@@ -1184,8 +1199,9 @@ struct StudioView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("toolbar.sliceExport")
-            StudioSplitButton("Print plate", prominence: current ? .primary : .neutral, state: printState,
-                              identifier: "print.plate", showsOptions: false, action: openPrintPlate) { AnyView(printMenu) }
+            StudioSplitButton("Print plate", symbol: compactPrint ? "printer" : nil,
+                              prominence: current ? .primary : .neutral, state: printState,
+                              identifier: "print.plate", showsOptions: false, iconOnly: compactPrint, action: openPrintPlate) { AnyView(printMenu) }
         }
     }
 
@@ -1518,6 +1534,9 @@ struct StudioView: View {
             }
         })
         let chrome = AnyView(ground
+        // Observe only the independent viewport, never the adaptive bar. Allow
+        // 650 pt for the unnamed selection row and 170 for camera and insets.
+        .onGeometryChange(for: Bool.self) { $0.size.width < 820 } action: { narrowCanvas = $0 }
         .overlay(alignment: .top) { canvasTopChrome }
         .overlay(alignment: .trailing) { plateEdgeChrome }
         .overlay { previewOverlay }
@@ -2081,7 +2100,7 @@ struct StudioView: View {
     @ViewBuilder private var selectionBar: some View {
         if model.workspace == .prepare && (model.hasObjects || model.plateLayout.count > 1) {
             // Centred right of the camera controls (150 pt at the default text
-            // size). From XXL text it no longer fits beside them, so it sits
+            // size). On a narrow canvas or with larger text, it sits
             // above them. A fixed rule: measuring the bar to choose made the
             // layout flip back and forth and hang (round T19).
             let above = selectionBarAboveCamera
@@ -2094,7 +2113,7 @@ struct StudioView: View {
         }
     }
 
-    private var selectionBarAboveCamera: Bool { dynamicTypeSize >= .xxLarge }
+    private var selectionBarAboveCamera: Bool { narrowCanvas || dynamicTypeSize > .large }
     private var selectionBarBottomPadding: CGFloat {
         selectionBarAboveCamera ? StudioCanvasInsets.edge + cameraControlsSize.height + StudioSpace.x8 : StudioCanvasInsets.edge
     }
@@ -2617,7 +2636,7 @@ struct StudioView: View {
         let usable = urls.filter { StudioImportFile.problem(with: $0) == nil }
         let batch = StudioImportFile.group(usable)
         if batch.models.isEmpty {
-            if let sliced = batch.slicedProjects.first { Task { await model.openGcode(sliced); if model.error == nil { showsProjectHome = false } } }
+            if let sliced = batch.slicedProjects.first { Task { if await model.openGcode(sliced).didOpen { showsProjectHome = false } } }
             else if let companion = batch.companions.first {
                 model.error = "\u{201C}\(companion.lastPathComponent)\u{201D} belongs to a model. Choose it together with its model file."
             } else if let skipped { model.error = skipped }
@@ -2631,10 +2650,10 @@ struct StudioView: View {
         }
         Task {
             if !append { guard await settleSettingsDraft() else { return } }
-            await model.importFiles(usable, append: append)
-            if model.error == nil { showsProjectHome = false }
+            let outcome = await model.importFiles(usable, append: append)
+            if outcome.didOpen { showsProjectHome = false }
             // Said once the others are in: the import's own start clears problems.
-            if let skipped, model.error == nil {
+            if let skipped, outcome.didOpen, model.error == nil {
                 let importAction = model.noticeAction
                 model.notice = [model.notice, skipped].compactMap { $0 }.joined(separator: " ")
                 model.noticeStays = true
@@ -2708,7 +2727,7 @@ struct StudioView: View {
             model.error = "Finish the current task or close the open panel first."; return
         }
         // A sliced project shows its print; the project stays, so nothing to save first.
-        if kind == .slicedProject { pendingOpenURL = nil; Task { await model.openGcode(url); if model.error == nil { showsProjectHome = false } }; return }
+        if kind == .slicedProject { pendingOpenURL = nil; Task { if await model.openGcode(url).didOpen { showsProjectHome = false } }; return }
         pendingOpenSample = false; pendingOpenURL = url; appendImport = false
         if documentNeedsSaving { confirmOpen = true } else { performPendingOpen() }
     }
@@ -2728,7 +2747,7 @@ struct StudioView: View {
             Task { guard await settleSettingsDraft() else { return }; await model.newProject(); if model.error == nil { showsProjectHome = false } }
         } else if let url = pendingOpenURL {
             pendingOpenURL = nil
-            Task { guard await settleSettingsDraft() else { return }; await model.open(url: url); if model.error == nil { showsProjectHome = false } }
+            Task { guard await settleSettingsDraft() else { return }; if await model.open(url: url).didOpen { showsProjectHome = false } }
         } else if pendingOpenSample {
             pendingOpenSample = false
             Task { guard await settleSettingsDraft() else { return }; await model.openSample(); if model.error == nil { showsProjectHome = false } }
@@ -3079,7 +3098,7 @@ private struct StudioEmptyCanvas: View {
                     .studioFont(.tileValue, weight: .semibold)
                     .foregroundStyle(StudioColor.textPrimary)
                     .accessibilityAddTraits(.isHeader)
-                Text("Import a model or open a saved Bambu Studio project.")
+                Text("Import a model for this plate or open a 3MF project with its settings.")
                     .studioFont(.body)
                     .foregroundStyle(StudioColor.textSecondary)
                     .multilineTextAlignment(.center)
@@ -3089,8 +3108,10 @@ private struct StudioEmptyCanvas: View {
                 // The one primary (green capsule) and a neutral capsule beside it.
                 Button(action: importModel) { Label("Import model", systemImage: "plus") }
                     .buttonStyle(.studioPrimary)
+                    .accessibilityHint("Adds geometry to this project.")
                 Button(action: open) { Label("Open project", systemImage: "folder") }
                     .buttonStyle(.studioSecondary)
+                    .accessibilityHint("Opens a project with its plates and print settings.")
             }
             .disabled(busy)
         }

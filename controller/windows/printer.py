@@ -206,9 +206,16 @@ def packet(header, body):
     return bytes(prefix) + bytes((length,)) + body
 
 
+class ReportIdleTimeout(TimeoutError):
+    """Safe to ask for status again. No part of an MQTT packet was consumed."""
+
+
 def read_packet(sock, seconds):
     deadline = time.monotonic() + seconds
-    header = exact(sock, 1, deadline)[0]
+    try:
+        header = exact(sock, 1, deadline)[0]
+    except TimeoutError as error:
+        raise ReportIdleTimeout() from error
     length = 0
     for index in range(4):
         digit = exact(sock, 1, deadline)[0]

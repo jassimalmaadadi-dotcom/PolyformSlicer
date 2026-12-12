@@ -7,11 +7,22 @@ import UniformTypeIdentifiers
 /// Saves an independent copy under Files > On My iPad > Polyform Slicer > Exports.
 /// Publish only after the complete copy exists and never replace an older export.
 enum StudioLocalFilesExport {
+    /// The editor and the final write enforce the same rules.
+    nonisolated static func nameProblem(_ name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "Enter a file name." }
+        if trimmed != name { return "Remove spaces at the start or end of the file name." }
+        if name.hasPrefix(".") { return "Start the file name with a character other than a dot." }
+        if name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:").union(.controlCharacters)) != nil {
+            return "Remove slashes, colons or control characters from the file name."
+        }
+        if name.decomposedStringWithCanonicalMapping.utf8.count > 228 { return "Use a shorter file name." }
+        return nil
+    }
+
     nonisolated static func save(_ source: URL, named name: String, to directory: URL) throws -> URL {
         let required = source.lastPathComponent.lowercased().hasSuffix(".gcode.3mf") ? "gcode.3mf" : source.pathExtension
-        guard !name.isEmpty, !name.hasPrefix("."), name == name.trimmingCharacters(in: .whitespacesAndNewlines),
-              name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:").union(.controlCharacters)) == nil,
-              name.decomposedStringWithCanonicalMapping.utf8.count <= 228 else { throw CocoaError(.fileWriteInvalidFileName) }
+        guard nameProblem(name) == nil else { throw CocoaError(.fileWriteInvalidFileName) }
         let filename = required.isEmpty || name.lowercased().hasSuffix("." + required.lowercased()) ? name : name + "." + required
         var failure: NSError?
         var result: Result<URL, Error>?
@@ -53,6 +64,7 @@ struct StudioPackageExportDestination: View {
     @State private var folder: URL?
     @State private var saving = false
     @State private var failure: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(request: StudioPackageExportRequest, completion: @escaping (URL?) -> Void) {
         self.request = request; self.completion = completion
@@ -61,49 +73,25 @@ struct StudioPackageExportDestination: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: StudioSpace.x16) {
-                if let data = request.x2dPlatePreview, let preview = UIImage(data: data) {
-                    HStack(spacing: StudioSpace.x16) {
-                        Image(uiImage: preview).resizable().scaledToFit()
-                            .frame(width: 88, height: 88)
-                            .accessibilityLabel("Exported plate preview")
-                            .accessibilityIdentifier("export.x2d.preview")
-                        VStack(alignment: .leading, spacing: StudioSpace.x4) {
-                            if let hotendSummary {
-                                Text(hotendSummary).studioFont(.value, weight: .semibold)
-                                    .accessibilityIdentifier("export.x2d.hotends")
-                            }
-                            Text("On the X2D, open Print Files from USB. Check the filament source for each nozzle and match the AMS slots before starting.")
-                                .studioFont(.body)
-                                .accessibilityIdentifier("export.x2d.filament")
-                        }
-                    }
-                }
-                TextField("File name", text: $name)
-                    .textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    .accessibilityLabel("File name").accessibilityIdentifier("export.filename")
-                Text(folder?.lastPathComponent ?? "On My iPad › Polyform Slicer › Exports")
-                    .studioFont(.body).foregroundStyle(StudioColor.textSecondary)
-                    .accessibilityIdentifier("export.destination")
-                Button("Choose another folder…") { choosingLocation = true }
-                    .buttonStyle(.studioSecondary).accessibilityIdentifier("export.otherLocation")
-                Button { saveCopy() } label: {
-                    if saving { ProgressView() } else { Text(folder == nil ? "Save on this iPad" : "Save") }
-                }
-                .buttonStyle(.studioPrimary).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("export.local.save")
-                if let failure {
-                    Text(failure).studioFont(.footnote).foregroundStyle(StudioColor.dangerText)
-                        .accessibilityIdentifier("export.local.error")
-                }
+            ScrollView {
+                fields
+                    .padding(StudioSpace.x24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .disabled(saving)
             }
-            .padding(StudioSpace.x24)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .disabled(saving)
+            .scrollBounceBehavior(.basedOnSize)
+            .safeAreaInset(edge: .bottom) {
+                saveAction
+                    .padding(.horizontal, StudioSpace.x24)
+                    .padding(.vertical, StudioSpace.x12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.bar)
+            }
             .navigationTitle("Save a copy").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { completion(nil) }.disabled(saving)
+                        .accessibilityIdentifier("export.local.cancel")
                 }
             }
             .fileImporter(isPresented: $choosingLocation, allowedContentTypes: [.folder]) { choice in
@@ -115,7 +103,71 @@ struct StudioPackageExportDestination: View {
             }
         }
         .interactiveDismissDisabled(saving)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(request.x2dPlatePreview == nil && !dynamicTypeSize.isAccessibilitySize ? [.medium, .large] : [.large])
+    }
+
+    private var fields: some View {
+        let previewLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: StudioSpace.x12))
+            : AnyLayout(HStackLayout(spacing: StudioSpace.x16))
+        return VStack(alignment: .leading, spacing: StudioSpace.x16) {
+            if let data = request.x2dPlatePreview, let preview = UIImage(data: data) {
+                previewLayout {
+                    Image(uiImage: preview).resizable().scaledToFit()
+                        .frame(width: 88, height: 88)
+                        .accessibilityLabel("Exported plate preview")
+                        .accessibilityIdentifier("export.x2d.preview")
+                    VStack(alignment: .leading, spacing: StudioSpace.x4) {
+                        if let hotendSummary {
+                            Text(hotendSummary).studioFont(.value, weight: .semibold)
+                                .accessibilityIdentifier("export.x2d.hotends")
+                        }
+                        if let setup = request.x2dAMS {
+                            Text(setup.summary)
+                                .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                                .accessibilityIdentifier("export.x2d.ams")
+                            if setup.declaration == .unknown || request.x2dHotends.contains(where: { !setup.hasAMS(on: $0) }) {
+                                Text("To change the setup, return to Prepare > AMS for USB printing and slice again.")
+                                    .studioFont(.footnote)
+                            }
+                        }
+                        Text("On the X2D, open Print Files from USB. Check the filament source for each nozzle and match the AMS slots before starting.")
+                            .studioFont(.body)
+                            .accessibilityIdentifier("export.x2d.filament")
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            TextField("File name", text: $name)
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
+                .accessibilityLabel("File name").accessibilityIdentifier("export.filename")
+            Text(folder?.lastPathComponent ?? "On My iPad › Polyform Slicer › Exports")
+                .studioFont(.body).foregroundStyle(StudioColor.textSecondary)
+                .accessibilityIdentifier("export.destination")
+            Button("Choose USB drive or folder…") { choosingLocation = true }
+                .buttonStyle(.studioSecondary).accessibilityIdentifier("export.otherLocation")
+            if folder != nil {
+                Button("Use this iPad instead") { folder = nil; failure = nil }
+                    .buttonStyle(.studioQuiet).accessibilityIdentifier("export.local.reset")
+            }
+        }
+        .onChange(of: name) { _, _ in failure = nil }
+    }
+
+    private var saveAction: some View {
+        let problem = StudioLocalFilesExport.nameProblem(name)
+        return VStack(alignment: .leading, spacing: StudioSpace.x8) {
+            if let message = problem ?? failure {
+                Text(message).studioFont(.footnote).foregroundStyle(StudioColor.dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("export.local.error")
+            }
+            Button { saveCopy() } label: {
+                if saving { ProgressView("Saving…") } else { Text(folder == nil ? "Save on this iPad" : "Save") }
+            }
+            .buttonStyle(.studioPrimary).disabled(saving || problem != nil)
+            .accessibilityIdentifier("export.local.save")
+        }
     }
 
     private var hotendSummary: String? {

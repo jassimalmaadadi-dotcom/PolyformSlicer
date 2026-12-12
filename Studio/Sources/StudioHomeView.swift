@@ -152,11 +152,14 @@ struct StudioHomeView: View {
                     VStack(spacing: StudioSpace.x16) {
                         Image(systemName: "square.grid.2x2").font(.system(size: 40, weight: .light))
                             .foregroundStyle(StudioColor.accentText).accessibilityHidden(true)
-                        Text("A place for every project").font(.title2.weight(.semibold)).foregroundStyle(StudioColor.textPrimary)
-                        Text("Open a project or start with a model. Your work is saved here automatically.")
+                        Text("Start with a file").font(.title2.weight(.semibold)).foregroundStyle(StudioColor.textPrimary)
+                        Text("Open a model or 3MF project from Files. Sliced files open in Preview. You can slice and save for USB without connecting a printer.")
                             .studioFont(.body).foregroundStyle(StudioColor.textSecondary).multilineTextAlignment(.center)
                             .frame(maxWidth: 430)
-                        Button("Open a project", systemImage: "folder", action: openFiles).buttonStyle(.studioPrimary)
+                        openFromFiles.buttonStyle(.studioPrimary)
+                        Text("Projects save automatically on this iPad.")
+                            .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                            .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity, minHeight: 310).padding(StudioSpace.x24)
                     .background(StudioColor.surface, in: RoundedRectangle(cornerRadius: StudioRadius.panel))
@@ -314,9 +317,18 @@ struct StudioHomeView: View {
             VStack(alignment: .leading, spacing: StudioSpace.x12) { actionButtons }
         }
     }
+    private var openFromFiles: some View {
+        Button("Import from Files", systemImage: "folder", action: openFiles)
+            .accessibilityIdentifier("home.open")
+            .accessibilityHint("Choose a model, project or sliced file.")
+            .studioDisabledReason(startReason)
+    }
     @ViewBuilder private var actionButtons: some View {
-        Button("Open", systemImage: "folder", action: openFiles).buttonStyle(.studioSecondary).accessibilityIdentifier("home.open").studioDisabledReason(startReason)
-        Button("New project", systemImage: "plus", action: create).buttonStyle(.studioPrimary).accessibilityIdentifier("home.new").studioDisabledReason(startReason)
+        // The empty library already offers import as its primary action.
+        if !model.libraryProjects.isEmpty { openFromFiles.buttonStyle(.studioSecondary) }
+        Button("New project", systemImage: "plus", action: create)
+            .buttonStyle(StudioCapsuleButtonStyle(kind: model.libraryProjects.isEmpty ? .secondary : .primary))
+            .accessibilityIdentifier("home.new").studioDisabledReason(startReason)
         StudioIconButton("Printer", symbol: "printer", identifier: "home.printer", action: printer)
         StudioIconButton("App Settings", symbol: "gearshape", identifier: "home.settings", action: settings)
     }

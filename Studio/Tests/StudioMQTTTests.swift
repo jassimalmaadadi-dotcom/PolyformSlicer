@@ -19,6 +19,7 @@ final class StudioMQTTTests: XCTestCase {
         // The owner grants access, then TLS readiness starts a separate bounded
         // authentication window; previous denied-path observations aren't sticky.
         let authentication = StudioLANConnectionDeadline(stage: .authentication, startedAt: 112)
+        XCTAssertTrue(authentication.failure(at: 127, localNetworkDenied: false)?.contains("access code") == true)
         XCTAssertNil(authentication.failure(at: 126.99, localNetworkDenied: false))
         XCTAssertNotEqual(authentication.failure(at: 127, localNetworkDenied: false), StudioLANConnectionDeadline.permissionFailure)
         XCTAssertEqual(opening.failure(at: 125, localNetworkDenied: true), StudioLANConnectionDeadline.permissionFailure)
@@ -29,7 +30,9 @@ final class StudioMQTTTests: XCTestCase {
         XCTAssertEqual(StudioLANConnectionDeadline.failureWhileWaiting(.tls(-9808)), StudioLANConnectionDeadline.certificateFailure)
         let subscription = StudioLANConnectionDeadline(stage: .subscription, startedAt: 200)
         XCTAssertNil(subscription.failure(at: 214.99, localNetworkDenied: false))
-        XCTAssertNotNil(subscription.failure(at: 215, localNetworkDenied: false))
+        let missingStatus = subscription.failure(at: 215, localNetworkDenied: false)
+        XCTAssertTrue(missingStatus?.contains("Sign-in succeeded") == true)
+        XCTAssertFalse(missingStatus?.contains("access code") == true)
         XCTAssertEqual(subscription.failure(at: 215, localNetworkDenied: true), StudioLANConnectionDeadline.permissionFailure)
     }
 

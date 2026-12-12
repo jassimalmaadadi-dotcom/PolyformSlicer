@@ -56,3 +56,53 @@ enum StudioProjectFile {
         return fields
     }
 }
+
+/// Evidence for the Companion handoff. This envelope never becomes part of
+/// project_file. The iPad and the Mac helper compile this same schema.
+struct StudioFeedReview: Codable, Equatable, Sendable {
+    struct Feed: Codable, Equatable, Sendable {
+        let index: Int
+        let ams_id: Int
+        let slot_id: Int
+        let physical: Int
+        let material: String
+        let color: String
+    }
+    struct Tool: Codable, Equatable, Sendable {
+        let id: Int
+        let diameter_um: Int
+    }
+    let schema_version: Int
+    let printer_serial_sha256: String
+    let printer_type: String
+    let subscription_id: String
+    let artifact_sha256: String
+    let plate_index: Int
+    let feeds: [Feed]
+    let tools: [Tool]
+    let nozzle_mapping: [Int]
+
+    func matches(sha: String, plate: Int, useAMS: Bool, trays: [Int], slots: [[String: Int]],
+                 mapping: [Int]?) -> Bool {
+        guard schema_version == 1, !printer_type.isEmpty, printer_serial_sha256.count == 64,
+              UUID(uuidString: subscription_id) != nil, artifact_sha256 == sha, plate_index == plate,
+              nozzle_mapping == (mapping ?? []), trays.count == slots.count, !feeds.isEmpty,
+              (1...32).contains(tools.count), Set(tools.map(\.id)).count == tools.count,
+              tools.allSatisfy({ (0...255).contains($0.id) && (100...1000).contains($0.diameter_um) }),
+              Set(nozzle_mapping.filter { $0 >= 0 }).isSubset(of: Set(tools.map(\.id))),
+              useAMS == feeds.contains(where: { $0.ams_id < 254 }) else { return false }
+        var seen = Set<Int>()
+        for f in feeds {
+            guard slots.indices.contains(f.index), seen.insert(f.index).inserted,
+                  (0...1).contains(f.physical), (0...255).contains(f.ams_id),
+                  (0...3).contains(f.slot_id), (1...100).contains(f.material.utf8.count),
+                  f.ams_id < 254 || f.slot_id == 0,
+                  slots[f.index] == ["ams_id": f.ams_id, "slot_id": f.slot_id],
+                  trays[f.index] == (f.ams_id >= 254 ? -1 : (f.ams_id >= 128 ? f.ams_id : f.ams_id * 4) + f.slot_id)
+                  else { return false }
+        }
+        return slots.indices.allSatisfy {
+            seen.contains($0) || (trays[$0] == -1 && slots[$0] == ["ams_id": 255, "slot_id": 255])
+        }
+    }
+}

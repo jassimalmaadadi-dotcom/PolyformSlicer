@@ -18,6 +18,7 @@ struct StudioNozzleGroupingSummary: View {
     let device: StudioDeviceStore
     @StateObject private var hotends = StudioNozzleGroupingHotendSignal()
     @State private var editing = false
+    @State private var reviewingUSB = false
 
     private var context: StudioNozzleGrouping.Context {
         StudioNozzleGroupingEditor.context(model: model, hotends: hotends.value)
@@ -40,10 +41,28 @@ struct StudioNozzleGroupingSummary: View {
             if context.nozzleCount == 2 {
                 summary(context)
                     .padding(.horizontal, StudioSpace.sidebarInset)
+                if StudioNozzleGrouping.supportsX2DUSBAMS(context) {
+                    let setup = StudioNozzleGrouping.X2DUSBAMS(serialized: context.settings["extruder_ams_count"])
+                    Button { reviewingUSB = true } label: {
+                        VStack(alignment: .leading, spacing: StudioSpace.x2) {
+                            Text("AMS for USB printing").studioFont(.body)
+                            Text(setup.summary).studioFont(.caption).foregroundStyle(StudioColor.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: StudioSize.minimumTarget, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, StudioSpace.sidebarInset)
+                    .accessibilityIdentifier("grouping.usbAMS.review")
+                    .disabled(!model.initialized)
+                }
             }
         }
         .sheet(isPresented: $editing) {
             StudioNozzleGroupingEditor(model: model, device: device)
+        }
+        .sheet(isPresented: $reviewingUSB) {
+            StudioNozzleGroupingEditor(model: model, device: device, showUSBFirst: true)
         }
         .onAppear { hotends.bind(device: device, model: model) }
         .onChange(of: ObjectIdentifier(device)) { _, _ in hotends.bind(device: device, model: model) }

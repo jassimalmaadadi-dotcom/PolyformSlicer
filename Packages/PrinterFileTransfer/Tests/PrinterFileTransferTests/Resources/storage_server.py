@@ -20,8 +20,8 @@ spec = importlib.util.spec_from_file_location("audited_fixture", helper)
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 directory = pathlib.Path(directory)
-fixture.identities(directory)
-context = fixture.tls_context(directory, "control", version)
+fixture.identities(directory, v1=mode in ("legacy-v1", "legacy-v1-replaced"))
+context = fixture.tls_context(directory, "replacement" if mode == "legacy-v1-replaced" else "control", version)
 other = fixture.tls_context(directory, "control", version) if mode == "no-resumption" else context
 
 FILE = bytes((i * 31 + 7) % 251 for i in range(300_123))

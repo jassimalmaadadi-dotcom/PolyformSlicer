@@ -332,6 +332,23 @@ struct Document {
     Document& operator=(const Document&) = delete;
 };
 
+constexpr auto x2d_process_review =
+    "The saved process restricts which printers can use it. Check the X2D printer and select a compatible process before slicing.";
+
+ProfileCatalog::X2DProcess reconcile_x2d_process(ProfileCatalog& catalog, const Document& document,
+                                               DynamicPrintConfig& config) {
+    const auto* model = config.option<ConfigOptionString>("printer_model");
+    if (!model || model->value != "Bambu Lab X2D") return ProfileCatalog::X2DProcess::unchanged;
+    const auto* process = config.option<ConfigOptionString>("print_settings_id");
+    const auto* printer = config.option<ConfigOptionString>("printer_settings_id");
+    const auto same_name = [&](const Preset* preset) {
+        return preset && ((preset->type == Preset::TYPE_PRINT && process && preset->name == process->value) ||
+                          (preset->type == Preset::TYPE_PRINTER && printer && preset->name == printer->value));
+    };
+    const bool embedded = std::any_of(document.presets.begin(), document.presets.end(), same_name);
+    return catalog.reconcile_x2d_process(config, embedded);
+}
+
 bool expanded_variant_authoring(const DynamicPrintConfig& config) {
     const auto* materials=config.option<ConfigOptionStrings>("filament_type");
     const auto* variants=config.option<ConfigOptionStrings>("filament_extruder_variant");
@@ -690,6 +707,30 @@ json completed_routing(Print& print, const GCodeProcessorResult& processed,
         const bool exact_variant = expanded_variants
             ? exact_variants.count({static_cast<int>(material + 1), required}) != 0
             : variants->values[material] == required;
+        if (!exact_variant && authoring.opt_string("printer_model") == "Bambu Lab X2D") {
+            const auto* materials = authoring.option<ConfigOptionStrings>("filament_type");
+            const auto* seeds = working.option<ConfigOptionInts>("filament_map");
+            const auto* seed_flows = working.option<ConfigOptionInts>("filament_volume_map");
+            const auto side = [](int value) { return value == 1 ? "left (main)" : "right (auxiliary)"; };
+            std::string message = "Filament " + std::to_string(material + 1);
+            if (materials && material < materials->size()) message += " (" + materials->values[material] + ")";
+            message += " has no saved profile for the " + std::string(side(nozzle->extruder_id + 1)) +
+                       " hotend selected by Auto. Open Nozzle grouping > Custom";
+            // Only suggest the seed when the retained variant really exists.
+            // The user still reviews all assignments and applies the change.
+            if (seeds && seed_flows && material < seeds->size() && material < seed_flows->size()) {
+                const int seed = seeds->values[material];
+                if ((seed == 1 || seed == 2) && static_cast<std::size_t>(seed) <= types->size() &&
+                    seed != nozzle->extruder_id + 1) {
+                    const auto name = get_extruder_variant_string(static_cast<ExtruderType>(types->values[seed - 1]),
+                                                                  static_cast<NozzleVolumeType>(seed_flows->values[material]));
+                    if (expanded_variants ? exact_variants.count({static_cast<int>(material + 1), name}) != 0
+                                          : variants->values[material] == name)
+                        message += " and review the " + std::string(side(seed)) + " hotend for this filament";
+                }
+            }
+            throw std::runtime_error(message + ". Check the filament source for each hotend and slice again.");
+        }
         if (!exact_variant)
             throw std::runtime_error("Automatic grouping selected a material variant not retained by this project. Choose Custom routing or review full variant support; G-code was not committed");
         if (mode == fmmNozzleManual) {
@@ -2296,13 +2337,17 @@ Transform3d core_transform(const std::string& text,double unit=1) {
     if(std::abs(result.linear().determinant())<1e-12)throw std::runtime_error("3MF contains a collapsed transform");
     return result;
 }
+constexpr char core_3mf_namespace[] = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
+
 XmlTree core_xml(const XmlTree& input,const std::string& tag,const std::string& prefix,double unit) {
     static const std::map<std::string,std::set<std::string>> children={
-        {"model",{"resources","build","metadata"}},{"resources",{"object"}},{"object",{"mesh","components","metadata"}},
+        {"model",{"resources","build","metadata"}},{"resources",{"object","basematerials"}},{"object",{"mesh","components","metadata"}},
+        {"basematerials",{"base"}},{"base",{}},
         {"mesh",{"vertices","triangles"}},{"vertices",{"vertex"}},{"triangles",{"triangle"}},
         {"components",{"component"}},{"build",{"item","metadata"}},{"vertex",{}},{"triangle",{}},{"component",{}},{"item",{}}};
     static const std::map<std::string,std::set<std::string>> attributes={
         {"model",{"unit","xml:lang","requiredextensions"}},{"resources",{}},{"object",{"id","name","partnumber","type","thumbnail"}},
+        {"basematerials",{"id"}},{"base",{"name","displaycolor"}},
         {"mesh",{}},{"vertices",{}},{"triangles",{}},{"vertex",{"x","y","z"}},{"triangle",{"v1","v2","v3"}},
         {"components",{}},{"component",{"objectid","transform"}},{"build",{}},{"item",{"objectid","transform","printable","partnumber"}}};
     XmlTree output;std::set<std::string> seen_attributes;
@@ -2311,7 +2356,7 @@ XmlTree core_xml(const XmlTree& input,const std::string& tag,const std::string& 
         if(!seen_attributes.insert(attr.first).second)throw std::runtime_error("3MF contains duplicate model attributes");
         if(attr.first=="xmlns"||attr.first.rfind("xmlns:",0)==0) {
             const auto core_namespace=prefix.empty()?"xmlns":"xmlns:"+prefix.substr(0,prefix.size()-1);
-            if(attr.first==core_namespace&&attr.second.data()!="http://schemas.microsoft.com/3dmanufacturing/core/2015/02")
+            if(attr.first==core_namespace&&attr.second.data()!=core_3mf_namespace)
                 throw std::runtime_error("This 3MF changes its model format within the geometry. Export a plain mesh 3MF or STL.");
             continue;
         }
@@ -2359,6 +2404,8 @@ GeometryCounts import_core_geometry(const XmlTree& root,Model& model, bool check
     std::map<int,Object> objects;
     if(root.count("resources")!=1||root.count("build")!=1)throw std::runtime_error("3MF needs one resources section and one build section");
     std::size_t source_count=0;
+    // Base material resources are display properties. Keep the project's own
+    // filament settings when importing geometry from another application.
     for(const auto& entry:root.get_child("resources"))if(entry.first=="object") {
         const auto& node=entry.second;const int id=model_index(xml_attribute(node,"id"),true);
         if(objects.count(id)||node.count("mesh")+node.count("components")!=1)throw std::runtime_error("3MF contains duplicate or incomplete objects");
@@ -3042,10 +3089,22 @@ std::unique_ptr<Document> read_3mf(const std::string& path,const Document& curre
     const auto& named=*xml.begin();const auto colon=named.first.find(':');const std::string prefix=colon==std::string::npos?"":named.first.substr(0,colon+1);
     if(named.first!=prefix+"model")throw std::runtime_error("3MF contains no model element");
     const auto& root=named.second;
-    const auto ns=xml_attribute(root,prefix.empty()?"xmlns":"xmlns:"+prefix.substr(0,prefix.size()-1));
-    if(ns!="http://schemas.microsoft.com/3dmanufacturing/core/2015/02")throw std::runtime_error("3MF uses an unsupported model format");
+    const auto ns = root.get_optional<std::string>(
+        prefix.empty() ? "<xmlattr>.xmlns" : "<xmlattr>.xmlns:" + prefix.substr(0, prefix.size() - 1));
+    // Some mesh exporters, including JSCAD, omit the default namespace. Read
+    // their unprefixed geometry only through the validated generic package path.
+    if (ns ? *ns != core_3mf_namespace : !prefix.empty())
+        throw std::runtime_error("3MF uses an unsupported model format");
     bool is_bambu_project=false;
-    for(const auto& node:root)if(node.first==prefix+"metadata"&&xml_attribute(node.second,"name")=="Application"&&node.second.data().rfind("BambuStudio-",0)==0){is_bambu_project=true;break;}
+    if (ns) {
+        for (const auto& node : root) {
+            if (node.first == prefix + "metadata" && xml_attribute(node.second, "name") == "Application" &&
+                node.second.data().rfind("BambuStudio-", 0) == 0) {
+                is_bambu_project = true;
+                break;
+            }
+        }
+    }
     if(is_bambu_project) {
         if (prefix.empty()) preflight_large_linked_mesh(package, root, check_cancel);
         // The upstream Bambu loader constructs its own model. Release the
@@ -3058,7 +3117,7 @@ std::unique_ptr<Document> read_3mf(const std::string& path,const Document& curre
     package.validate_content_type(part);
     const std::map<std::string,double> units={{"micron",0.001},{"millimeter",1},{"centimeter",10},{"inch",25.4},{"foot",304.8},{"meter",1000}};
     const auto unit=xml_attribute(root,"unit","millimeter");if(!units.count(unit))throw std::runtime_error("3MF contains an unsupported measurement unit");
-    auto normalized=core_xml(root,"model",prefix,units.at(unit));normalized.put("<xmlattr>.unit","millimeter");normalized.put("<xmlattr>.xmlns",ns);
+    auto normalized=core_xml(root,"model",prefix,units.at(unit));normalized.put("<xmlattr>.unit","millimeter");normalized.put("<xmlattr>.xmlns",core_3mf_namespace);
     auto d=std::make_unique<Document>();
     const auto expected=import_core_geometry(normalized,*d->model,check_display_budget,check_cancel);
     canonicalize_new_single_volume_origins(*d->model);
@@ -4442,6 +4501,9 @@ struct DocumentSession::State {
             view = imported_working_view(*document, resources, nullptr, plate ? plate : &unscoped);
         else
             view.config = active_configuration(document->config, plate);
+        if (reconcile_x2d_process(catalog(), *document, view.config) == ProfileCatalog::X2DProcess::review)
+            throw std::runtime_error(x2d_process_review);
+        if (auto issue = ProfileCatalog::x2d_ams_issue(view.config); !issue.empty()) throw std::runtime_error(issue);
         const auto* ids = view.config.option<ConfigOptionStrings>("filament_ids");
         if (ids && std::any_of(ids->values.begin(), ids->values.end(), [](const auto& id) { return id.empty(); }))
             catalog().resolve_missing_filament_ids(view.config);
@@ -5215,6 +5277,16 @@ std::string DocumentSession::import_file(const std::string& path, bool replace, 
                 // they fit. Without this an ordinary desktop project (one row per
                 // filament) opens with an incomplete print setup.
                 else if (incoming->project_loaded && incoming->foreign_settings) conform_project_config(*incoming, state_->catalog());
+                if (incoming->project_loaded) {
+                    const auto result = reconcile_x2d_process(state_->catalog(), *incoming, incoming->config);
+                    if (result == ProfileCatalog::X2DProcess::corrected) {
+                        incoming->imported_working.reset();
+                        incoming->warnings.push_back({{"message", "Updated the stock process compatibility from H2C to X2D. Slice again before saving a print file."}});
+                    } else if (result == ProfileCatalog::X2DProcess::review)
+                        incoming->warnings.push_back({{"message", x2d_process_review}});
+                    if (auto issue = ProfileCatalog::x2d_ams_issue(incoming->config); !issue.empty())
+                        incoming->warnings.push_back({{"message", issue}});
+                }
                 imported["objects"] = incoming->model->objects.size();
             }
             else {
@@ -5583,6 +5655,8 @@ void DocumentSession::apply_profile_edit(const DynamicPrintConfig& config, const
         if (staged.empty()) staged = editable_plates(*state_->document);
         stage_plate_routing(candidate, staged[active]->config, *routing);
     }
+    if (reconcile_x2d_process(state_->catalog(), *state_->document, candidate) == ProfileCatalog::X2DProcess::review)
+        throw std::runtime_error(x2d_process_review);
     // Profile changes do not clear unrelated plate overrides. Check every
     // plate's result before either half of the transaction commits.
     for (std::size_t p = 0; p < std::max<std::size_t>(1, staged.size()); ++p) {
@@ -13668,7 +13742,10 @@ DocumentSliceResult DocumentSession::slice_all_package(const std::string& output
         std::unique_lock<std::mutex> lock(core_mutex, std::try_to_lock);
         if (!lock.owns_lock() || state_->busy.load()) throw std::runtime_error("Native core is busy");
         check(); const auto& d = *state_->document;
-        const auto config = ProfileCatalog::prepare_slice_config(state_->active_configuration(d.config, nullptr));
+        auto global = state_->active_configuration(d.config, nullptr);
+        if (reconcile_x2d_process(state_->catalog(), d, global) == ProfileCatalog::X2DProcess::review)
+            throw std::runtime_error(x2d_process_review);
+        const auto config = ProfileCatalog::prepare_slice_config(global);
         const auto auxiliaries = existing_auxiliary_directory(d); verify_existing_auxiliaries(d, auxiliaries, check);
         tbb::global_control control(tbb::global_control::max_allowed_parallelism, workers); tbb::task_arena arena{int(workers)}; SliceArenaScheduling arena_scheduling{arena};
         auto exported = arena.execute([&] { return PrintPackage::export_plate_collection(captures, config, d.presets, &d.project, auxiliaries,

@@ -110,6 +110,11 @@ def a1_version_model(info):
         return None, claims_a1
     product = ota[0].get('product_name')
     if boards[0].get('hw_ver') == 'AP05':
+        # A1 mini 01.04.00.00 (ha-bambulab #1257) reports both N1 projects
+        # instead of an OTA product name. A single project is insufficient.
+        if ('product_name' not in ota[0] and projects == ['N1', 'N1'] and
+                boards[0].get('product_name', '') in ('', A1_MODELS['N1'])):
+            return 'N1', True
         if product == A1_MODELS['N1'] and all(project == 'N1' for project in projects):
             return 'N1', True
         if projects == ['N2S', 'N2S'] and product in (None, A1_MODELS['N2S']):
@@ -242,7 +247,8 @@ class NativeReportSink:
                 self.a1_product_changed = True
             self.a1_version_product = product
         current = self.a1_version_code or self.explicit_model_code
-        if ((self.a1_version_code is not None and self.explicit_model_code not in (None, self.a1_version_code)) or
+        if ((self.a1_version_rejected and self.explicit_model_code in A1_MODELS) or
+                (self.a1_version_code is not None and self.explicit_model_code not in (None, self.a1_version_code)) or
                 (current in A1_MODELS and (self.a1_product_changed or
                  self.a1_version_product not in (None, A1_MODELS[current])))):
             self.a1_identity_conflict = True

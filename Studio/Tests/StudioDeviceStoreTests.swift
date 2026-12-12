@@ -1270,7 +1270,7 @@ import XCTest
         XCTAssertTrue(store.hasSession)
         XCTAssertNil(store.lastStatusDate)
         XCTAssertEqual(transport.disconnects, 1)
-        XCTAssertTrue(try XCTUnwrap(store.message).contains("Waiting for the printer's status"))
+        XCTAssertTrue(try XCTUnwrap(store.message).contains("no current status arrived"))
         transport.emit(.message(fullStatus(progress: 50)))
         await drainCallbacks()
         XCTAssertEqual(store.phase, .reconnecting)
@@ -2626,6 +2626,32 @@ extension StudioDeviceStoreTests {
                 XCTFail("Duplicate response")
             } catch { XCTAssertEqual(transport.commands.count, 1) }
             store.disconnect()
+            // A broken session must not grant another response for the very
+            // same warning, including when the previous reply was uncertain.
+            fixture.clock.advance(1); receipts.set(h2cReceipt(102))
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let replacement = try XCTUnwrap(fixture.transports.last)
+            replacement.emit(.subscribed); replacement.emit(.message(phoneWarning()))
+            try await waitForPhoneAlertFixture("the repeated warning after reconnect") {
+                guard let current = store.currentPhoneAlert else { return false }
+                return current.binding.session != binding.session
+            }
+            let repeated = try XCTUnwrap(store.currentPhoneAlert?.binding)
+            XCTAssertEqual(repeated.occurrence, binding.occurrence)
+            XCTAssertEqual(store.lastPhoneAlertAttempt, repeated.occurrence)
+            do {
+                try await store.respondToPhoneAlert(response, for: repeated, isSelected: { true })
+                XCTFail("A reconnect must not enable a second command")
+            } catch { XCTAssertTrue(replacement.commands.isEmpty) }
+            fixture.clock.advance(1); receipts.set(h2cReceipt(103))
+            replacement.emit(.message(phoneWarning(error: 0)))
+            try await waitForPhoneAlertFixture("the full report clearing the warning") { store.currentPhoneAlert == nil }
+            fixture.clock.advance(1); receipts.set(h2cReceipt(104))
+            replacement.emit(.message(phoneWarning()))
+            try await waitForPhoneAlertFixture("a newly raised warning") { store.currentPhoneAlert != nil }
+            XCTAssertNotEqual(store.currentPhoneAlert?.binding.occurrence, repeated.occurrence)
+            XCTAssertTrue(replacement.commands.isEmpty)
+            store.disconnect()
         }
     }
 
@@ -2923,7 +2949,8 @@ extension StudioDeviceStoreTests {
             // The switch is reported, but neither AMS has one fixed physical
             // nozzle. Neither 0xE unit may inherit a side or become a spool proposal.
             XCTAssertThrowsError(try store.printerSyncInventory(.filaments, catalog: catalog)) { error in
-                guard case StudioPrinterSyncError.incomplete("AMS nozzle binding") = error else { return XCTFail("\(error)") }
+                guard case StudioPrinterSyncError.incomplete(let field) = error else { return XCTFail("\(error)") }
+                XCTAssertTrue(["nozzle binding for AMS unit 0", "nozzle binding for AMS unit 1"].contains(field), field)
             }
             await settleDeviceIdentityFixture(store)
             XCTAssertEqual(store.projectPrinterModel, "Bambu Lab X2D")

@@ -47,6 +47,29 @@ import UIKit
                 XCTAssertGreaterThanOrEqual(bar.frame.minX, canvas.frame.minX - 0.5, "The object bar stays on the canvas at \(size)")
                 XCTAssertLessThanOrEqual(bar.frame.maxX, canvas.frame.maxX + 0.5, "The object bar stays on the canvas at \(size)")
             }
+            // On narrow canvases only the editable values scroll. A swipe
+            // must reach both ends without moving the object menu or the camera.
+            let more = app.buttons["selection.more"]
+            XCTAssertTrue(more.isHittable)
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(more.frame))
+            let values = bar.scrollViews.firstMatch
+            if values.exists {
+                let menuFrame = more.frame
+                let cameraFrame = view.frame
+                let x = app.textFields["selection.x"]
+                let scale = app.textFields["selection.scale"]
+                XCTAssertTrue(x.isHittable)
+                values.swipeLeft()
+                XCTAssertTrue(scale.isHittable, "Scale must be reachable after swiping the values")
+                XCTAssertEqual(more.frame, menuFrame)
+                XCTAssertEqual(view.frame, cameraFrame)
+                values.swipeRight()
+                XCTAssertTrue(x.isHittable, "Return to the first field")
+                XCTAssertEqual(more.frame, menuFrame)
+            } else {
+                XCTAssertTrue(app.textFields["selection.x"].isHittable)
+                XCTAssertTrue(app.textFields["selection.scale"].isHittable)
+            }
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = "sidebar-" + size; shot.lifetime = .keepAlways; add(shot)
             app.terminate()

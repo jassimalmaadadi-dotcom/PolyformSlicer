@@ -39,7 +39,7 @@ struct LinkTimings {
 ///   from after the answer (PrintWatch.verdict); the merged report's
 ///   pre-command values (a previous job's FINISH or name) never count.
 final class PrintLinkEngine: PrinterSessionDelegate {
-    static let version = "studio-printer-link-1.0.4-rack-review"
+    static let version = "studio-printer-link-1.0.5-feed-review"
 
     private enum Phase {
         case connecting
@@ -66,6 +66,7 @@ final class PrintLinkEngine: PrinterSessionDelegate {
         var stateMoved = false
         var sawBusyAfterAnswer = false
         var reconnectAt: Double?
+        var nextStatusRead = Double.infinity
         var a1Start: (taskID: String, reportsAtSend: Int)?
         var reportsAtStatusRequest = 0
         init(_ command: StartCommand) { self.command = command }
@@ -165,6 +166,12 @@ final class PrintLinkEngine: PrinterSessionDelegate {
         if let problem = configuration.artifactProblem(path: command.artifactPath, byteCount: command.artifactByteCount) {
             return emit(.notSent(jobID: command.jobID, stage: .preflight, code: problem.rawValue))
         }
+        if let review = command.feedReview {
+            let digest = SHA256.hash(data: Data(configuration.serial.utf8)).map { String(format: "%02x", $0) }.joined()
+            guard digest == review.printer_serial_sha256 else {
+                return emit(.notSent(jobID: command.jobID, stage: .preflight, code: "feed_review_changed"))
+            }
+        }
         if let review = command.rackReview {
             let digest = SHA256.hash(data: Data(configuration.serial.utf8)).map { String(format: "%02x", $0) }.joined()
             guard digest == review.serialSHA256 else {
@@ -203,6 +210,7 @@ final class PrintLinkEngine: PrinterSessionDelegate {
         guard session.report.isIdle else { return fail(job, .command, "printer_busy") }
         if let problem = rackProblem(job, session.report, now: now) { return fail(job, .command, problem) }
         if let problem = a1VersionProblem(job, session.report, now: now) { return fail(job, .command, problem) }
+        if let problem = feedProblem(job, session.report, now: now) { return fail(job, .command, problem) }
         guard !publishedJobs.contains(job.id) else { return } // unreachable: one publish per job per process
         guard let file = job.printerFile else { return fail(job, .command, "send_failed") }
         let baseline = WatchBaseline(error: session.report.printError ?? 0, state: session.report.gcodeState?.uppercased(),
@@ -225,7 +233,7 @@ final class PrintLinkEngine: PrinterSessionDelegate {
         do {
             try session.publish(fields, sequence: sequence)
             publishedJobs.insert(job.id)
-            if job.a1Start != nil { session.requestStatus() }
+            if job.a1Start != nil { session.requestStatus(); job.nextStatusRead = now + 10 }
         } catch {
             // Thrown only when nothing reached the transport.
             if case .awaitingReply(let pending, _, _) = job.phase, pending == sequence { fail(job, .command, "send_failed") }
@@ -284,6 +292,10 @@ final class PrintLinkEngine: PrinterSessionDelegate {
             }
         }
         if let job {
+            if now >= job.nextStatusRead, let session, session.id == job.session {
+                session.requestStatus()
+                job.nextStatusRead = now + 10
+            }
             switch job.phase {
             case .awaitingStatus(_, let deadline, let after) where now >= deadline:
                 fail(job, after ? .command : .preflight, "printer_status_stale")
@@ -431,6 +443,12 @@ final class PrintLinkEngine: PrinterSessionDelegate {
                 return fail(job, after ? .command : .preflight, problem)
             }
         }
+        if job.command.feedReview != nil {
+            guard let full = session.report.feedFull, full.count > job.reportsAtStatusRequest else { return }
+            if let problem = feedProblem(job, session.report, now: clock()) {
+                return fail(job, after ? .command : .preflight, problem)
+            }
+        }
         if after {
             guard session.id == job.session else { return fail(job, .command, "session_changed") }
             guard session.report.isIdle else { return fail(job, .command, "printer_busy") }
@@ -462,6 +480,18 @@ final class PrintLinkEngine: PrinterSessionDelegate {
             post { self?.uploadFinished(job, result: result) }
         })
         if case .uploading = job.phase { job.cancelUpload = cancel }
+    }
+
+    private func feedProblem(_ job: Job, _ report: PrinterReportState, now: Double) -> String? {
+        if let review = job.command.feedReview {
+            guard let full = report.feedFull, full.count > job.reportsAtStatusRequest,
+                  now >= full.receipt, now - full.receipt < timings.freshness,
+                  review.agrees(with: full.fields, versionModel: job.command.a1VersionModel) else {
+                return "feed_review_changed"
+            }
+        }
+        // Preserve presence checks for legacy clients at the final handoff too.
+        return report.mappingProblem(job.command.request.amsMapping2)
     }
 
     private func rackProblem(_ job: Job, _ report: PrinterReportState, now: Double) -> String? {
@@ -527,6 +557,7 @@ final class PrintLinkEngine: PrinterSessionDelegate {
                                   baseline: baseline, stateMoved: job.stateMoved, preparingReported: job.preparingReported,
                                   sawBusy: job.sawBusyAfterAnswer) {
         case .attention: finish(job, .watch(jobID: job.id, state: .attention))
+        case .completed: finish(job, .watch(jobID: job.id, state: .completed))
         case .printing: finish(job, .watch(jobID: job.id, state: .printing))
         case .preparing:
             job.preparingReported = true
@@ -551,8 +582,8 @@ final class PrintLinkEngine: PrinterSessionDelegate {
     }
 
     private func recordA1Start(_ job: Job, _ state: WatchState) {
-        if state == .printing {
-            finish(job, .watch(jobID: job.id, state: .printing))
+        if state != .preparing {
+            finish(job, .watch(jobID: job.id, state: state))
         } else if !job.preparingReported {
             job.preparingReported = true
             emit(.watch(jobID: job.id, state: .preparing))

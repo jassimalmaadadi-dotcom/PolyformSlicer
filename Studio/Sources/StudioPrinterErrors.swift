@@ -2,11 +2,8 @@ import Combine
 import SwiftUI
 import UIKit
 
-// Bambu Studio's printer error dialog (DeviceErrorDialog), the Assistant (HMS)
-// panel and the dialog's recovery actions (spec 10-hms-errors). Bambu Studio
-// 2.8.4 only downloads its HMS dictionaries; this LAN-only iPad ships the pinned
-// H2C (31B) English dictionary and action table instead (CoreResources/hms,
-// staged by scripts/stage-resources.py) and reads them on first use.
+// Pinned English status descriptions are selected by model and serial prefix.
+// Only a verified H2C can use the separately qualified action table.
 
 // MARK: - Codes
 
@@ -149,6 +146,7 @@ struct StudioHMSDictionary: Sendable {
 
     let isLoaded: Bool
     let actionsLoaded: Bool
+    private let textOnly: Bool
     let version: String?
     private let errorTexts: [String: String]
     private let errorInternal: Set<String>
@@ -157,19 +155,40 @@ struct StudioHMSDictionary: Sendable {
     private let actionTable: [String: [Int]]
     private let imageTable: [String: String]
 
-    static func load(from bundle: Bundle) -> StudioHMSDictionary {
+    static func load(from bundle: Bundle, prefix: String = deviceType) -> StudioHMSDictionary {
         func file(_ name: String) -> Data? {
             bundle.url(forResource: name, withExtension: "json", subdirectory: "CoreResources/hms")
                 .flatMap { try? Data(contentsOf: $0) }
         }
-        return StudioHMSDictionary(info: file("hms_" + language + "_" + deviceType), actions: file("hms_action_" + deviceType))
+        return StudioHMSDictionary(info: file("hms_" + language + "_" + prefix),
+                                   actions: prefix == deviceType ? file("hms_action_" + prefix) : nil,
+                                   deviceType: prefix)
     }
 
-    /// The bundled dictionary applies to H2C printers only (31B serials, O1C models).
-    static func forPrinter(serial: String?, model: String?) -> StudioHMSDictionary {
-        if serial?.uppercased().hasPrefix(deviceType) == true { return bundled }
-        if let model, !["O1C", "O1C2", "O1C2-V2"].contains(model) { return unavailable }
-        return bundled
+    // Lazy per-model caches. Prefixes are verified against the pinned printer profiles.
+    private static let textN6 = load(from: .main, prefix: "20P")
+    private static let textN7 = load(from: .main, prefix: "22E")
+    private static let textN9 = load(from: .main, prefix: "26A")
+    private static let textN10 = load(from: .main, prefix: "32X")
+    private static let textO1D = load(from: .main, prefix: "094")
+    private static let textO1S = load(from: .main, prefix: "093")
+    private static let textO1E = load(from: .main, prefix: "239")
+
+    static func forPrinter(serial: String?, model: String?, product: String? = nil) -> StudioHMSDictionary {
+        guard let serial, let model, let exact = StudioDevicePresentation.exactModelName(code: model),
+              product == nil || product == exact || product == model else { return unavailable }
+        let base = model.hasSuffix("-V2") ? String(model.dropLast(3)) : model
+        switch (String(serial.prefix(3)).uppercased(), base) {
+        case ("31B", "O1C"), ("31B", "O1C2"): return bundled
+        case ("20P", "N6"): return textN6
+        case ("22E", "N7"): return textN7
+        case ("26A", "N9"): return textN9
+        case ("32X", "N10"): return textN10
+        case ("094", "O1D"): return textO1D
+        case ("093", "O1S"): return textO1S
+        case ("239", "O1E"): return textO1E
+        default: return unavailable
+        }
     }
 
     /// `info`: hms_<lang>_<type>.json; `actions`: hms_action_<type>.json. A file
@@ -203,6 +222,7 @@ struct StudioHMSDictionary: Sendable {
                 if let image = row["image"] as? String { images[ecode] = image }
             }
         }
+        self.textOnly = deviceType != Self.deviceType
         self.isLoaded = loaded
         self.version = version
         self.errorTexts = errors.texts; self.errorInternal = errors.internalCodes
@@ -294,6 +314,7 @@ struct StudioHMSDictionary: Sendable {
     /// "View Liveview" for the AI-monitor codes. Unknown ids and the
     /// "no close button" marker (39) are left out; duplicates keep their first place.
     func actions(forPrintError code: Int) -> [StudioPrinterErrorAction] {
+        guard !textOnly else { return [] }
         let display = StudioPrinterErrorCode.display(code)
         var ids: [Int]
         if Self.retryConfirmCodes.contains(display) {
@@ -628,23 +649,35 @@ struct StudioPrinterErrorPresentation: Equatable {
         display = StudioPrinterErrorCode.display(printError)
         level = StudioPrinterErrorLevel(printError: printError)
         self.lookup = lookup
-        actions = dictionary.actions(forPrintError: printError)
-        allowsClose = dictionary.allowsClose(forPrintError: printError)
+        // Generic retry codes alone cannot establish that an action applies
+        // to this printer. An unverified warning is always read-only.
+        if case .text = lookup {
+            actions = dictionary.actions(forPrintError: printError)
+            allowsClose = dictionary.allowsClose(forPrintError: printError)
+        } else {
+            actions = []
+            allowsClose = true
+        }
     }
 
-    /// Bambu's dialog text: the dictionary text, "Unknown error." or "Unable to load error details.".
+    /// Describe only the severity encoded in the report when the model or
+    /// firmware meaning is unknown. Do not guess a cause from another family.
     var message: String {
         switch lookup {
         case .text(let text): return text
-        case .unknown, .internalCode: return "Unknown error."
-        case .unavailable: return "Unable to load error details."
+        case .unknown, .internalCode, .unavailable:
+            switch level {
+            case .warning: return "The printer reported a warning. Check its screen before continuing the print."
+            case .error: return "The printer reported an error. Check its screen before trying again."
+            case .info, .unknown: return "The printer reported a notice. Check its screen for instructions."
+            }
         }
     }
 
     /// Shown when Studio has no text for the code.
     var hint: String? {
         if case .text = lookup { return nil }
-        return "Check the printer's screen."
+        return "There’s no verified description for this model and firmware. Copy the code for support."
     }
 
     /// Buttons the banner renders. Live view and the hotend rack become hints;
@@ -667,7 +700,7 @@ struct StudioHMSNotice: Equatable, Identifiable {
         switch lookup {
         case .text(let text): return text
         case .unknown, .internalCode: return "Polyform Slicer has no description for this notice yet. Check the printer's screen or Bambu's help page."
-        case .unavailable: return "Details unavailable. Check the printer's screen."
+        case .unavailable: return "Check the printer’s screen for instructions. This code has no verified description for this model."
         }
     }
 
@@ -832,7 +865,7 @@ struct StudioPrinterErrorBanner: View {
            // The filament-change card, when on screen, asks the printer's own question during a change.
            !(filamentCardShown && snapshot.filamentChangePrompt != nil && snapshot.isChangingFilament),
            let model = StudioPrinterErrorPresentation(printError: snapshot.printError,
-                dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel)) {
+                dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)) {
             let occurrence = occurrences.occurrence(serial: device.endpoint?.serial ?? "", code: model.code)
             let key = occurrence.id
             let context = StudioPrinterErrorContext(snapshot: snapshot, printError: model.code)
@@ -899,6 +932,7 @@ struct StudioPrinterErrorBanner: View {
             if let hint = model.hint {
                 Text(hint).font(labelFont.weight(.medium)).foregroundStyle(StudioColor.textSecondary)
                     .accessibilityIdentifier("errors.checkScreen")
+                StudioCopyPrinterCode(code: model.display)
             }
             hints(model)
             if !buttons.isEmpty {
@@ -1108,7 +1142,7 @@ struct StudioPrinterErrorBanner: View {
     private func close(_ model: StudioPrinterErrorPresentation, key: String) {
         pending = nil; showsDetails = false
         occurrences.close(key)
-        guard canSend, working == nil else { return }
+        guard case .text = model.lookup, canSend, working == nil else { return }
         let code = model.code
         Task {
             _ = try? await device.sendControlCommand(StudioPrinterErrorCommand.closeNotice(printError: code),
@@ -1153,7 +1187,7 @@ struct StudioPrinterErrorBanner: View {
     /// "Check Assistant": the printer's HMS notices, inline.
     private func details(_ snapshot: StudioPrinterSnapshot) -> some View {
         let notices = StudioHMSNotice.notices(snapshot.hms,
-            dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel))
+            dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName))
         return VStack(alignment: .leading, spacing: 8) {
             Text("Assistant").font(labelFont.weight(.semibold)).foregroundStyle(StudioColor.textSecondary)
             if notices.shown.isEmpty {
@@ -1260,6 +1294,9 @@ private struct StudioHMSNoticeRow: View {
                     .font(.system(size: labelSize).monospacedDigit()).foregroundStyle(StudioColor.textSecondary)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("assistant.row." + notice.longCode + ".code")
+                if notice.lookup == .unknown || notice.lookup == .unavailable {
+                    StudioCopyPrinterCode(code: notice.entry.text)
+                }
                 if !compact, let url = URL(string: notice.entry.wikiURL) {
                     // Opens Safari only when tapped; Copy link stays in the menu.
                     Link(destination: url) {
@@ -1328,7 +1365,7 @@ struct StudioAssistantPage: View {
     @ViewBuilder private var content: some View {
         if let snapshot = device.snapshot ?? displayOnlySnapshot, reportAvailable {
             let notices = StudioHMSNotice.notices(snapshot.hms,
-                dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel))
+                dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName))
             if notices.shown.isEmpty {
                 // The compact sheet already presents the active print warning above this list.
                 if !compact || !StudioPrinterErrorCode.isActive(snapshot.printError) {
@@ -1476,3 +1513,24 @@ extension StudioFilamentUIFixture {
     }
 }
 #endif
+
+
+/// Only a formatted public printer code reaches the pasteboard, on explicit tap.
+struct StudioCopyPrinterCode: View {
+    let code: String
+    @State private var copied: String?
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = code
+            copied = code
+        } label: {
+            Label(copied == code ? "Code copied" : "Copy code", systemImage: copied == code ? "checkmark" : "doc.on.doc")
+                .studioFont(.footnote)
+                .frame(minHeight: StudioSize.minimumTarget)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Copy printer code " + code)
+        .accessibilityValue(copied == code ? "Copied" : "")
+        .accessibilityIdentifier("errors.copyCode." + code)
+    }
+}

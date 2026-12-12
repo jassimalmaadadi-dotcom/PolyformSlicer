@@ -6,6 +6,19 @@ import Darwin
 @testable import PrinterFileTransfer
 @testable import CameraTrustPolicy
 
+// Only replace the root and its pin inside loopback tests. Use the same verifier
+// as the shipping storage and upload clients for admission and revalidation.
+func legacyFTPSVerifier(directory: URL, selection: PrinterSelectionLease) throws -> VendorPeerVerifier {
+    let source = try Data(contentsOf: directory.appendingPathComponent("control.der"))
+    let root = try Data(contentsOf: directory.appendingPathComponent("ca.der"))
+    let anchor = try XCTUnwrap(SecCertificateCreateWithData(nil, root as CFData))
+    let pin = SHA256.hash(data: root).map { String(format: "%02x", $0) }.joined()
+    let policy = try VendorChainCompletionPolicy(sourceDER: [source], selection: selection.selection,
+        anchors: [anchor], at: Date(), ftpsV1Issuer: pin)
+    XCTAssertThrowsError(try policy.validateCameraPeer(peerDER: [source]))
+    return VendorPeerVerifier(policy: policy)
+}
+
 private final class FixtureVerifier: PeerVerifier {
     let policy: VendorChainCompletionPolicy
     let expected: Data
@@ -94,6 +107,20 @@ final class PrinterFileTransferTests: XCTestCase {
     }
     func testTLS12UploadExactBytesAndCompletion() async throws { try await upload(version: "1.2") }
     func testTLS13UploadExactBytesAndCompletion() async throws { try await upload(version: "1.3") }
+    func testLegacyV1UploadStillRequiresResumptionAndDoesNotConfirmPrint() async throws {
+        let fixture = try Fixture(version: "1.2", mode: "legacy-v1")
+        let client = PrinterFileTransferClient(testPort: fixture.port, limits: try TransferLimits()) {
+            try legacyFTPSVerifier(directory: fixture.directory, selection: $0)
+        }
+        let payload = try package()
+        let receipt = try await client.upload(payload, to: selection(), accessCode: "TESTONLY")
+        XCTAssertEqual(receipt.serverCompletionCode, 226)
+        XCTAssertFalse(receipt.printerAccepted)
+        let report = try fixture.readJSON()
+        XCTAssertEqual(report["data_resumed"] as? Bool, true)
+        XCTAssertEqual(report["sha256"] as? String, payload.sha256)
+        XCTAssertEqual(report["commands"] as? [String], ["USER", "PASS", "PBSZ", "PROT", "TYPE", "EPSV", "STOR", "QUIT"])
+    }
     private func upload(version: String) async throws {
         let fixture = try Fixture(version: version), payload = try package(), log = ProgressLog()
         let receipt = try await fixture.client().upload(payload, to: selection(), accessCode: "TESTONLY", progress: { log.append($0) })

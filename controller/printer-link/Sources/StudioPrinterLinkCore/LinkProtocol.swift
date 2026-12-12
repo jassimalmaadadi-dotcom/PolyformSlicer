@@ -6,7 +6,7 @@ import Foundation
 
 enum LinkStage: String { case preflight, upload, command }
 enum PrintOutcome: String { case sent, refused, unknown }
-enum WatchState: String { case preparing, printing, attention, unconfirmed }
+enum WatchState: String { case preparing, printing, completed, attention, unconfirmed }
 
 struct StartCommand {
     let jobID: String
@@ -17,6 +17,7 @@ struct StartCommand {
     let request: StudioProjectFileRequest
     let rackReview: RackPrintReview?
     let a1VersionModel: String?
+    var feedReview: StudioFeedReview? = nil
 }
 
 enum LinkCommand {
@@ -89,7 +90,8 @@ enum LinkCommand {
               let count = LinkJSON.int(object["artifact_byte_count"]), (1...maximumArtifactBytes).contains(count),
               let plate = LinkJSON.int(object["plate_index"]), (1...64).contains(plate),
               let project = object["project"] as? [String: Any],
-              [projectKeys, projectKeys.union(["rack_review"]), projectKeys.union(["a1_version_printer_type"])].contains(Set(project.keys)),
+              [projectKeys, projectKeys.union(["rack_review"]), projectKeys.union(["a1_version_printer_type"]),
+               projectKeys.union(["feed_review"]), projectKeys.union(["a1_version_printer_type", "feed_review"])].contains(Set(project.keys)),
               let taskName = project["task_name"] as? String, LinkJSON.isTaskName(taskName),
               let options = project["options"] as? [String: Any], Set(options.keys) == optionKeys,
               let bedLeveling = LinkJSON.int(options["bed_leveling"]), (0...2).contains(bedLeveling),
@@ -126,8 +128,17 @@ enum LinkCommand {
             guard let model = raw as? String, PrinterReportState.a1Models.contains(model) else { return nil }
             a1VersionModel = model
         }
+        var feedReview: StudioFeedReview?
+        if let raw = project["feed_review"] {
+            guard let object = raw as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: object),
+                  let review = try? JSONDecoder().decode(StudioFeedReview.self, from: data),
+                  review.matches(sha: sha, plate: plate, useAMS: useAMS, trays: trays, slots: amsMapping2,
+                                 mapping: nozzleMapping),
+                  a1VersionModel == nil || review.printer_type == a1VersionModel else { return nil }
+            feedReview = review
+        }
         return StartCommand(jobID: jobID, artifactPath: path, artifactSHA256: sha, artifactByteCount: count,
-                            plateIndex: plate, request: request, rackReview: rackReview, a1VersionModel: a1VersionModel)
+                            plateIndex: plate, request: request, rackReview: rackReview, a1VersionModel: a1VersionModel, feedReview: feedReview)
     }
 }
 

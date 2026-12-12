@@ -2239,7 +2239,7 @@ struct StudioSettingsPanel: View {
                     Text(displayedValue).studioFont(.value)
                         .foregroundStyle(StudioColor.textValue).lineLimit(2)
                     if !unit.isEmpty {
-                        Text(unit).studioFont(.caption).foregroundStyle(StudioColor.textTertiary).fixedSize()
+                        Text(unit).studioFont(.caption).foregroundStyle(StudioColor.textPrimary).fixedSize()
                     }
                     StudioSymbol("lock", size: 12, relativeTo: .caption, color: StudioColor.textTertiary)
                 }.frame(maxWidth: width, minHeight: rowTarget, alignment: .leading)
@@ -2678,7 +2678,7 @@ struct StudioSettingsPanel: View {
                 .frame(width: max(44, width - 18 - suffixWidth))
                 .frame(minHeight: rowTarget)
             if !item.unit.isEmpty {
-                Text(item.unit).studioFont(.caption).foregroundStyle(StudioColor.textMuted).lineLimit(1)
+                Text(item.unit).studioFont(.caption).foregroundStyle(StudioColor.textPrimary).lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .accessibilityIdentifier("settings.unit." + controlKey(item))
             }

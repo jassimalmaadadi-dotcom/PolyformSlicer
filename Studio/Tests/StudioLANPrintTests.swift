@@ -4,6 +4,21 @@ import UIKit
 import XCTest
 @testable import Studio
 
+@MainActor final class StudioPrintUsageSpy: StudioPrintUsageRecording {
+    var enabled = true
+    var capture: StudioUsageSharing?
+    var events: [StudioUsageSharing.Event] = []
+    var routes: [StudioUsageSharing.Route] = []
+    var keys: [String] = []
+    func printOutcome(_ event: StudioUsageSharing.Event, route: StudioUsageSharing.Route, jobKey: String, startedAt: Date) {
+        XCTAssertTrue(enabled)
+        events.append(event)
+        routes.append(route)
+        keys.append(jobKey)
+        capture?.printOutcome(event, route: route, jobKey: jobKey, startedAt: startedAt)
+    }
+}
+
 private actor BlockingSyntheticUpload {
     private var continuation: CheckedContinuation<String, Error>?
     private var started = false
@@ -41,6 +56,46 @@ private actor BlockingSyntheticUpload {
                 json: try JSONSerialization.data(withJSONObject: value)), "\(value)")
         }
         XCTAssertThrowsError(try StudioMQTTCodec.printerCommand(serial: "not a serial", json: allowed))
+    }
+
+    func testExactLocalTaskTypeAndFinishOnlyEvidence() throws {
+        for (raw, matches) in [("42", true), ("\"42\"", true), ("\"042\"", false), ("42.0", false),
+                               ("true", false), ("0", false), ("2147483648", false)] {
+            let value = try JSONSerialization.jsonObject(with: Data(raw.utf8), options: [.fragmentsAllowed])
+            XCTAssertEqual(StudioPrinterJobReport.localID(PrinterJSON(value)) == "42", matches)
+        }
+        var watch = StudioLANStartWatch(marker: "native-unique", taskName: "A",
+            baseline: .init(state: "IDLE", gcodeFile: nil, jobName: nil, printError: 0))
+        XCTAssertEqual(watch.observe(.init(state: "FINISH", gcodeFile: "native-unique.gcode.3mf", jobName: "A", printError: 0)), .completed)
+        let job = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .completed, taskName: "A")
+        XCTAssertTrue(job.finished)
+        XCTAssertFalse(job.blocks)
+        XCTAssertEqual(job.headline, "Print completed")
+    }
+
+    func testPostUploadEvidenceMustArriveStrictlyAfterTransfer() {
+        let date = Date()
+        let boundary = StudioDeviceStore.TransportReceipt(receivedAt: date, receivedUptime: 12)
+        XCTAssertFalse(boundary.arrived(after: boundary))
+        XCTAssertFalse(StudioDeviceStore.TransportReceipt(receivedAt: date, receivedUptime: 11).arrived(after: boundary))
+        XCTAssertFalse(StudioDeviceStore.TransportReceipt(receivedAt: date.addingTimeInterval(-1), receivedUptime: 13).arrived(after: boundary))
+        XCTAssertTrue(StudioDeviceStore.TransportReceipt(receivedAt: date, receivedUptime: 13).arrived(after: boundary))
+    }
+
+    func testExternalSourceUsesOnlyOneReportedLoadedHolder() throws {
+        typealias Holder = StudioPrinterSyncObservedInventory.ExternalHolder
+        for id in [254, 255] {
+            let slot: [String: Any] = ["id": String(id), "tray_type": "PLA"]
+            XCTAssertEqual(Holder.read(["vt_tray": PrinterJSON(slot)])?.id, id)
+            XCTAssertEqual(Holder.read(["vir_slot": PrinterJSON([slot])])?.id, id)
+            XCTAssertNil(Holder.read(["vt_tray": PrinterJSON(slot), "vir_slot": PrinterJSON([slot, slot])]))
+            XCTAssertNil(Holder.read(["vt_tray": PrinterJSON(["id": id])]))
+            XCTAssertNil(Holder.read(["vt_tray": PrinterJSON(["id": String(id), "tray_type": ""])]))
+        }
+        XCTAssertNil(Holder.read([:]))
+        let raw = try JSONSerialization.jsonObject(with: Data(StudioDeviceUIFixture.a1MiniCapturedStatus.utf8))
+        let report = try XCTUnwrap(PrinterJSON(raw).object?["print"]?.object)
+        XCTAssertEqual(Holder.read(report)?.id, 254)
     }
 
     func testProjectFileCarriesPlateFileMappingAndOptions() throws {
@@ -115,7 +170,9 @@ private actor BlockingSyntheticUpload {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try JSONEncoder().encode([uploading, sending]).write(to: folder.appendingPathComponent("jobs.json"))
 
-        let printer = StudioLANPrinter(storageRoot: root)
+        let usage = StudioPrintUsageSpy()
+        let printer = StudioLANPrinter(storageRoot: root, usage: usage)
+        XCTAssertTrue(usage.events.isEmpty, "Pre-consent rows must not be counted on recovery")
         XCTAssertEqual(printer.jobs.map(\.state), [.failed, .uncertain],
                        "An upload alone printed nothing; a print command that may have gone out is unknown")
         XCTAssertEqual(printer.blockingJob?.id, sending.id, "An unknown outcome blocks the next print")
@@ -194,19 +251,23 @@ private actor BlockingSyntheticUpload {
     func testAcceptedPrintRemainsBlockedAfterRelaunchUntilOwnerChecks() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("accepted-print-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
-        let accepted = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .sent, taskName: "B", remoteFile: ourFile)
+        let accepted = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .sent, taskName: "B", remoteFile: ourFile, pendingUsageRoute: .direct)
         let folder = root.appendingPathComponent("StudioLANPrint")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try JSONEncoder().encode([accepted]).write(to: folder.appendingPathComponent("jobs.json"))
-        let printer = StudioLANPrinter(storageRoot: root)
+        let usage = StudioPrintUsageSpy()
+        let printer = StudioLANPrinter(storageRoot: root, usage: usage)
         XCTAssertEqual(printer.latest?.state, .uncertain)
         XCTAssertTrue(printer.latest?.commandAccepted == true)
         XCTAssertTrue(printer.latest?.detail?.contains("accepted the job") == true)
         XCTAssertFalse(printer.latest?.detail?.contains("answer was lost") == true)
         XCTAssertEqual(printer.blockingJob?.id, accepted.id)
-        XCTAssertEqual(StudioLANPrinter(storageRoot: root).blockingJob?.id, accepted.id, "Recovery is durable")
+        XCTAssertEqual(StudioLANPrinter(storageRoot: root, usage: usage).blockingJob?.id, accepted.id, "Recovery is durable")
         printer.acknowledge(accepted.id)
-        XCTAssertNil(StudioLANPrinter(storageRoot: root).blockingJob)
+        XCTAssertNil(StudioLANPrinter(storageRoot: root, usage: usage).blockingJob)
+        XCTAssertEqual(usage.events, [.printUnconfirmed])
+        XCTAssertEqual(usage.routes, [.direct])
+        XCTAssertEqual(usage.keys, [accepted.id.uuidString])
         XCTAssertEqual(printer.latest?.remoteFile, ourFile, "Keep the original record; never create a retry")
     }
 
@@ -583,10 +644,42 @@ private actor BlockingSyntheticUpload {
         }
     }
 
+    func testPrintUsageRequiresRunningAndConsumesOneOutcome() {
+        for state in [StudioLANPrintJob.State.uploading, .sent, .sending, .submitting, .uploadingToMac] {
+            var job = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: state, taskName: "Fixture", pendingUsageRoute: .direct)
+            XCTAssertNil(job.takeUsageOutcome())
+        }
+        var completed = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .completed, taskName: "Fixture",
+                                          commandAccepted: true, pendingUsageRoute: .direct)
+        var runningFirst = completed
+        XCTAssertEqual(completed.takeUsageOutcome()?.0, .printUnconfirmed)
+        XCTAssertEqual(runningFirst.takeUsageOutcome(sawRunning: true)?.0, .printStarted)
+        XCTAssertNil(runningFirst.takeUsageOutcome(sawRunning: true))
+        var legacy = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .printing, taskName: "Fixture",
+                                        route: .viaMac, pendingUsageRoute: .local)
+        XCTAssertEqual(legacy.takeUsageOutcome()?.0, .printUnconfirmed)
+        var paused = StudioLANPrintJob(id: UUID(), createdAt: Date(), state: .attention, taskName: "Fixture",
+                                        pendingUsageRoute: .direct)
+        var failed = paused
+        XCTAssertEqual(paused.takeUsageOutcome()?.0, .printUnconfirmed)
+        XCTAssertEqual(failed.takeUsageOutcome(matchedFailure: true)?.0, .printFailed)
+    }
+
     func testA1MiniWithoutCommandReplyRequiresTheNewLocalTaskToStart() async throws {
-        for scenario in ["running", "versionOnlyA1", "different", "preparedThenDifferent"] {
+        let capture = StudioUsageFlowTest.begin()
+        try await verifyA1Starts(["running", "versionOnlyA1", "different", "preparedThenDifferent"], capture: capture)
+        await StudioUsageFlowTest.finish(capture)
+    }
+
+    func testA1MiniProjectPairCanStartOnlyTheMatchingTaskOnDirect() async throws {
+        try await verifyA1Starts(["miniProjects", "miniOtherTask"], capture: nil)
+    }
+
+    private func verifyA1Starts(_ scenarios: [String], capture: StudioUsageSharing?) async throws {
+        for scenario in scenarios {
             let versionOnly = scenario == "versionOnlyA1"
-            let expectingPrint = scenario == "running" || versionOnly
+            let projectPair = scenario == "miniProjects" || scenario == "miniOtherTask"
+            let expectingPrint = scenario == "running" || versionOnly || scenario == "miniProjects"
             let (root, package) = try makePackage()
             let transport = AuthorityGraceTransport()
             transport.acknowledges = true
@@ -611,14 +704,22 @@ private actor BlockingSyntheticUpload {
                 device.disconnect()
                 try? FileManager.default.removeItem(at: root)
             }
+            let usage = StudioPrintUsageSpy()
+            usage.capture = capture
             let printer = StudioLANPrinter(storageRoot: root, testUpload: { _, _, _ in "a1-mini-start.gcode.3mf" },
-                                           printerReplyTimeout: 0.2)
+                                           printerReplyTimeout: 0.2, usage: usage)
             XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial,
                                          accessCode: "fixture", remember: false))
-            if versionOnly { transport.versionOnlyA1Report() } else { transport.fullReport(model: "N1") }
+            if projectPair { transport.versionOnlyMiniProjects() }
+            else if versionOnly { transport.versionOnlyA1Report() }
+            else { transport.fullReport(model: "N1") }
             let connectedBy = Date().addingTimeInterval(3)
             while device.phase != .connected && Date() < connectedBy { await Task.yield() }
             await settleDeviceIdentityFixture(device)
+            if projectPair {
+                XCTAssertEqual(device.directVersionA1ProjectModel, "Bambu Lab A1 mini")
+                XCTAssertNotNil(device.identityChangeBlock, "Version evidence alone must not authorize other controls")
+            }
             if versionOnly {
                 XCTAssertEqual(device.directVersionA1ProjectModel, "Bambu Lab A1")
                 XCTAssertNotNil(device.identityChangeBlock)
@@ -649,6 +750,8 @@ private actor BlockingSyntheticUpload {
                 } catch StudioLANPrintError.busy {}
             }
             XCTAssertEqual(transport.commands, 1)
+            XCTAssertEqual(usage.events, expectingPrint ? [.printStarted] : [], scenario)
+            XCTAssertEqual(usage.routes, expectingPrint ? [.direct] : [], scenario)
         }
     }
 
@@ -670,7 +773,8 @@ private actor BlockingSyntheticUpload {
             let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
                 makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
             defer { device.disconnect(); try? FileManager.default.removeItem(at: root) }
-            let printer = StudioLANPrinter(storageRoot: root, testUpload: { _, _, _ in "native-ack-fixture.gcode.3mf" })
+            let usage = StudioPrintUsageSpy()
+            let printer = StudioLANPrinter(storageRoot: root, testUpload: { _, _, _ in "native-ack-fixture.gcode.3mf" }, usage: usage)
             XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial,
                                          accessCode: "fixture", remember: false))
             transport.fullReport(model: "O1C2")
@@ -692,14 +796,19 @@ private actor BlockingSyntheticUpload {
             if scenario == "accepted" {
                 XCTAssertEqual(printer.jobs.last?.commandAccepted, true)
                 XCTAssertNotNil(printer.watchingJob)
+                XCTAssertTrue(usage.events.isEmpty, "Command approval is not a start")
                 transport.fullReport(state: "RUNNING", file: "other.gcode.3mf", model: "O1C2")
                 for _ in 0..<100 { await Task.yield() }
                 XCTAssertNotEqual(printer.jobs.last?.state, .printing)
+                XCTAssertTrue(usage.events.isEmpty, "Wrong file")
                 transport.fullReport(state: "RUNNING", file: "native-ack-fixture.gcode.3mf", model: "O1C2")
                 let runningBy = Date().addingTimeInterval(3)
                 while printer.jobs.last?.state != .printing && Date() < runningBy { await Task.yield() }
                 XCTAssertEqual(printer.jobs.last?.state, .printing)
                 XCTAssertEqual(transport.commands, 1)
+                XCTAssertEqual(usage.events, [.printStarted])
+                XCTAssertEqual(usage.routes, [.direct])
+                XCTAssertEqual(usage.keys, [try XCTUnwrap(printer.jobs.last).id.uuidString])
                 print("SIM_START O1C2 direct accepted matchingJob onePublish")
                 continue
             }
@@ -707,6 +816,8 @@ private actor BlockingSyntheticUpload {
             XCTAssertNotEqual(printer.jobs.last?.commandAccepted, true, scenario)
             XCTAssertEqual(transport.commands, 1, scenario)
             XCTAssertNil(printer.watchingJob)
+            XCTAssertEqual(usage.events, [scenario == "refusal" ? .printFailed : .printUnconfirmed], scenario)
+            XCTAssertEqual(usage.routes, [.direct])
             print("SIM_START O1C2 direct \(scenario) \(scenario == "refusal" ? "failed" : "uncertain") onePublish")
         }
     }

@@ -127,13 +127,15 @@ struct StudioPhoneSummary: Equatable, Sendable {
 }
 
 enum StudioPhoneSummaries {
-    enum Camera: Equatable, Sendable { case live, connecting, off, unavailable, waiting }
+    enum Camera: Equatable, Sendable { case live, connecting, off, unavailable, waiting, unsupported, failed }
 
     static func camera(_ state: Camera) -> StudioPhoneSummary {
         switch state {
         case .live: return StudioPhoneSummary(parts: [.liveDot, .text("Live", .plain)], spoken: "Live")
         case .connecting: return .text("Connecting…")
         case .waiting: return .text("Waiting")
+        case .unsupported: return .text("Unsupported video format")
+        case .failed: return .text("Camera unavailable")
         case .off: return .text("Off")
         case .unavailable: return .text("Not set up")
         }
@@ -143,6 +145,7 @@ enum StudioPhoneSummaries {
     static func print(_ snapshot: StudioPrinterSnapshot?, isCurrent: Bool, stopped: Bool, waiting: String) -> StudioPhoneSummary {
         guard let snapshot else { return .text(waiting) }
         if StudioDevicePresentation.isActiveJob(snapshot), !stopped {
+            guard isCurrent else { return .text("Status out of date") }
             let percent = snapshot.progress.map { StudioDevicePresentation.number($0) + "%" }
             switch snapshot.state {
             case "PAUSE":

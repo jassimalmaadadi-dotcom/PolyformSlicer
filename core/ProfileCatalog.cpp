@@ -1622,6 +1622,9 @@ void ProfileCatalog::apply_overrides(Slic3r::DynamicPrintConfig& config, const n
         if (!value->deserialize(it.value().get<std::string>())) invalid("invalid serialized value for " + it.key());
         changed.set_key_value(it.key(), value.release());
     }
+    if (overrides.contains("extruder_ams_count") || overrides.contains("has_filament_switcher") ||
+        overrides.contains("enable_filament_dynamic_map"))
+        if (auto issue = x2d_ams_issue(changed); !issue.empty()) invalid(issue);
     // A filament color is #RRGGBB or #RRGGBBAA, as desktop writes it.
     if (overrides.contains("filament_colour"))
         if (const auto* colors = changed.option<ConfigOptionStrings>("filament_colour"))
@@ -1859,7 +1862,66 @@ Slic3r::DynamicPrintConfig ProfileCatalog::resolve_routing_config(const Slic3r::
     return result;
 }
 
+ProfileCatalog::X2DProcess ProfileCatalog::reconcile_x2d_process(DynamicPrintConfig& config, bool embedded) {
+    const auto* model = config.option<ConfigOptionString>("printer_model");
+    const auto* machine = config.option<ConfigOptionString>("printer_settings_id");
+    const auto* id = config.option<ConfigOptionString>("print_settings_id");
+    auto* saved = config.option<ConfigOptionStrings>("print_compatible_printers");
+    if (!model || model->value != "Bambu Lab X2D" || !machine || !id || !saved ||
+        saved->values.empty() || std::find(saved->values.begin(), saved->values.end(), machine->value) != saved->values.end())
+        return X2DProcess::unchanged;
+    // Older releases could carry the previous H2C process's single printer
+    // restriction through an ordinary switch. Don't generalize that repair to
+    // other restrictions, user presets, or a same-named embedded preset.
+    if (embedded || saved->size() != 1 || saved->values.front().find("Bambu Lab H2C ") != 0)
+        return X2DProcess::review;
+    if (const auto* edits = config.option<ConfigOptionStrings>("different_settings_to_system"))
+        for (const auto& row : edits->values) {
+            const auto keys = ";" + row + ";";
+            if (keys.find(";print_compatible_printers;") != std::string::npos ||
+                keys.find(";compatible_printers;") != std::string::npos)
+                return X2DProcess::review;
+        }
+    auto worker = impl_->enter_worker();
+    const auto stock = [](auto& collection, const std::string& name) -> const Preset* {
+        const auto* preset = collection.find_preset(name, false);
+        return preset && preset->name == name && preset->is_system && !preset->is_project_embedded ? preset : nullptr;
+    };
+    const auto* process = stock(impl_->bundle.prints, id->value);
+    const auto* printer = stock(impl_->bundle.printers, machine->value);
+    const auto* stale = stock(impl_->bundle.printers, saved->values.front());
+    const auto* allowed = process ? process->config.option<ConfigOptionStrings>("compatible_printers") : nullptr;
+    if (!printer || printer->config.opt_string("printer_model") != model->value ||
+        !stale || stale->config.opt_string("printer_model") != "Bambu Lab H2C" || !allowed ||
+        std::find(allowed->values.begin(), allowed->values.end(), machine->value) == allowed->values.end())
+        return X2DProcess::review;
+    saved->values = allowed->values;
+    return X2DProcess::corrected;
+}
+
+std::string ProfileCatalog::x2d_ams_issue(const DynamicPrintConfig& config) {
+    const auto* model = config.option<ConfigOptionString>("printer_model");
+    if (!model || model->value != "Bambu Lab X2D") return {};
+    for (const auto* key : {"has_filament_switcher", "enable_filament_dynamic_map"})
+        if (const auto* option = config.option<ConfigOptionBool>(key); option && option->value) return {};
+    const auto* counts = config.option<ConfigOptionStrings>("extruder_ams_count");
+    if (!counts || counts->values.empty()) return {};
+    constexpr auto review = "Check the X2D AMS counts for both hotends in Prepare > Nozzle grouping > AMS for USB printing. Apply the setup and slice again.";
+    if (counts->size() != 2) return review;
+    if (counts->values[0].empty() && counts->values[1].empty()) return {};
+    int singles = 0, fours = 0;
+    for (const auto& row : counts->values) {
+        // The direct-wired grammar is 1#S|4#F. Both bounds fit one digit.
+        if (row.size() != 7 || row.compare(0, 2, "1#") || row.compare(3, 3, "|4#") ||
+            row[2] < '0' || row[2] > '8' || row[6] < '0' || row[6] > '4') return review;
+        singles += row[2] - '0';
+        fours += row[6] - '0';
+    }
+    return singles <= 8 && fours <= 4 ? std::string{} : review;
+}
+
 Slic3r::DynamicPrintConfig ProfileCatalog::prepare_slice_config(const Slic3r::DynamicPrintConfig& source) {
+    if (auto issue = x2d_ams_issue(source); !issue.empty()) invalid(issue);
     const auto materials = extent(source, "filament_type");
     validate_cardinalities(source, materials);
     DynamicPrintConfig working = source;

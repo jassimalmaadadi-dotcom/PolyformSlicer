@@ -26,6 +26,40 @@ final class StudioImportFormatsTests: XCTestCase {
         return (model, root)
     }
 
+    @MainActor func testFlipUsesExistingRotationHistoryAndReslices() async throws {
+        let (model, root) = try await cubeProject("flip")
+        let object = try XCTUnwrap(model.selectedObject)
+        let original = try XCTUnwrap(model.editingInstance(for: object))
+        await model.transform(object, offset: original.offset, rotation: [12, 19, 36], scale: original.scale)
+        XCTAssertNil(model.error)
+        let initial = try XCTUnwrap(model.viewportRotationTargets.first).context.pose.rotationMatrix.columns.2
+        XCTAssertTrue(model.enterCanvasMode(.rotate))
+        for axis in 0...1 {
+            var done = false
+            model.flipCanvasSelection(axis: axis) { done = true }
+            for _ in 0..<300 where !done { try await Task.sleep(for: .milliseconds(30)) }
+            XCTAssertTrue(done)
+            XCTAssertNil(model.error)
+            let changed = try XCTUnwrap(model.viewportRotationTargets.first).context
+            XCTAssertEqual(changed.pose.rotationMatrix.columns.2.z, -initial.z, accuracy: 1e-6)
+            XCTAssertEqual(try XCTUnwrap(changed.box).min.z, 0, accuracy: 1e-4)
+            await model.undo()
+            XCTAssertNil(model.error)
+            XCTAssertEqual(try XCTUnwrap(model.viewportRotationTargets.first).context.pose.rotationMatrix.columns.2.z,
+                           initial.z, accuracy: 1e-6)
+            XCTAssertTrue(model.enterCanvasMode(.rotate))
+        }
+        await model.redo()
+        let reopened = StudioModel(autosavePolicy: .immediate, storageRoot: root)
+        await reopened.start()
+        XCTAssertNil(reopened.error)
+        let loaded = try XCTUnwrap(reopened.objects.first?.instances.first)
+        XCTAssertEqual(StudioPlacementPose(instance: loaded).rotationMatrix.columns.2.z, -initial.z, accuracy: 1e-6)
+        await reopened.slice()
+        XCTAssertNil(reopened.error)
+        XCTAssertNotNil(reopened.preview)
+    }
+
     /// A box as ASCII STL, outward facing.
     private func boxSTL(_ size: Double) -> String {
         let s = size
@@ -237,7 +271,9 @@ final class StudioImportFormatsTests: XCTestCase {
         try "newmtl Red\nKd 1 0 0\nnewmtl Blue\nKd 0 0 1\n".write(to: mtl, atomically: true, encoding: .utf8)
         let filaments = model.selection.filaments, objects = model.objects.map(\.id), undo = model.undoHistory
         model.importAnswerer = { _ in .cancel }
-        await model.importFiles([obj, mtl], append: true)
+        let outcome = await model.importFiles([obj, mtl], append: true)
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertFalse(outcome.didOpen)
         XCTAssertNil(model.error)
         XCTAssertEqual(model.objects.map(\.id), objects, "Cancel keeps the project")
         XCTAssertEqual(model.selection.filaments, filaments)
@@ -304,5 +340,51 @@ final class StudioImportFormatsTests: XCTestCase {
         XCTAssertNotNil(model.previewGcodeFile, "The plate's G-code is there for the G-code window")
         model.closeGcode()
         XCTAssertNil(model.gcodeViewer)
+    }
+}
+
+extension StudioImportFormatsTests {
+    /// An editable, synthetic JSCAD-style mesh, without a default XML namespace.
+    @MainActor func testNamespaceFreeMeshOpensAndSlicesOnIPad() async throws {
+        let root = try folder("bare-3mf")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vertices = [(0,0,0), (20,0,0), (20,20,0), (0,20,0),
+                        (0,0,10), (20,0,10), (20,20,10), (0,20,10)]
+        let faces = [(0,2,1),(0,3,2),(4,5,6),(4,6,7),(0,1,5),(0,5,4),
+                     (1,2,6),(1,6,5),(2,3,7),(2,7,6),(3,0,4),(3,4,7)]
+        let points = vertices.map { "<vertex x=\"\($0.0)\" y=\"\($0.1)\" z=\"\($0.2)\"/>" }.joined()
+        let triangles = faces.map { "<triangle v1=\"\($0.0)\" v2=\"\($0.1)\" v3=\"\($0.2)\"/>" }.joined()
+        let xml = """
+        <model unit="millimeter"><metadata name="Application">JSCAD</metadata><resources>
+        <basematerials id="0"><base name="mat0" displaycolor="#FFA000FF"/></basematerials>
+        <object id="1" type="model" pid="0" pindex="0"><mesh>
+        <vertices>\(points)</vertices><triangles>\(triangles)</triangles></mesh></object>
+        </resources><build><item objectid="1"/></build></model>
+        """
+        let rels = #"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="model" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>"#
+        let types = #"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#
+        let file = root.appendingPathComponent("baseplate.3mf")
+        try StudioStorageZip.archive([("3D/3dmodel.model", Data(xml.utf8), true),
+                                      ("_rels/.rels", Data(rels.utf8), true),
+                                      ("[Content_Types].xml", Data(types.utf8), true)]).write(to: file)
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: root)
+        await model.start()
+        let selected = await model.selectProfiles(StudioPackageUITestFixture.singleNozzleSetup)
+        XCTAssertTrue(selected)
+        await model.open(url: file)
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.objects.count, 1)
+        // This mesh explicitly starts at the plate origin. Exercise Prepare's
+        // Arrange action before slicing so the printer exclusion stays intact.
+        let original = try XCTUnwrap(model.objects.first?.instances.first)
+        // The return value indicates adaptive packing, not success.
+        await model.arrangePlate()
+        XCTAssertNil(model.error)
+        let arranged = try XCTUnwrap(model.objects.first?.instances.first)
+        XCTAssertNotEqual(Array(arranged.offset.prefix(2)), Array(original.offset.prefix(2)))
+        XCTAssertTrue(arranged.printable)
+        await model.slice()
+        XCTAssertNil(model.error)
+        XCTAssertNotNil(model.slicedPlate)
     }
 }

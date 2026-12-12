@@ -1,5 +1,56 @@
 import Foundation
 
+extension StudioUsageSharing {
+    typealias ActivityRecorder = @MainActor (Event, Date) -> Void
+    static let recordActivityEvent: ActivityRecorder = { StudioUsageSharing.shared.record($0, startedAt: $1) }
+}
+
+/// Companion setup ends when validated setup has been accepted locally.
+/// Its automatic connection check and the peer's final receipt are separate.
+@MainActor final class StudioPairingUsage {
+    private let startedAt: Date
+    private let record: StudioUsageSharing.ActivityRecorder
+    private var finished = false
+
+    init(startedAt: Date = Date(), record: @escaping StudioUsageSharing.ActivityRecorder = StudioUsageSharing.recordActivityEvent) {
+        self.startedAt = startedAt
+        self.record = record
+        record(.pairAttempt, startedAt)
+    }
+
+    func finish(_ accepted: Bool) {
+        guard !finished else { return }
+        finished = true
+        record(accepted ? .pairSuccess : .pairFailure, startedAt)
+    }
+}
+
+/// One explicit reconnect may try both the printer and Companion. First fresh
+/// printer status wins. A failing leg alone cannot fail an outstanding sibling.
+/// No identifiers, timeout, polling or transport authority are needed here.
+@MainActor final class StudioReconnectUsage {
+    enum Leg { case printer, companion }
+    private let startedAt: Date
+    private let record: StudioUsageSharing.ActivityRecorder
+    private var pending = Set<Leg>()
+
+    init?(printer: Bool, companion: Bool, startedAt: Date = Date(),
+          record: StudioUsageSharing.ActivityRecorder? = StudioUsageSharing.recordActivityEvent) {
+        guard let record, printer || companion else { return nil }
+        self.startedAt = startedAt
+        self.record = record
+        if printer { pending.insert(.printer) }
+        if companion { pending.insert(.companion) }
+        record(.reconnectAttempt, startedAt)
+    }
+
+    func finish(_ leg: Leg, fresh: Bool) {
+        guard pending.remove(leg) != nil, fresh || pending.isEmpty else { return }
+        pending.removeAll()
+        record(fresh ? .reconnectSuccess : .reconnectFailure, startedAt)
+    }
+}
+
 /// One user action over the existing paired transports. Their independent
 /// identity/freshness and command gates remain owned by their stores.
 @MainActor enum StudioPrinterConnectionAction {
@@ -127,10 +178,14 @@ import Foundation
         }
             ?? (!device.isBusy && device.canYieldAutomaticRoute && device.automaticRouteChangeAllowed())
         guard idle else { device.refuseElectiveConnectionChange(); return false }
-        return device.connect(name: name, host: host, serial: serial, accessCode: accessCode, remember: remember)
+        let saved = accessCode.isEmpty && device.savedAccessCodeAvailable &&
+            device.endpoint?.serial == serial && device.endpoint?.host == host
+        return device.connect(name: name, host: host, serial: serial, accessCode: accessCode, remember: remember,
+                              usage: StudioReconnectUsage(printer: saved, companion: false))
     }
 
-    static func reconnect(device: StudioDeviceStore, controller: StudioControllerStore) async -> Outcome {
+    static func reconnect(device: StudioDeviceStore, controller: StudioControllerStore,
+                          recordUsage: StudioUsageSharing.ActivityRecorder? = StudioUsageSharing.recordActivityEvent) async -> Outcome {
         let keepDeviceSession = device.savedReconnectWouldReplaceSession &&
             !StudioSetupTransaction.isIdle(device: device, controller: controller)
         if keepDeviceSession { device.refuseElectiveConnectionChange() }
@@ -139,17 +194,24 @@ import Foundation
             // No Mac pairing: reconnect the saved home-network printer, or ask
             // for its details. Never send this button to the Mac form.
             guard device.endpoint != nil, device.savedAccessCodeAvailable else { return .needsPrinterSetup }
-            return device.reconnectSavedConnection() ? .started : .needsPrinterSetup
+            return device.reconnectSavedConnection(recordUsage: recordUsage) ? .started : .needsPrinterSetup
         }
         controller.bindPrinterMonitoring(serial: device.endpoint?.serial)
         guard controller.printerIdentityMatchesMonitoring != false else { return .needsAttention }
         // Direct telemetry is optional. A saved controller pairing can connect
         // from another network without a local printer endpoint or access code.
-        if !keepDeviceSession, device.endpoint != nil && device.savedAccessCodeAvailable { _ = device.reconnectSavedConnection() }
+        let tryPrinter = !keepDeviceSession && device.endpoint != nil && device.savedAccessCodeAvailable
+        let usage = StudioReconnectUsage(printer: tryPrinter && !device.isBusy && !device.statusIsFresh,
+                                         companion: !controller.isBusy && !controller.statusIsFresh,
+                                         record: recordUsage)
+        if tryPrinter { _ = device.reconnectSavedConnection(recordUsage: nil, usage: usage) }
         // The Mac may have genuinely lost its transport while a printer reply
         // is still pending. Restore its GET-only connection independently; do
         // not cancel that printer reply or replay an unresolved request.
         await controller.reconnectSavedConnection()
+        if !Task.isCancelled {
+            usage?.finish(.companion, fresh: controller.statusIsFresh && controller.printerIdentityMatchesMonitoring != false)
+        }
         if keepDeviceSession { return .needsAttention }
         return controller.phase == .connected || controller.phase == .connecting || controller.connectionRecovery == .reconnecting
             ? .started : .needsAttention

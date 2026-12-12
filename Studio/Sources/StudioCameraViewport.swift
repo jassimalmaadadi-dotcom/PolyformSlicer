@@ -29,7 +29,7 @@ struct StudioCameraViewport<Picture: View>: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Printer camera image")
                 .accessibilityValue(Text(Double(framing.zoom), format: .percent.precision(.fractionLength(0))))
-                .accessibilityHint("Pinch to zoom or drag to pan.")
+                .accessibilityHint("Pinch or double-tap to zoom. Drag to pan.")
                 .accessibilityAdjustableAction { direction in
                     framing.adjust(by: direction == .increment ? 2 : 0.5, from: center, to: center,
                                    fitted: fitted, viewport: viewport)
@@ -97,9 +97,27 @@ struct StudioCameraViewerControls: View {
     @Binding var framing: StudioCameraFraming
     let close: () -> Void
     var light: StudioCameraLightControl?
+    let pictureIsLive: Bool
 
     var body: some View {
         HStack(spacing: StudioSpace.x8) {
+            if pictureIsLive {
+                if framing.zoom == 1 {
+                    Button { framing.inspectCenter() } label: {
+                        Text("2×").font(.headline).frame(minWidth: 48, minHeight: StudioSize.minimumTarget)
+                            .background(.black.opacity(0.72), in: Capsule())
+                    }
+                    .accessibilityLabel("Zoom in two times")
+                    .accessibilityHint("You can also pinch or double-tap the picture.")
+                    .accessibilityIdentifier("device.camera.fullScreen.zoom")
+                } else {
+                    Text(Double(framing.zoom), format: .percent.precision(.fractionLength(0)))
+                        .font(.footnote.monospacedDigit()).padding(.horizontal, 8)
+                        .frame(minHeight: StudioSize.minimumTarget)
+                        .background(.black.opacity(0.72), in: Capsule())
+                        .accessibilityIdentifier("device.camera.fullScreen.scale")
+                }
+            }
             Button {
                 framing = StudioCameraFraming()
             } label: {

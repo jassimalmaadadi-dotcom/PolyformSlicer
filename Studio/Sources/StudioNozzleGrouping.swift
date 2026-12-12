@@ -74,26 +74,47 @@ enum StudioNozzleGrouping {
 
     /// Project-side counts for directly attached X2D units, in left/right order.
     /// Slot assignment still happens on the printer using its real inventory.
-    struct X2DUSBAMS: Equatable {
+    struct X2DUSBAMS: Equatable, Sendable {
+        enum Declaration: Equatable, Sendable { case unknown, declared, invalid }
+        private(set) var declaration: Declaration = .unknown
         var singleSlot = [0, 0]
         var fourSlot = [0, 0]
         var commandValue: [String: [Int]] { ["single_slot": singleSlot, "four_slot": fourSlot] }
 
         init(serialized: String?) {
-            guard let rows = serialized.flatMap(StudioSettingStringVectorCodec.decode), rows.count == 2 else { return }
+            guard let serialized, !serialized.isEmpty else { return }
+            declaration = .invalid
+            guard let rows = StudioSettingStringVectorCodec.decode(serialized), rows.count == 2 else { return }
+            if rows.allSatisfy(\.isEmpty) { declaration = .unknown; return }
             var singles = [0, 0], fours = [0, 0]
             for (side, row) in rows.enumerated() {
-                if row.isEmpty { continue }
-                let parts = row.split(separator: "|")
-                guard parts.count == 2, parts[0].hasPrefix("1#"), parts[1].hasPrefix("4#"),
+                let parts = row.split(separator: "|", omittingEmptySubsequences: false)
+                guard parts.count == 2, parts[0].utf8.count == 3, parts[1].utf8.count == 3,
+                      parts[0].hasPrefix("1#"), parts[1].hasPrefix("4#"),
                       let single = Int(parts[0].dropFirst(2)), (0...8).contains(single),
                       let four = Int(parts[1].dropFirst(2)), (0...4).contains(four) else { return }
                 singles[side] = single
                 fours[side] = four
             }
             guard singles.reduce(0, +) <= 8, fours.reduce(0, +) <= 4 else { return }
+            declaration = .declared
             singleSlot = singles
             fourSlot = fours
+        }
+
+        var summary: String {
+            switch declaration {
+            case .unknown: return "AMS setup unspecified"
+            case .invalid: return "Review both AMS connections"
+            case .declared:
+                func units(_ index: Int) -> String {
+                    var parts: [String] = []
+                    if fourSlot[index] > 0 { parts.append("\(fourSlot[index]) × 4-slot AMS") }
+                    if singleSlot[index] > 0 { parts.append("\(singleSlot[index]) × AMS HT") }
+                    return parts.isEmpty ? "no AMS declared" : parts.joined(separator: ", ")
+                }
+                return "Left · \(units(0))\nRight · \(units(1))"
+            }
         }
 
         func hasAMS(on side: Int) -> Bool {
@@ -103,14 +124,21 @@ enum StudioNozzleGrouping {
 
     static func supportsX2DUSBAMS(_ context: Context) -> Bool {
         context.printer?.printerModel == "Bambu Lab X2D" && context.nozzleCount == 2 &&
-            !["has_filament_switcher", "enable_filament_dynamic_map"].contains {
-                ["1", "true"].contains(context.settings[$0]?.lowercased() ?? "")
-            }
+            directX2DAMS(context.settings)
+    }
+
+    static func directX2DAMS(_ settings: [String: String]) -> Bool {
+        !["has_filament_switcher", "enable_filament_dynamic_map"].contains {
+            ["1", "true"].contains(settings[$0]?.lowercased() ?? "")
+        }
     }
 
     static func routingForX2DUSBAMS(on side: Int?, setup: X2DUSBAMS, context: Context) throws -> ProfileSelection {
         guard supportsX2DUSBAMS(context) else {
             throw StudioProblem.message("Use AMS for USB with an X2D that has AMS units connected directly to its hotends.")
+        }
+        guard setup.declaration != .invalid else {
+            throw StudioProblem.message("Review the AMS counts for both hotends before applying this setup.")
         }
         guard let side else { return context.selection }
         guard setup.hasAMS(on: side) else {

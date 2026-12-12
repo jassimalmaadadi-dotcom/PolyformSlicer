@@ -14,7 +14,7 @@ import time
 import unicodedata
 import uuid
 
-from .lan_print import open_private_database, UUID, SHA256, CODE, LARGE_TRANSFER_HELPER_VERSION, RACK_REVIEW_HELPER_VERSION
+from .lan_print import open_private_database, UUID, SHA256, CODE, LARGE_TRANSFER_HELPER_VERSION, RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION
 from .storage import StorageError
 
 LEGACY_MAX_BYTES = 30 * 1024 * 1024
@@ -183,11 +183,11 @@ class PrinterStorageOperations:
 
     def _supports_storage(self):
         if not self.enabled: return False
-        try: return self.link.snapshot().get("version") in (LEGACY_HELPER_VERSION, HELPER_VERSION, RACK_REVIEW_HELPER_VERSION)
+        try: return self.link.snapshot().get("version") in (LEGACY_HELPER_VERSION, HELPER_VERSION, RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION)
         except (AttributeError, TypeError, ValueError): return False
 
     def maximum_bytes(self):
-        try: return MAX_BYTES if self.link.snapshot().get("version") in (HELPER_VERSION, RACK_REVIEW_HELPER_VERSION) else LEGACY_MAX_BYTES
+        try: return MAX_BYTES if self.link.snapshot().get("version") in (HELPER_VERSION, RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION) else LEGACY_MAX_BYTES
         except (AttributeError, TypeError, ValueError): return LEGACY_MAX_BYTES
 
     def status(self):

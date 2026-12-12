@@ -83,7 +83,19 @@ struct StudioPrinterSyncSheet: View {
                 if loading {
                     ProgressView("Checking compatible presets…").accessibilityIdentifier("sync.loading")
                 }
-                if let notice {
+                if device.hasSession, device.observedPrinterSyncInventory?.modelConflict == true, pendingRefresh == nil {
+                    Section {
+                        Label(StudioPrinterSyncError.conflictingModel.localizedDescription,
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(StudioColor.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("sync.identity.conflict")
+                        Button("Refresh printer", action: requestRefresh)
+                            .frame(minHeight: StudioSize.minimumTarget)
+                            .disabled(model.busy || loading || stale || applying)
+                            .accessibilityIdentifier("sync.identity.refresh")
+                    }
+                } else if let notice {
                     Section {
                         Text(notice).foregroundStyle(StudioColor.textSecondary).accessibilityIdentifier("sync.notice")
                         if !device.hasSession {
@@ -356,6 +368,9 @@ struct StudioPrinterSyncSheet: View {
 
     private var applyBlocker: (message: String, identifier: String)? {
         if applying { return ("Applying project changes…", "sync.applying") }
+        if device.hasSession, device.observedPrinterSyncInventory?.modelConflict == true, pendingRefresh == nil {
+            return ("No changes applied. Verify the printer model first.", "sync.identity.blocked")
+        }
         if let refreshFailure { return (refreshFailure, "sync.refresh-failed") }
         if pendingRefresh?.checkingCatalog == false { return ("Waiting for a new printer report…", "sync.refresh-waiting") }
         if loading { return ("Checking compatible presets…", "sync.checking") }
@@ -370,7 +385,8 @@ struct StudioPrinterSyncSheet: View {
     }
 
     private var canApply: Bool {
-        guard !applying, !model.busy, !loading, !stale, pendingRefresh == nil, refreshFailure == nil,
+        guard device.observedPrinterSyncInventory?.modelConflict != true,
+              !applying, !model.busy, !loading, !stale, pendingRefresh == nil, refreshFailure == nil,
               inventory != nil, case .success = proposal else { return false }
         if kind == .printer, targetPrinter?.nozzleDiameters.allSatisfy({ abs($0 - diameter) < 0.0001 }) != true { return false }
         return inventoryIssue == nil

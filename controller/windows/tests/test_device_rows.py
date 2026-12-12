@@ -82,8 +82,9 @@ class CompanionDeviceRowsTests(unittest.TestCase):
             labels = [str(label.cget("text")) for label in window.main.winfo_children()
                       if isinstance(label, tk.Label)]
             self.assertIn(f"Pair {device}", labels)
-            path = "Settings → Printers" if device == "iPad" else "Tools → Printers"
+            path = "Settings → Connection" if device == "iPad" else "Printer → Set up or Connection"
             self.assertTrue(any(f"On your {device}, open {path}" in text for text in labels))
+            self.assertTrue(any("Away from home" in text and "six digits" in text for text in labels))
             window.cancel_pairing()
             self.assertEqual(window.page, "ready")
             self.assert_row(online, True)

@@ -27,7 +27,7 @@ enum StudioDeviceUIFixture {
     private static var dropdownFixtureNames: [String] {
         #if targetEnvironment(simulator)
         return ["dropdown-stream", "print-hotends", "sync-mixed-nozzles", "sync-active-p1s", "sync-a1-mini",
-                "sync-a1-mini-companion", "sync-a1-mini-conflict", "sync-a1-mini-external", "sync-a1-capture", "sync-a1-capture-companion",
+                "sync-a1-mini-companion", "sync-a1-mini-projects", "sync-a1-mini-conflict", "sync-a1-mini-external", "sync-a1-capture", "sync-a1-capture-companion",
                 "sync-p2s-cleared", "sync-p1s-capture", "sync-h3c-rack", "sync-h3c-rack-mismatch",
                 "sync-p3c-rack", "sync-p3c-rack-unloaded"]
         #else
@@ -70,7 +70,7 @@ enum StudioDeviceUIFixture {
     static let syntheticProjectStarts = ["sync-a1-mini-external", "sync-h3c-rack", "sync-p3c-rack"]
     static let a1MiniExternal = #"""
     {"print":{"command":"push_status","msg":0,"gcode_state":"IDLE","nozzle_diameter":"0.4",
-      "ams":{"ams_exist_bits":"0","tray_exist_bits":"0","ams":[]},"vt_tray":{"id":"255","remain":0}}}
+      "ams":{"ams_exist_bits":"0","tray_exist_bits":"0","ams":[]},"vt_tray":{"id":"255","tray_type":"PLA","remain":0}}}
     """#
 
     @MainActor static func application(testSession: UUID?, modelHistory: StudioModelRestrictionHistory) -> StudioDeviceStore? {
@@ -96,7 +96,7 @@ enum StudioDeviceUIFixture {
             (environment["STUDIO_UI_TEST_AMS_HT_DRYING_BLOCK"] == "1" ||
              environment["STUDIO_UI_TEST_AMS_HT_DRYING_CHECKING"] == "1")
         let expires = name == "monitoring-expiring" || name == "task-controls" || name == "dropdown-stream"
-            || name == phoneAlertAck || checksDryingReplies
+            || name == phoneAlertAck || name == "sync-a1-mini-external" || checksDryingReplies
         let clock: @Sendable () -> StudioDeviceStore.TransportReceipt = {
             expires ? .init(receivedAt: Date(), receivedUptime: ProcessInfo.processInfo.systemUptime)
                 : .init(receivedAt: fixtureDate, receivedUptime: 0)
@@ -527,6 +527,9 @@ enum StudioDeviceUIFixture {
 
     // Synthetic values. Identity fields match the published A1 mini version capture.
     static let a1MiniVersion = #"{"info":{"command":"get_version","module":[{"name":"ota","product_name":"Bambu Lab A1 mini","sw_ver":"01.07.02.00"},{"name":"esp32","hw_ver":"AP05"}]}}"#
+    // A1 mini firmware may return both project identifiers without a product label.
+    // Synthetic subset only. No device or component identifiers.
+    static let a1MiniProjects = #"{"info":{"command":"get_version","module":[{"name":"ota","project_name":"N1","sw_ver":"01.04.00.00"},{"name":"esp32","project_name":"N1","hw_ver":"AP05"}]}}"#
     static let a1MiniAMS = #"""
     {"print":{"command":"push_status","msg":0,"gcode_state":"IDLE","nozzle_diameter":"0.4","ams":{"ams_exist_bits":"1","tray_exist_bits":"f","ams":[{"id":"0","tray":[{"id":"0","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"EBEBEBFF"},{"id":"1","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"0086D6FF"},{"id":"2","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"D85A05FF"},{"id":"3","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"218959FF"}]}]}}}
     """#
@@ -655,12 +658,13 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
             event(.message(report))
             return
         }
-        if ["sync-a1-mini", "sync-a1-mini-companion", "sync-a1-mini-conflict", "sync-a1-mini-external"].contains(name) {
+        if ["sync-a1-mini", "sync-a1-mini-companion", "sync-a1-mini-projects", "sync-a1-mini-conflict", "sync-a1-mini-external"].contains(name) {
             printEvent = event
             let report = name == "sync-a1-mini-external" ? StudioDeviceUIFixture.a1MiniExternal :
                 name == "sync-a1-mini-conflict" ? StudioDeviceUIFixture.conflictingA1MiniStatus : StudioDeviceUIFixture.a1MiniAMS
             event(.message(Data(report.utf8)))
-            event(.message(Data(StudioDeviceUIFixture.a1MiniVersion.utf8)))
+            let identity = name == "sync-a1-mini-projects" ? StudioDeviceUIFixture.a1MiniProjects : StudioDeviceUIFixture.a1MiniVersion
+            event(.message(Data(identity.utf8)))
             if name == "sync-a1-mini-conflict" {
                 event(.message(Data(#"{"info":{"command":"get_version","module":[{"name":"ota","sw_ver":"01.07.02.00"}]}}"#.utf8)))
             }
@@ -765,17 +769,22 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
             return
         }
         if name == StudioDeviceUIFixture.phoneAlertAck {
-            Task { @MainActor in StudioDeviceUIFixture.phoneTransportEvidence.recordAttempt() }
-            guard let printEvent, let envelope = try? JSONDecoder().decode([String: [String: String]].self, from: json),
-                  envelope.count == 1, let body = envelope["print"], let sequence = body["sequence_id"],
-                  UInt32(sequence) != nil, let command = body["command"], command == "resume",
-                  let job = body["job_id"], job == "37", let error = body["err"], error == String(0x0300_8016),
-                  body["param"] == "reserve", body.count == 5 else { completion(false); return }
-            let reply = ["print": ["command": command, "sequence_id": sequence, "result": "success",
-                                   "job_id": job, "err": error]]
-            guard let data = try? JSONEncoder().encode(reply) else { completion(false); return }
-            completion(true)
-            printEvent(.message(data))
+            let printEvent = self.printEvent
+            // Publish the attempt before any synthetic delivery or reply.
+            // A separate Task could acknowledge before the UI evidence updated.
+            Task { @MainActor in
+                StudioDeviceUIFixture.phoneTransportEvidence.recordAttempt()
+                guard let printEvent, let envelope = try? JSONDecoder().decode([String: [String: String]].self, from: json),
+                      envelope.count == 1, let body = envelope["print"], let sequence = body["sequence_id"],
+                      UInt32(sequence) != nil, let command = body["command"], command == "resume",
+                      let job = body["job_id"], job == "37", let error = body["err"], error == String(0x0300_8016),
+                      body["param"] == "reserve", body.count == 5 else { completion(false); return }
+                let reply = ["print": ["command": command, "sequence_id": sequence, "result": "success",
+                                       "job_id": job, "err": error]]
+                guard let data = try? JSONEncoder().encode(reply) else { completion(false); return }
+                completion(true)
+                printEvent(.message(data))
+            }
             return
         }
         if name == "saved-no-report" {
@@ -873,7 +882,7 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
             printEvent?(.message(Data(StudioDeviceUIFixture.a1CapturedStatus.utf8)))
             return
         }
-        if ["sync-a1-mini", "sync-a1-mini-companion", "sync-a1-mini-conflict", "sync-a1-mini-external"].contains(name) {
+        if ["sync-a1-mini", "sync-a1-mini-companion", "sync-a1-mini-projects", "sync-a1-mini-conflict", "sync-a1-mini-external"].contains(name) {
             let report = name == "sync-a1-mini-external" ? StudioDeviceUIFixture.a1MiniExternal :
                 name == "sync-a1-mini-conflict" ? StudioDeviceUIFixture.conflictingA1MiniStatus : StudioDeviceUIFixture.a1MiniAMS
             printEvent?(.message(Data(report.utf8)))

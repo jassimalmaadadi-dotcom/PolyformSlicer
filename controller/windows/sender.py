@@ -13,10 +13,11 @@ import threading
 import time
 import uuid
 
-from controller.server.lan_print import LARGE_TRANSFER_HELPER_VERSION, RACK_MODELS, RACK_REVIEW_HELPER_VERSION, RACK_TRAYS
+from controller.server.lan_print import LARGE_TRANSFER_HELPER_VERSION, RACK_MODELS, FEED_REVIEW_HELPER_VERSION, RACK_TRAYS
 from controller.server.native_server import A1_MODELS, a1_version_model
 from controller.server.printer_storage import MAX_BYTES, MAX_ENTRIES, component, path_components
 
+from .printer import ReportIdleTimeout
 from .artifacts import open_private_file, verify_immutable
 from .ftps import FTPFailure, PrinterFTPS
 
@@ -89,6 +90,72 @@ def mapping_problem(report, slots):
                    tray["tray_type"] for tray in candidates):
             return "mapped_slot_empty"
     return None if used else "no_mapped_filament"
+
+
+def feed_matches(report, review, model):
+    """Compare the bound review to one new full report from this command socket."""
+    try:
+        if (model != review["printer_type"] or
+                report.get("printer_type", model if model in A1_MODELS else None) != model):
+            return False
+        def unique(items, wanted):
+            matching = [item for item in items if unsigned(item["id"]) == wanted]
+            if len(matching) != 1:
+                raise ValueError("ambiguous_id")
+            return matching[0]
+        dual = model.startswith(("O1D", "O1C", "O1E", "N6"))
+        for feed in review["feeds"]:
+            unit_id, slot = feed["ams_id"], feed["slot_id"]
+            if unit_id in (254, 255):
+                # A holder ID alone does not bind an external spool to one
+                # of two tools. Match Prepare and the Mac helper here.
+                if dual:
+                    return False
+                holders = report.get("vir_slot", report.get("vt_tray"))
+                holders = [holders] if type(holders) is dict else holders
+                if len(holders) != 1:
+                    return False
+                tray = unique(holders, unit_id)
+            else:
+                ams = report["ams"]
+                unit = unique(ams["ams"], unit_id)
+                tray = unique(unit["tray"], slot)
+                if unit_id < 4:
+                    unit_bit, bit = unit_id, unit_id * 4 + slot
+                elif 128 <= unit_id < 136 and slot == 0:
+                    unit_bit, bit = 4 + unit_id - 128, 16 + unit_id - 128
+                elif 16 <= unit_id < 32:
+                    unit_bit, bit = 12, 24 + slot
+                else:
+                    return False
+                if (not unsigned(ams["ams_exist_bits"], hex_text=True) & (1 << unit_bit)
+                        or not unsigned(ams["tray_exist_bits"], hex_text=True) & (1 << bit)):
+                    return False
+                if "info" in unit:
+                    if (unsigned(unit["info"], hex_text=True) >> 8) & 15 != feed["physical"]:
+                        return False
+                elif dual:
+                    return False
+                if "#" + tray["tray_color"].removeprefix("#").upper() != feed["color"]:
+                    return False
+            if tray["tray_type"] != feed["material"]:
+                return False
+        device = report.get("device", {})
+        for tool in review["tools"]:
+            if "nozzle" in device:
+                nozzle = unique(device["nozzle"]["info"], tool["id"])
+                if unsigned(nozzle["stat"]) & 7:
+                    return False
+                diameter = nozzle["diameter"]
+            elif len(review["tools"]) == 1 and tool["id"] == 0 and not dual:
+                diameter = report["nozzle_diameter"]
+            else:
+                return False
+            if type(diameter) is bool or float(diameter) * 1000 != tool["diameter_um"]:
+                return False
+    except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
+        return False
+    return True
 
 
 def unsigned(value, *, hex_text=False):
@@ -255,7 +322,7 @@ class WindowsPrinterTransport:
             return self.generation if not self.active and self.helper_state() == "ready" else None
 
     def snapshot(self):
-        version = RACK_REVIEW_HELPER_VERSION if self.rack_model is not None else LARGE_TRANSFER_HELPER_VERSION
+        version = FEED_REVIEW_HELPER_VERSION if self.rack_model is not None else LARGE_TRANSFER_HELPER_VERSION
         return {"version": version, "state": self.helper_state()}
 
     def send(self, command, *, generation):
@@ -352,7 +419,7 @@ class WindowsPrinterTransport:
             raise SendFailure("printer_busy")
         return report
 
-    def _print_ready(self, client, model, slots, rack_review):
+    def _print_ready(self, client, model, slots, rack_review, feed_review=None):
         report = self._idle(client, expected_model=model)
         if model in A1_MODELS and "printer_type" not in report:
             sequence = self._sequence()
@@ -365,6 +432,8 @@ class WindowsPrinterTransport:
             if a1_version_model(info)[0] != model:
                 raise SendFailure("printer_identity_unavailable")
             report = self._idle(client, expected_model=model)
+        if feed_review is not None and not feed_matches(report, feed_review, model):
+            raise SendFailure("feed_review_changed")
         if rack_review is None:
             problem = mapping_problem(report, slots)
             if problem:
@@ -396,7 +465,8 @@ class WindowsPrinterTransport:
                 type(received) not in (str, int) or str(received) != task_id):
             return None
         state = report.get("gcode_state")
-        return {"PREPARE": "preparing", "SLICING": "preparing", "RUNNING": "printing"}.get(state.upper()) if type(state) is str else None
+        return {"PREPARE": "preparing", "SLICING": "preparing", "RUNNING": "printing",
+                "FINISH": "completed", "PAUSE": "attention", "FAILED": "attention"}.get(state.upper()) if type(state) is str else None
 
     def _artifact(self, command):
         path = Path(command["artifact_path"])
@@ -448,13 +518,40 @@ class WindowsPrinterTransport:
     def _error_code(error, fallback):
         return error.code if isinstance(error, (FTPFailure, SendFailure)) else fallback
 
+    @staticmethod
+    def _print_failure(error, stage):
+        # The mobile and Mac paths share bounded, non-identifying upload
+        # codes. Do not surface a raw control reply, host name or filename.
+        if stage != "upload" or isinstance(error, SendFailure):
+            return WindowsPrinterTransport._error_code(error, "printer_unreachable")
+        if isinstance(error, FTPFailure):
+            return "upload_" + error.code
+        if isinstance(error, ftplib.Error):
+            reply = str(error)[:3]
+            if reply == "530":
+                return "authentication_rejected"
+            if reply in {"500", "501", "502", "504", "522"}:
+                return "upload_protocol_rejected"
+            return "upload_remote_rejected"
+        if isinstance(error, TimeoutError):
+            return "upload_timeout"
+        if isinstance(error, (EOFError, ConnectionError)):
+            return "upload_connection_failed"
+        return "upload_failed"
+
     def _print(self, command):
         identifier = command["job_id"]
         rack_review = command["project"].get("rack_review")
+        feed_review = command["project"].get("feed_review")
         stage, published, accepted = "preflight", False, False
         try:
             self._require_model(rack_review, a1_project=True)
             model = self.print_model()
+            if feed_review is not None and (
+                    feed_review["printer_serial_sha256"] != hashlib.sha256(self.printer["serial"].encode()).hexdigest()
+                    or feed_review["artifact_sha256"] != command["artifact_sha256"]
+                    or feed_review["plate_index"] != command["plate_index"]):
+                raise SendFailure("feed_review_changed")
             bound_version_model = command["project"].get("a1_version_printer_type")
             if bound_version_model is not None and bound_version_model != model:
                 raise SendFailure("printer_identity_unavailable")
@@ -462,19 +559,19 @@ class WindowsPrinterTransport:
                 with self.lock:
                     self.client = client
                 slots = command["project"]["mapping"]["ams_mapping2"]
-                self._print_ready(client, model, slots, rack_review)
+                self._print_ready(client, model, slots, rack_review, feed_review)
                 stage = "upload"
                 filename = self._upload(client, command, lambda count: self._event(
                     "upload_progress", job_id=identifier, confirmed_bytes=count), rack_review, a1_project=True)
                 stage = "command"
-                self._print_ready(client, model, slots, rack_review)
+                self._print_ready(client, model, slots, rack_review, feed_review)
                 token, go = secrets.token_hex(24), threading.Event()
                 with self.lock:
                     self.pending = identifier, token, go
                 self._event("ready", job_id=identifier, token=token, printer_file=filename, report_age_ms=0)
                 if not go.wait(10):
                     raise SendFailure("go_expired")
-                fresh = self._print_ready(client, model, slots, rack_review)
+                fresh = self._print_ready(client, model, slots, rack_review, feed_review)
                 sequence = self._sequence()
                 a1_task_id = None
                 if model in A1_MODELS:
@@ -514,14 +611,14 @@ class WindowsPrinterTransport:
                 self._event("result", job_id=identifier, outcome="unknown", err_code=0)
             else:
                 self._event("not_sent", job_id=identifier, stage=stage,
-                            code=self._error_code(error, "upload_failed" if stage == "upload" else "printer_unreachable"))
+                            code=self._print_failure(error, stage))
 
     def _watch_a1(self, client, identifier, task_id, state):
         deadline = time.monotonic() + 25 * 60
         preparing = False
         while not self.stopped.is_set():
-            if state == "printing":
-                self._event("watch", job_id=identifier, state="printing")
+            if state in {"printing", "completed", "attention"}:
+                self._event("watch", job_id=identifier, state=state)
                 return
             if state == "preparing" and not preparing:
                 self._event("watch", job_id=identifier, state="preparing")
@@ -530,19 +627,34 @@ class WindowsPrinterTransport:
             if remaining <= 0:
                 break
             self.api.request_status(client, self.printer["serial"], self._sequence())
-            report = self._read_report(client, lambda r: self._a1_start_state(r, task_id) is not None,
-                                       seconds=min(15, remaining), fresh_only=True)
+            report = self._poll_watch(client, lambda r: self._a1_start_state(r, task_id) is not None, remaining)
+            if report is None:
+                continue
             state = self._a1_start_state(report, task_id)
             if state == "preparing":
                 self.stopped.wait(2)
         self._event("watch", job_id=identifier, state="unconfirmed")
 
+    def _poll_watch(self, client, match, remaining):
+        # Only silence between complete packets can be retried. A partial
+        # frame, disconnection or malformed response remains unconfirmed.
+        try:
+            return self._read_report(client, match, seconds=min(15, remaining), fresh_only=True)
+        except ReportIdleTimeout:
+            return None
+        except SendFailure as failure:
+            if failure.code != "printer_status_stale":
+                raise
+            return None
+
     def _watch(self, client, identifier, marker, baseline):
         deadline = time.monotonic() + 25 * 60
         while time.monotonic() < deadline and not self.stopped.is_set():
             self.api.request_status(client, self.printer["serial"], self._sequence())
-            report = self._read_report(client, lambda r: r.get("command") == "push_status" and "result" not in r,
-                                       seconds=15)
+            report = self._poll_watch(client, lambda r: r.get("command") == "push_status" and "result" not in r,
+                                      deadline - time.monotonic())
+            if report is None:
+                continue
             filename, state = report.get("gcode_file"), report.get("gcode_state")
             if isinstance(filename, str) and marker in filename and isinstance(state, str):
                 changed = state.upper() != baseline["gcode_state"].upper()
@@ -552,7 +664,7 @@ class WindowsPrinterTransport:
                     self._event("watch", job_id=identifier, state="attention")
                     return
                 if changed and state.upper() in {"RUNNING", "FINISH"}:
-                    self._event("watch", job_id=identifier, state="printing")
+                    self._event("watch", job_id=identifier, state="printing" if state.upper() == "RUNNING" else "completed")
                     return
                 if state.upper() == "PREPARE":
                     self._event("watch", job_id=identifier, state="preparing")

@@ -148,13 +148,15 @@ struct StudioSetupRecoveryMarker: Codable, Equatable, Sendable {
 /// Generation leases ensure a newer Disconnect also wins after the UI yields.
 @MainActor enum StudioConnectionSettingsActions {
     struct ResumeIntent { let device: UUID?; let controller: UUID? }
-    static func check(device: StudioDeviceStore, controller: StudioControllerStore) async throws -> StudioPrinterConnectionAction.Outcome {
+    static func check(device: StudioDeviceStore, controller: StudioControllerStore,
+                      userInitiated: Bool = true) async throws -> StudioPrinterConnectionAction.Outcome {
         // Saved reconnect can recover lost transports so pending operations can be checked.
         // The reconnect action protects an existing session with work still in flight.
         guard !device.setupRecoveryRequired, !controller.setupRecoveryRequired else {
             throw device.setupRecoveryNeedsSupport || controller.setupRecoveryNeedsSupport ? StudioSetupError.recoveryUnreadable : .recoveryRequired
         }
-        return await StudioPrinterConnectionAction.reconnect(device: device, controller: controller)
+        return await StudioPrinterConnectionAction.reconnect(device: device, controller: controller,
+            recordUsage: userInitiated ? StudioUsageSharing.recordActivityEvent : nil)
     }
     static func changeRoute(device: StudioDeviceStore, controller: StudioControllerStore,
                             write: () throws -> Void) throws -> ResumeIntent {

@@ -37,6 +37,8 @@ import PrinterFileTransfer
     private struct File: Codable { let schema: Int; let records: [Record] }
     private(set) var records: [Record] = []
     private(set) var issue: String?
+    /// Only the transition made on this launch, never historical outcomes.
+    private(set) var interruptedPrint: (id: UUID, startedAt: Date)?
     private let url: URL?
     nonisolated static let unavailable = "Polyform Slicer couldn't read or save the stored-file print history. No new print will be sent."
     static var applicationURL: URL {
@@ -63,6 +65,7 @@ import PrinterFileTransfer
             var changed = false
             for index in records.indices where ["sending", "accepted"].contains(records[index].state)
                 && !records[index].dismissed {
+                interruptedPrint = (records[index].id, records[index].createdAt)
                 records[index].state = "uncertain"
                 records[index].detail = "Polyform Slicer closed before this print was checked. Check the printer; the command will not be sent again."
                 records[index].acknowledged = false

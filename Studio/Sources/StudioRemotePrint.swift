@@ -82,7 +82,7 @@ extension StudioRemotePrintLink {
         if let blocker = lan.admission_blocker { return .unavailable(StudioRemotePrintText.admissionIssue(blocker)) }
         switch lan.helper {
         case "ready": return .ready(controllerID: status.controller_id, sessionID: status.session_id)
-        case "credential_unavailable": return .unavailable("On your computer, open Studio Mac Print Sender and enter the printer's access code.")
+        case "credential_unavailable": return .unavailable("On your computer, open Polyform Slicer Companion and enter the printer's access code.")
         case "starting": return .unavailable("Your computer's printer link is starting.")
         default: return .unavailable("Your computer's printer link isn't running.")
         }
@@ -231,8 +231,8 @@ enum StudioRemotePrintText {
 
     static func routeTitle(_ route: StudioLANPrintJob.Route?, latencyMilliseconds: Int? = nil, hasMac: Bool) -> String {
         switch route {
-        // The same words whichever way the printer is reached.
-        case .direct, .viaMac: return "Connected"
+        case .direct: return "Direct · Local network"
+        case .viaMac: return "Via Companion"
         case nil: return "Not connected"
         }
     }
@@ -300,6 +300,12 @@ enum StudioRemotePrintText {
         case "go_expired": return "The go-ahead to start the print expired before it was used."
         case "go_rejected", "token_unavailable": return "Your computer's printer link didn't accept the go-ahead."
         case "send_failed": return "Your computer couldn't send the print command."
+        case "mapped_slot_empty", "no_mapped_filament":
+            return "The selected feeder is empty or its material is unknown. Check the loaded filament, then refresh."
+        case "printer_identity_unavailable", "feed_review_changed", "feed_review_required":
+            return "The printer, loaded filament or nozzle could not be verified. Refresh the printer and review the plate."
+        case "task_id_in_use":
+            return "The printer already reports this task ID. No start command was sent."
         case "invalid_mapping", "mapped_ams_missing":
             return "The AMS slots chosen for this print don't match what the printer reports."
         case "artifact_missing", "artifact_invalid", "artifact_unreadable":
@@ -323,15 +329,16 @@ enum StudioRemotePrintText {
         let base: String
         switch kind {
         case "certificate_rejected": base = "Your computer couldn't verify the printer's identity for the upload."
-        case "connection_failed", "session_not_resumed": base = "The printer didn't accept your computer's upload connection. Is Developer Mode on?"
+        case "session_not_resumed": base = "The printer did not confirm the protected data connection."
+        case "connection_failed": base = "Your computer could not open the printer's upload connection. Check LAN settings and network access."
         case "timeout": base = "The upload to the printer took too long."
-        case "remote_rejected", "protocol_rejected":
-            base = "The printer refused the upload. Check that a USB stick is inserted, has free space and isn't read-only."
+        case "protocol_rejected": base = "The printer rejected a file transfer command. Check firmware and LAN transfer compatibility."
+        case "remote_rejected": base = "The printer refused the upload. Check for writable printer storage with enough free space."
         case "package_changed", "integrity_mismatch": base = "The print file changed during the upload. Slice the plate again."
         case "cancelled": base = "The upload to the printer was stopped."
         case "busy": base = "The printer was already receiving another upload."
         default: base = "The upload to the printer failed."
         }
-        return partial ? base + " Part of the file may be left on the printer's USB stick." : base
+        return partial ? base + " Part of the file may be left on the printer's storage." : base
     }
 }

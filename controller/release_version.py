@@ -31,7 +31,7 @@ def mac_companion_info(relay_host):
         "CFBundleExecutable": "studio-printer-link",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version,
-        "CFBundleVersion": "26",
+        "CFBundleVersion": "29",
         "LSMinimumSystemVersion": "14.0",
         "StudioReleaseDisplayVersion": display,
         "StudioRelayHost": relay_host,
@@ -40,6 +40,26 @@ def mac_companion_info(relay_host):
             "Polyform Slicer Companion pairs with your iPhone or iPad and connects to your printer over your local network."
         ),
     }
+
+
+def validate_mac_release_info(info):
+    """Check the exact public metadata before creating any signed output."""
+    if not isinstance(info, dict):
+        raise ValueError("Expected a Companion Info.plist dictionary")
+    relay = info.get("StudioRelayHost")
+    if not isinstance(relay, str) or info != mac_companion_info(relay):
+        raise ValueError("Rebuild the Mac app with the current Companion metadata")
+    if relay.endswith((".test", ".invalid", ".localhost", ".example")) or any(
+        relay == domain or relay.endswith("." + domain)
+        for domain in ("example.org", "example.com", "example.net")
+    ):
+        raise ValueError("A test relay cannot be packaged for distribution")
+
+
+def mac_distribution_name(info):
+    """Keep the installed path intact until the sealed updater commits."""
+    validate_mac_release_info(info)
+    return f"{info['CFBundleName']} {info['CFBundleVersion']}.app"
 
 
 if __name__ == "__main__":

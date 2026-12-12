@@ -31,6 +31,32 @@ import SystemConfiguration
         CompanionAppLocation.check(bundle: Bundle.main.bundleURL, home: home, installedApp: privateJSON("installation.json")?["app"] as? String)
     }
 
+    var customerUpdate: CompanionCustomerUpdate? {
+        guard FreshCompanionSetup.available, placeVerdict() == .anotherCopy,
+              let path = privateJSON("installation.json")?["app"] as? String,
+              path.hasPrefix("/") else { return nil }
+        let current = URL(fileURLWithPath: path, isDirectory: true)
+        guard CompanionAppLocation.check(bundle: current, home: home, installedApp: path) == .ok else { return nil }
+        return CompanionCustomerUpdate(installed: current, candidate: Bundle.main.bundleURL) { arguments in
+            // Inspection and application validate both packages. The inner
+            // copier alone may take 900 s. Never kill an in-progress swap.
+            try await FreshCompanionSetup.runInstaller(arguments, request: Data(), seconds: nil)
+        }
+    }
+
+    func installedPayloadMatches() async -> Bool {
+        let app = Bundle.main.bundleURL
+        let helper = app.appendingPathComponent("Contents/MacOS/studio-printer-link").path
+        guard let record = privateJSON("installation.json"),
+              let seal = record["runtime_sha256"] as? String,
+              let files = record["files"] as? [String: Any],
+              let executable = files[helper] as? [String: Any],
+              let digest = executable["sha256"] as? String else { return false }
+        return await Task.detached(priority: .userInitiated) {
+            CompanionCustomerUpdate.matchesInstallation(app: app, runtimeSeal: seal, executableSeal: digest)
+        }.value
+    }
+
     func legacyCompanionPresent() -> Bool {
         // Presence only, as fresh_install.reject_legacy; nothing is opened. It blocks a first install only.
         guard !exists("installation.json") else { return false }
@@ -39,9 +65,19 @@ import SystemConfiguration
             .contains { var info = stat(); return lstat($0.path, &info) == 0 }
     }
 
+    static func needsRecovery(journal: [String: Any], phase: String, app: URL) -> Bool {
+        if phase != "committed" { return phase != "rolled_back" }
+        // A committed update may have been interrupted before archiving the old
+        // bundle. Only the installed app can finish this journaled operation.
+        guard journal["customer_install"] != nil, journal["app"] as? String == app.path else { return false }
+        let work = app.deletingLastPathComponent().appendingPathComponent(".studio-companion-update")
+        var info = stat()
+        return lstat(work.path, &info) == 0
+    }
+
     func installState() -> CompanionInstallState {
         if let journal = privateJSON("update.json", maximum: 1 << 26), let phase = journal["phase"] as? String,
-           !["committed", "rolled_back"].contains(phase) { return .updatePending }
+           Self.needsRecovery(journal: journal, phase: phase, app: Bundle.main.bundleURL) { return .updatePending }
         if exists("installation.json") {
             guard let context = privateJSON("Studio Companion Setup.json"), let printer = context["printer"] as? [String: Any],
                   let name = printer["name"] as? String, let host = printer["host"] as? String, let serial = printer["serial"] as? String,

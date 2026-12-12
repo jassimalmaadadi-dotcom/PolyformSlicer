@@ -119,6 +119,7 @@ def attach(service, selected, *, transport, ledgers=None):
         jobs = print_ledger(service.root / "lan-prints.sqlite3", transport, enabled=True,
                             artifact_lookup=service.lan_print_artifact, fence=print_fence,
                             mutation_fence=project_model_fence, wall=service.wall, clock=service.clock,
+                            feed_identity=lambda: service.lan_feed_identity(serial_sha256),
                             a1_version_printer_type=version_printer_type if version_print else None,
                             rack_printer_model=lambda: service.lan_rack_printer_model(serial_sha256),
                             rack_fence=lambda: service.lan_print_fence(serial_sha256), **identity)

@@ -1,13 +1,20 @@
 """In-place update of the single Companion app. Offline: fake runtime, services and copies."""
 import base64
+from contextlib import redirect_stdout
+from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
 import plistlib
 import shutil
+import sqlite3
+import sys
 import tempfile
+import time
 import types
 import unittest
+from unittest.mock import patch, Mock
 import uuid
 from controller import fresh_install as f
 from controller import fresh_update as u
@@ -222,6 +229,223 @@ class DefaultNameMigrationTests(UpdateFixture, unittest.TestCase):
         self.assertTrue(dest.is_dir())
         self.assertFalse(self.app.exists())
         self.assertEqual(json.loads((self.private/'installation.json').read_bytes())['app'], str(dest))
+
+
+class CustomerInstallTests(UpdateFixture, unittest.TestCase):
+    old_name = new_name = u.BRANDED_APP_NAME
+
+    def setUp(self):
+        super().setUp()
+        self.metadata(self.app, '28')
+        self.metadata(self.candidate, '29')
+        self.state = self.root/'state'
+        self.jobs = self.database('jobs', 'CREATE TABLE jobs(state TEXT)')
+        self.lan = self.database('lan-prints', 'CREATE TABLE lan_print_jobs(state TEXT, acknowledged INTEGER)')
+        self.relay()
+        self.status = {'ok': True, 'controller_id': json.loads(f.read_private(self.private/'controller.json'))['controller_id'],
+                       'companion_build': {'build_id': self.old_build}, 'printer': None,
+                       'unresolved_print_ids': [], 'lan_print': {'blocking_state': None}}
+        self.updater.activity = Mock(return_value=self.status)
+
+    def database(self, name, query):
+        path = self.state/(name+'.sqlite3')
+        db = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(db.close)
+        path.chmod(0o600)
+        db.execute(query)
+        return db
+
+    def metadata(self, app, version, **extra):
+        (app/'Contents/Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleVersion': version, 'CFBundleExecutable': 'studio-printer-link',
+            'CFBundleIdentifier': 'org.polyform.Studio.ControllerPrinterLink', 'StudioFreshSetupAvailable': True, **extra}))
+
+    def relay(self, **extra):
+        path = self.private/'connector-health.json'
+        path.write_bytes(f.canonical({'build_id': self.old_build, 'ready': False, 'pid': 101,
+                                      'updated': time.time(), **extra}))
+        path.chmod(0o600)
+
+    def review(self):
+        return self.updater.inspect_install(self.candidate)['plan_sha256']
+
+    def command(self, *args):
+        import pwd
+        output = io.StringIO()
+        with patch.object(pwd, 'getpwuid', return_value=types.SimpleNamespace(pw_dir=str(self.base))), \
+                patch.object(u, 'FreshUpdater', return_value=self.updater), patch.object(u, 'FreshServices', return_value=self.services), \
+                patch.object(sys, 'argv', ['controller.fresh_update', *map(str,args)]), redirect_stdout(output):
+            code = u.main()
+        return code, json.loads(output.getvalue())
+
+    def test_cli_review_is_read_only_and_reply_is_redacted(self):
+        def snapshot():
+            return {p.relative_to(self.base): p.read_bytes() if p.is_file() else None for p in self.base.rglob('*')}
+        original = snapshot()
+        with patch.object(u.http.client, 'HTTPSConnection', side_effect=AssertionError('network during review')):
+            status, reply = self.command('inspect-install', '--candidate', self.candidate)
+            self.assertEqual(status, 0)
+            self.assertEqual(reply, {'status':'reviewed','plan_sha256':self.review(),'installed_build':'28',
+                                     'new_build':'29','printer_actions':0})
+        self.assertEqual(snapshot(), original)
+        self.updater.activity.assert_not_called()
+        self.assertEqual(self.services.calls, [])
+        code, error = self.command('apply-install', '--candidate', self.candidate)
+        self.assertEqual((code, error), (1, {'status':'failed','error':'reviewed_plan_required','printer_actions':0}))
+        code, result = self.command('apply-install', '--candidate', self.candidate, '--expected-plan',reply['plan_sha256'])
+        self.assertEqual((code, result), (0, {**reply,'status':'committed'}))
+        self.assertEqual(self.helper_text(),b'helper new')
+        self.assertEqual({name:f.read_private(self.private/name) for name in self.kept},self.kept)
+
+    def test_metadata_is_numeric_increasing_and_bound_to_review(self):
+        seal = self.review()
+        for number,reason in [('28','newer_build_required'),('9','newer_build_required'),('029','install_metadata_invalid'),
+                              ('29.0','install_metadata_invalid'),(29,'install_metadata_invalid'),('30','plan_changed')]:
+            with self.subTest(number=number):
+                self.metadata(self.candidate, number)
+                with self.assertRaisesRegex(f.SetupError,reason): self.updater.apply_install(self.candidate,seal)
+        self.metadata(self.candidate, '29', CFBundleIdentifier='org.example.foreign')
+        with self.assertRaisesRegex(f.SetupError,'install_metadata_invalid'): self.review()
+        self.metadata(self.candidate, '29')
+        self.metadata(self.app, '27')
+        with self.assertRaisesRegex(f.SetupError,'plan_changed'): self.updater.apply_install(self.candidate,seal)
+        self.assertEqual(self.services.calls,[])
+        self.assert_untouched()
+
+    def test_installed_candidate_signature_and_same_team_rechecked(self):
+        seal = self.review()
+        def reject(path):
+            if Path(path) == self.candidate: raise f.SetupError('runtime_identity_changed')
+            return runtime(path)
+        self.updater.runtime = reject
+        with self.assertRaisesRegex(f.SetupError,'runtime_identity_changed'): self.updater.apply_install(self.candidate,seal)
+        self.updater.runtime = runtime
+        manifest = self.candidate/'Contents/Resources/FreshRuntime/manifest.json'
+        manifest.write_bytes(f.canonical({'team':'ZZZZZ99999','tag':'new'}))
+        with self.assertRaisesRegex(f.SetupError,'release_owner_mismatch'): self.review()
+        with self.assertRaisesRegex(f.SetupError,'separate_candidate_required'): self.updater.inspect_install(self.app)
+        self.assertEqual(self.services.calls,[])
+
+    def test_ledger_unavailable_and_relay_friction_fail_closed(self):
+        seal = self.review()
+        for change in ({'updated':time.time()-100},{'streams':-1},{'build_id':self.new_build}):
+            self.relay(**change)
+            with self.assertRaisesRegex(f.SetupError,'update_activity_unavailable'): self.review()
+        self.relay(streams=1)
+        with self.assertRaisesRegex(f.SetupError,'update_busy'): self.updater.apply_install(self.candidate,seal)
+        self.relay()
+        (self.state/'jobs.sqlite3').rename(self.state/'detached.sqlite3')
+        with self.assertRaisesRegex(f.SetupError,'update_activity_unavailable'): self.review()
+        self.assertEqual(self.services.calls,[])
+        self.assert_untouched()
+
+    def test_recheck_rejects_windows_or_operations_that_arrive_while_staging(self):
+        seal = self.review()
+        original = self.updater.copy
+        races = [('relay',lambda:self.relay(streams=1)),('submission',lambda:self.jobs.execute("INSERT INTO jobs VALUES ('accepted')")),
+                 ('print',lambda:self.lan.execute("INSERT INTO lan_print_jobs VALUES ('sent',0)")),
+                 ('window',lambda:self.open_windows.append(443))]
+        for kind, inject in races:
+            with self.subTest(kind=kind):
+                def copy(source, target):
+                    original(source, target); inject()
+                self.updater.copy = copy
+                with self.assertRaisesRegex(f.SetupError,'companion_window_open' if kind=='window' else 'update_busy'):
+                    self.updater.apply_install(self.candidate,seal)
+                self.assert_untouched()
+                self.assertEqual(self.services.calls,[])
+                self.relay(); self.open_windows.clear()
+                self.lan.execute('DELETE FROM lan_print_jobs'); self.jobs.execute('DELETE FROM jobs')
+
+    def test_relay_and_lan_history_do_not_disable_later_updates(self):
+        for state in ('uploading','sending','sent','unconfirmed','attention','uncertain'):
+            self.lan.execute('INSERT INTO lan_print_jobs VALUES (?,0)',(state,))
+            with self.assertRaisesRegex(f.SetupError,'update_busy'): self.review()
+            self.lan.execute('DELETE FROM lan_print_jobs')
+        self.lan.executemany('INSERT INTO lan_print_jobs VALUES (?,?)',
+                             [('printing',0),('completed',0),('unconfirmed',1)])
+        uploads = self.database('artifact-transfers', 'CREATE TABLE artifact_transfers(state TEXT)')
+        uploads.execute("INSERT INTO artifact_transfers VALUES ('uploading')")
+        with self.assertRaisesRegex(f.SetupError,'update_busy'): self.review()
+        uploads.execute("UPDATE artifact_transfers SET state='complete'")
+        incoming=self.state/'.incoming-test'
+        incoming.write_bytes(b'test')
+        with self.assertRaisesRegex(f.SetupError,'update_busy'): self.review()
+        incoming.unlink()
+        self.assertEqual(self.updater.apply_install(self.candidate,self.review())['status'],'committed')
+
+    def test_cached_status_is_queried_only_on_apply_and_rechecked_before_stop(self):
+        seal = self.review()
+        stamp=datetime.now(timezone.utc).isoformat()
+        for state,at,reason in [('printing',stamp,'update_busy'), ('preparing',stamp,'update_busy'),
+                                ('paused',stamp,'update_busy'), ('unknown',stamp,'update_activity_unavailable'),
+                                ('idle','2000-01-01T00:00:00Z','update_activity_unavailable')]:
+            with self.subTest(state=state):
+                self.updater.activity.side_effect=[self.status,{**self.status,'printer':{'state':state,'observed_at':at}}]
+                with self.assertRaisesRegex(f.SetupError,reason): self.updater.apply_install(self.candidate,seal)
+                self.assertEqual(self.services.calls,[])
+                self.assert_untouched()
+        self.updater.activity.side_effect=TimeoutError()
+        with self.assertRaisesRegex(f.SetupError,'update_activity_unavailable'): self.updater.apply_install(self.candidate,seal)
+
+    def test_local_status_pins_before_authorization_and_only_gets_loopback_status(self):
+        plan,_ = self.updater.inspect(self.candidate,install=True)
+        context, connection = Mock(), Mock()
+        peer=connection.sock.getpeercert
+        response=connection.getresponse.return_value
+        response.status=200;response.read.return_value=f.canonical(self.status)
+        with patch.object(u.ssl,'SSLContext',return_value=context),patch.object(u.http.client,'HTTPSConnection',return_value=connection) as make:
+            peer.return_value=b'different'
+            with self.assertRaisesRegex(f.SetupError,'update_activity_unavailable'):u.local_activity(plan)
+            connection.request.assert_not_called()
+            peer.return_value=b'synthetic-offline-DER'
+            self.assertEqual(u.local_activity(plan),self.status)
+            make.assert_called_with('127.0.0.1',9443,context=context,timeout=5)
+            self.assertEqual(connection.request.call_count,1)
+            self.assertEqual(connection.request.call_args.args,('GET','/v1/status'))
+
+    def test_two_successive_upgrades_keep_distinct_private_backups(self):
+        for number, tag in [('29','new'),('30','next')]:
+            if number=='30':
+                self.candidate=self.base/'next'/self.new_name
+                make_app(self.candidate,tag)
+                self.metadata(self.candidate,number)
+                self.relay(build_id=self.new_build)
+                self.status['companion_build']['build_id']=self.new_build
+            self.assertEqual(self.updater.apply_install(self.candidate,self.review())['new_build'],number)
+            admitted_manifest(self.private/'installation.json',runtime_factory=runtime)
+            self.assertFalse((self.app.parent/u.WORK).exists())
+        roots=list(self.app.parent.glob('.polyform-companion-backup-*'))
+        self.assertEqual(len(roots),2)
+        self.assertTrue(all(p.stat().st_mode & 0o777 == 0o700 and p.stat().st_dev==self.app.stat().st_dev for p in roots))
+        self.assertEqual({(p/'rollback/previous'/self.app.name/'Contents/MacOS/studio-printer-link').read_bytes() for p in roots},
+                         {b'helper old',b'helper new'})
+        self.assertEqual({name:f.read_private(self.private/name) for name in self.kept},self.kept)
+
+    def test_failed_rollback_is_not_reported_restored_and_recovery_is_repeatable(self):
+        seal=self.review()
+        self.services.unhealthy={self.new_build,self.old_build}
+        with self.assertRaisesRegex(f.SetupError,'rollback_incomplete'):self.updater.apply_install(self.candidate,seal)
+        with self.assertRaisesRegex(f.SetupError,'recovery_required'):self.review()
+        self.services.unhealthy.clear()
+        self.assertEqual(self.updater.recover(),'rolled_back')
+        self.assertEqual(self.updater.recover(),'rolled_back')
+        self.assert_untouched()
+        self.services.unhealthy={self.new_build}
+        with self.assertRaisesRegex(f.SetupError,'update_failed_previous_restored'):self.updater.apply_install(self.candidate,self.review())
+        self.assert_untouched()
+
+    def test_interrupted_archive_finalizes_without_reapplying(self):
+        with patch.object(u.tempfile,'mkdtemp',side_effect=OSError('synthetic failure')):
+            with self.assertRaisesRegex(f.SetupError,'backup_unavailable'):
+                self.updater.apply_install(self.candidate,self.review())
+        self.assertEqual(self.helper_text(),b'helper new')
+        calls=self.services.calls[:]
+        self.assertEqual(self.updater.recover(),'committed')
+        self.assertEqual(self.updater.recover(),'committed')
+        self.assertEqual(self.services.calls,calls)
+        self.assertFalse((self.app.parent/u.WORK).exists())
+        self.assertEqual(len(list(self.app.parent.glob('.polyform-companion-backup-*'))),1)
 
 
 if __name__ == '__main__': unittest.main()

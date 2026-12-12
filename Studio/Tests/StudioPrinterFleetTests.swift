@@ -219,6 +219,16 @@ import XCTest
         XCTAssertEqual(F.status(phase: .failed, snapshot: nil), "Not connected")
     }
 
+    func testDiscoveryRespectsSmallerSubnetsAndKeepsTheLocalSearchBound() {
+        let own: UInt32 = 0xC0A8_0182
+        let hosts = StudioPrinterFinder.neighbours(of: own, subnet: 0xFFFF_FFF8)
+        XCTAssertEqual(hosts, [129, 131, 132, 133, 134].map { "192.168.1.\($0)" })
+        XCTAssertTrue(StudioPrinterFinder.neighbours(of: own, subnet: 0xFFFF_FFFF).isEmpty)
+        XCTAssertTrue(StudioPrinterFinder.neighbours(of: own, subnet: 0xFFFF_0F00).isEmpty)
+        XCTAssertEqual(StudioPrinterFinder.neighbours(of: own, subnet: 0xFFFF_0000),
+                       StudioPrinterFinder.neighbours(of: own))
+    }
+
     // MARK: Finding printers when iOS asks first (14 Nov 2026)
 
     /// iOS's Local Network question is on screen during the first look: every hello is kept off

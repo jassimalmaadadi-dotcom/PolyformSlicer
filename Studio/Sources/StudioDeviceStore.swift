@@ -8,6 +8,12 @@ import PrinterFileTransfer
     struct TransportReceipt: Equatable, Sendable {
         let receivedAt: Date
         let receivedUptime: TimeInterval
+
+        /// A delayed callback captured before transfer completion cannot renew a review.
+        func arrived(after boundary: Self) -> Bool {
+            receivedUptime.isFinite && boundary.receivedUptime.isFinite &&
+                receivedUptime > boundary.receivedUptime && receivedAt >= boundary.receivedAt
+        }
     }
     /// Diagnostic facts from this message only. Neither identifiers nor a
     /// timestamp qualify task acceptance, operational freshness or completion.
@@ -112,6 +118,15 @@ import PrinterFileTransfer
 
     private var phoneAlert: StudioPhoneAlertEvidence?
     @Published private(set) var lastPhoneAlertAttempt: UUID?
+    /// Session IDs rotate on reconnect. Keep a separate, in-memory refusal
+    /// to repeat an attempted response until a full report proves a change.
+    /// No file names, credentials or previous command can be replayed.
+    private struct AttemptedWarning {
+        let job: String
+        let code: Int
+        let occurrence: UUID
+    }
+    private var attemptedWarnings: [String: AttemptedWarning] = [:]
     private var newestReduced: StudioPrinterSnapshot?
     /// Nonzero while a batch of transport events is being applied.
     private var reportBatchDepth = 0
@@ -292,7 +307,7 @@ import PrinterFileTransfer
         let now = uptime()
         if let last = lastNetworkRetry, now - last < 20 { return }
         lastNetworkRetry = now
-        _ = reconnectSavedConnection()
+        _ = reconnectSavedConnection(recordUsage: nil)
     }
     private var lastNetworkRetry: TimeInterval?
 
@@ -688,19 +703,31 @@ import PrinterFileTransfer
     var savedReconnectWouldReplaceSession: Bool { transport != nil && !statusIsFresh && !isBusy }
     func refuseElectiveConnectionChange() { setMessage(StudioSetupError.busy.localizedDescription) }
 
+    private var reconnectUsage: StudioReconnectUsage?
+    private func finishReconnectUsage(fresh: Bool) {
+        reconnectUsage?.finish(.printer, fresh: fresh)
+        reconnectUsage = nil
+    }
+
     @discardableResult
-    func reconnectSavedConnection() -> Bool {
-        guard !setupRecoveryRequired else { message = setupRecoveryError.localizedDescription; return false }
+    func reconnectSavedConnection(recordUsage: StudioUsageSharing.ActivityRecorder? = StudioUsageSharing.recordActivityEvent,
+                                  usage: StudioReconnectUsage? = nil) -> Bool {
+        guard !setupRecoveryRequired else {
+            usage?.finish(.printer, fresh: false)
+            message = setupRecoveryError.localizedDescription; return false
+        }
         guard let endpoint else { return false }
         if statusIsFresh || isBusy { return true }
         // A stale report is not a lost transport. Keep its pending reply and
         // other app work intact. Actual transport loss retires transport first,
         // so read-only recovery is still possible with unresolved job history.
         if savedReconnectWouldReplaceSession && (!canYieldAutomaticRoute || !automaticRouteChangeAllowed()) {
+            usage?.finish(.printer, fresh: false)
             refuseElectiveConnectionChange(); return false
         }
         return connect(name: endpoint.name, host: endpoint.host, serial: endpoint.serial,
-            accessCode: "", remember: activeAccessCode == nil ? true : rememberCode)
+            accessCode: "", remember: activeAccessCode == nil ? true : rememberCode,
+            usage: usage ?? StudioReconnectUsage(printer: true, companion: false, record: recordUsage))
     }
 
     /// Fresh model identity for the project setup UI, independent of AMS and nozzle reports.
@@ -758,6 +785,14 @@ import PrinterFileTransfer
         guard let current = try? rackPrintFeeds(for: review.printer), current.binding == review.binding,
               !review.feeds.isEmpty else { return false }
         return review.feeds.allSatisfy { current.feeds.contains($0) }
+    }
+
+    private(set) var printFullReceipt: TransportReceipt?
+    func printReviewBoundary() -> TransportReceipt { receiptClock() }
+    var verifiedExternalHolder: StudioPrinterSyncObservedInventory.ExternalHolder? {
+        guard mayReadPrintReviewInventory, let binding = currentH2CBinding,
+              let inventory = observedPrinterSyncInventory, inventory.binding == binding else { return nil }
+        return inventory.currentExternalHolder(now: .init(receivedAt: date(), receivedUptime: uptime()))
     }
 
     func printerSyncInventory(_ kind: StudioPrinterSyncKind, catalog: ProfileCatalogState? = nil) throws -> StudioPrinterSyncInventory {
@@ -850,6 +885,13 @@ import PrinterFileTransfer
     /// Printing stays home-network only (its file upload needs the LAN).
     var canSendControlCommands: Bool {
         statusIsFresh && transport != nil && endpoint != nil && activeAccessCode != nil
+    }
+
+    /// A stored-file start uses the current MQTT transport, even if a
+    /// computer was used to browse the storage or download the file.
+    var storedPrintRoute: StudioUsageSharing.Route {
+        guard let transport, transport.usesRemoteAccess == connectionUsesRemoteAccess else { return .unknown }
+        return transport.storedPrintRoute
     }
 
     /// What the local file upload needs, bound to this session: the printer's
@@ -972,7 +1014,10 @@ import PrinterFileTransfer
         }
         if let expectedAlert {
             try verifyPhoneAlert(expectedAlert)
+            guard let task = currentTaskIdentity else { throw StudioLANCommandError.identityMonitoring }
             lastPhoneAlertAttempt = expectedAlert.binding.occurrence
+            attemptedWarnings[task.printerSerialSHA256] = AttemptedWarning(job: expectedAlert.binding.jobID,
+                code: expectedAlert.binding.error, occurrence: expectedAlert.binding.occurrence)
         }
         commandSequence = commandSequence < 99_999_999 ? commandSequence + 1 : 30_000
         let sequence = String(commandSequence)
@@ -1193,9 +1238,18 @@ import PrinterFileTransfer
                                    snapshot: StudioPrinterSnapshot, received: TransportReceipt) {
         guard let task = taskTracker.task, let jobID = task.jobID,
               ["RUNNING", "PAUSE", "PREPARE"].contains(task.state), snapshot.state == task.state,
-              let error = snapshot.printError, StudioPrinterErrorCode.isActive(error),
               ["O1C", "O1C2", "O1C2-V2"].contains(snapshot.printerModel ?? ""),
+              snapshot.productName == nil || snapshot.productName == "Bambu Lab H2C",
               endpoint?.serial.uppercased().hasPrefix(StudioHMSDictionary.deviceType) == true else {
+            phoneAlert = nil; return
+        }
+        if report?.messageKind == .full, report?[.jobID] == jobID,
+           report?[.gcodeFile] == task.filename, report?[.state] == task.state,
+           let code = raw["print_error"]?.integer, let attempted = attemptedWarnings[task.printerSerialSHA256],
+           code == 0 || (StudioPrinterErrorCode.isActive(code) && (code != attempted.code || jobID != attempted.job)) {
+            attemptedWarnings[task.printerSerialSHA256] = nil
+        }
+        guard let error = snapshot.printError, StudioPrinterErrorCode.isActive(error) else {
             phoneAlert = nil; return
         }
         let same = phoneAlert.map { $0.binding.task == task.fingerprint && $0.binding.error == error
@@ -1206,8 +1260,10 @@ import PrinterFileTransfer
               report?[.gcodeFile] == task.filename, report?[.state] == task.state else {
             phoneAlert = nil; return
         }
+        let attempted = attemptedWarnings[task.printerSerialSHA256]?.occurrence
+        if let attempted, lastPhoneAlertAttempt != attempted { lastPhoneAlertAttempt = attempted }
         let binding = StudioPhoneAlertBinding(session: generation, task: task.fingerprint, jobID: jobID,
-                                              error: error, occurrence: phoneAlert?.binding.occurrence ?? UUID())
+                                              error: error, occurrence: attempted ?? phoneAlert?.binding.occurrence ?? UUID())
         phoneAlert = .init(binding: binding, receivedUptime: received.receivedUptime,
                            state: task.state, jobAttribute: snapshot.jobAttribute, hms: snapshot.hms)
     }
@@ -1217,6 +1273,7 @@ import PrinterFileTransfer
               let task = currentTaskIdentity, phoneAlert.binding.session == generation,
               phoneAlert.binding.task == task.fingerprint, phoneAlert.state == task.state,
               newestReduced?.printError == phoneAlert.binding.error,
+              newestReduced?.productName == nil || newestReduced?.productName == "Bambu Lab H2C",
               (0..<15).contains(uptime() - phoneAlert.receivedUptime) else { return nil }
         return phoneAlert
     }
@@ -1348,7 +1405,7 @@ import PrinterFileTransfer
     }
     func resumeSetupRouteChange(generation expected: UUID) {
         guard generation == expected, resumeRequested, !setupRecoveryRequired else { return }
-        _ = reconnectSavedConnection()
+        _ = reconnectSavedConnection(recordUsage: nil)
     }
 
     @discardableResult
@@ -1393,8 +1450,12 @@ import PrinterFileTransfer
         })
     }
 
-    func connect(name: String, host: String, serial: String, accessCode: String, remember: Bool) -> Bool {
-        guard !setupRecoveryRequired else { message = setupRecoveryError.localizedDescription; return false }
+    func connect(name: String, host: String, serial: String, accessCode: String, remember: Bool,
+                 usage: StudioReconnectUsage? = nil) -> Bool {
+        guard !setupRecoveryRequired else {
+            usage?.finish(.printer, fresh: false)
+            message = setupRecoveryError.localizedDescription; return false
+        }
         let serial = serial.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
@@ -1412,21 +1473,24 @@ import PrinterFileTransfer
             if endpoint == selected, let shown = displaySnapshot, let date = displayLastReportDate {
                 last = RetainedDisplay(endpoint: selected, snapshot: shown, date: date)
             } else { last = nil }
-            start(selected, accessCode: code, remember: remember)
+            start(selected, accessCode: code, remember: remember, usage: usage)
             retainedDisplay = last
             attemptedSavedConnection = true
             return true
         } catch {
+            usage?.finish(.printer, fresh: false)
             setMessage(error.localizedDescription)
             return false
         }
     }
 
-    private func start(_ selected: StudioPrinterEndpoint, accessCode: String, remember: Bool, recovering: Bool = false, credentialRecovery: SavedCredentialRecovery? = nil) {
+    private func start(_ selected: StudioPrinterEndpoint, accessCode: String, remember: Bool, recovering: Bool = false,
+                       credentialRecovery: SavedCredentialRecovery? = nil, usage: StudioReconnectUsage? = nil) {
         // On a confirmed loss, the previous non-local route gets a chance immediately
         // even if the new Wi-Fi happens to use the same subnet as the printer.
         let resumeRemote = fastPhoneRecoveryIsActive() && recovering && phase == .reconnecting && connectionUsesRemoteAccess
         invalidateTransport()
+        reconnectUsage = usage
         if let recovery = credentialRecovery, recovery.endpoint == selected {
             savedCredentialRecovery = .init(endpoint: selected, generation: generation,
                 route: recovery.route, rejectedLocalPeer: recovery.rejectedLocalPeer)
@@ -1773,6 +1837,7 @@ import PrinterFileTransfer
         // Receipt freshness, task identity and command replies are independent.
         if let update = result.update {
             if result.acceptedStatusUpdate, result.h2cEvent?.report?.kind == .full, let endpoint {
+                if h2cReceiptAccepted { printFullReceipt = receipt }
                 transport?.observeFullPrinterModel(update.snapshot.printerModel, serial: endpoint.serial, receivedUptime: receipt.receivedUptime)
             }
             if h2cReceiptAccepted && (result.acceptedStatusUpdate || report.isVersionReply) { observePrinterIdentity(update.snapshot) }
@@ -1861,6 +1926,9 @@ import PrinterFileTransfer
             staleStatusRecovery = nil
             let newlyConnected = phase != .connected
             setPhase(.connected)
+            if reconnectUsage != nil, statusIsFresh, h2cReceiptAccepted, result.h2cEvent?.report?.kind == .full {
+                finishReconnectUsage(fresh: true)
+            }
             if newlyConnected, h2cReceiptAccepted, result.h2cEvent?.report?.kind == .full {
                 StudioUsageMilestones.shared.record(connectionUsesRemoteAccess ? .companionConnection : .localConnection,
                                                    startedAt: receipt.receivedAt)
@@ -1934,7 +2002,7 @@ import PrinterFileTransfer
         if let lastStatusUptime, phase == .connected, uptime() - lastStatusUptime > 30 {
             phase = .stale; connectedSince = nil
         } else if phase == .awaitingStatus, let subscribedUptime, uptime() - subscribedUptime > 30 {
-            reconnectAfterInterruption("Connected. Waiting for the printer's status…")
+            reconnectAfterInterruption("Printer signed in but no current status arrived. Reconnecting…")
         }
         if phase == .stale { recoverStaleRemoteStatus() }
         if phase == .connected, let connectedSince, uptime() - connectedSince >= 60 {
@@ -1966,11 +2034,13 @@ import PrinterFileTransfer
             break
         case .waitingForReport(let deadline):
             guard uptime() >= deadline, canYieldAutomaticRoute, automaticRouteChangeAllowed() else { return }
-            reconnectAfterInterruption("Connected. Waiting for the printer's status…")
+            reconnectAfterInterruption("Printer signed in but no current status arrived. Reconnecting…")
         }
     }
 
     private func reconnectAfterInterruption(_ reason: String) {
+        // Count the first failed user-initiated attempt, never automatic backoff.
+        finishReconnectUsage(fresh: false)
         if peerRejectionRequiresRemote && connectionUsesRemoteAccess {
             fail(reason); return
         }
@@ -2044,6 +2114,7 @@ import PrinterFileTransfer
     }
 
     private func fail(_ reason: String) {
+        finishReconnectUsage(fresh: false)
         invalidateTransport(); setPhase(.failed); setMessage(reason)
         peerRejectionRequiresRemote = false
         resumeRequested = false; activeAccessCode = nil; acceptedSubscription = false
@@ -2243,6 +2314,8 @@ import PrinterFileTransfer
     }
 
     private func invalidateTransport() {
+        // Cancellation, backgrounding and replacement are not connection failures.
+        reconnectUsage = nil
         savedCredentialRecovery = nil
         revokeIdentityDeleteLeases()
         printerIdentity = .monitoring

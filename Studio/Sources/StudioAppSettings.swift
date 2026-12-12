@@ -25,7 +25,7 @@ struct StudioAboutNoticeButton: View {
 
 struct StudioPrivacyPolicyLink: View {
     var body: some View {
-        if let privacyPolicy = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/codex/app-store-1.1.0/PRIVACY.md") {
+        if let privacyPolicy = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/v1.1.3-beta.12474/PRIVACY.md") {
             Link("Privacy policy", destination: privacyPolicy)
                 .accessibilityIdentifier("app.settings.privacy-policy")
         }
@@ -39,7 +39,7 @@ private struct StudioAboutNotice: ViewModifier {
     func body(content: Content) -> some View {
         content.alert("About Polyform Slicer", isPresented: $isPresented) {
             Button("Download source code") {
-                if let source = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.2-beta.12473/Polyform-Slicer-iOS-1.1.2-124.73-source.tar.gz") {
+                if let source = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-beta.12474/Polyform-Slicer-iOS-1.1.3-124.74-source.tar.gz") {
                     openURL(source)
                 }
             }
@@ -163,7 +163,8 @@ struct StudioAppSettings: View {
                         .accessibilityIdentifier("backup.settings.link")
                 } header: { StudioFormHeader("Projects") }
                 StudioUsageSettingsSection()
-                StudioFeedbackSection()
+                StudioUsageSharingSection()
+                StudioFeedbackSection(printerCode: device.statusIsFresh ? device.snapshot?.printError : nil)
                 Section {
                     LabeledContent("Version", value: StudioBuildInfo.label)
                     StudioAboutNoticeButton()

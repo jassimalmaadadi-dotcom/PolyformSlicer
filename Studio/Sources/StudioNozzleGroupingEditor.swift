@@ -98,6 +98,8 @@ import UIKit
 struct StudioNozzleGroupingEditor: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var device: StudioDeviceStore
+    var showUSBFirst = false
+    @State private var reviewedCustom: ProfileSelection?
     @StateObject private var estimator = StudioNozzleGroupingEstimator()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -152,11 +154,12 @@ struct StudioNozzleGroupingEditor: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: StudioSpace.x16) {
-                    modeSection
+                    if !showUSBFirst { modeSection }
                     let offlineContext = Self.context(model: model, hotends: .init())
                     if StudioNozzleGrouping.supportsX2DUSBAMS(offlineContext) {
-                        StudioX2DUSBAMSPanel(model: model, context: offlineContext)
+                        StudioX2DUSBAMSPanel(model: model, context: offlineContext, openInitially: showUSBFirst)
                     }
+                    if showUSBFirst { modeSection }
                     if let message {
                         StudioInlineStatus(message.text, tone: message.failure ? .failure : .info, identifier: "grouping.message") {
                             self.message = nil
@@ -191,6 +194,20 @@ struct StudioNozzleGroupingEditor: View {
         }
         .presentationSizing(.page)
         .presentationBackground(StudioColor.surface)
+        .alert("Review X2D hotends", isPresented: Binding(
+            get: { reviewedCustom != nil }, set: { if !$0 { reviewedCustom = nil } }
+        ), presenting: reviewedCustom) { proposed in
+            Button("Apply Custom") {
+                apply(done: "Custom grouping applied. Slice again to check the selected hotends.") {
+                    guard model.selection.filamentMapMode.isAutomatic,
+                          StudioNozzleGrouping.switching(to: .custom, context: context) == proposed else { return nil }
+                    return proposed
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { proposed in
+            Text(x2dReview(proposed))
+        }
         .tint(StudioColor.textPrimary)
         .onAppear { estimator.begin(with: model.selection); estimator.refresh(model) }
         .onDisappear { estimator.stop(model) }
@@ -256,8 +273,37 @@ struct StudioNozzleGroupingEditor: View {
         .studioDisabledReason(reason)
     }
 
+    private func x2dReview(_ proposed: ProfileSelection) -> String {
+        var review = context
+        review.selection = proposed
+        return StudioNozzleGrouping.filaments(review).map { row in
+            let side = row.side == 1 ? "Left (main)" : "Right (auxiliary)"
+            return "\(row.number) · \(row.name) → \(side)"
+        }.joined(separator: "\n") + "\n\nCheck that the filament source feeds each selected hotend."
+    }
+
     private func choose(_ mode: StudioFilamentMappingMode) {
         guard mode != model.selection.filamentMapMode else { return }
+        if mode == .custom, model.selection.filamentMapMode.isAutomatic,
+           StudioNozzleGrouping.supportsX2DUSBAMS(context) {
+            // Auto can estimate a hotend for which a material variant wasn't
+            // saved. Review the authored map, not an unverified estimate.
+            let proposed = StudioNozzleGrouping.switching(to: .custom, context: context)
+            for index in proposed.filaments.indices {
+                guard proposed.filamentMap.indices.contains(index), proposed.filamentVolumeMap.indices.contains(index),
+                      (1...2).contains(proposed.filamentMap[index]) else {
+                    message = ("Choose a hotend for filament \(index + 1).", true)
+                    return
+                }
+                if let issue = StudioNozzleGrouping.moveIssue(index, to: proposed.filamentMap[index],
+                        flow: proposed.filamentVolumeMap[index], context: context) {
+                    message = (issue, true)
+                    return
+                }
+            }
+            reviewedCustom = proposed
+            return
+        }
         if mode == .convenience {
             guard case .success(let value) = inventory else { return }
             let payload = StudioNozzleGrouping.machineFilaments(value.slots, catalog: model.catalog)
@@ -591,6 +637,7 @@ extension StudioNozzleGroupingEditor {
 private struct StudioX2DUSBAMSPanel: View {
     @ObservedObject var model: StudioModel
     let context: StudioNozzleGrouping.Context
+    let openInitially: Bool
     @State private var expanded = false
     @State private var draft = StudioNozzleGrouping.X2DUSBAMS(serialized: nil)
     @State private var route: Int?
@@ -600,21 +647,23 @@ private struct StudioX2DUSBAMSPanel: View {
     @State private var message: String?
     @State private var failed = false
 
-    private var suggestedRoute: Int {
-        let sides = (1...2).filter { draft.hasAMS(on: $0) }
-        return sides.count == 1 ? sides[0] : 0
-    }
-
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: StudioSpace.x12) {
                 Text("Enter the AMS units connected directly to each X2D hotend. You can do this without pairing the printer.")
                     .studioFont(.body)
+                if draft.declaration == .invalid {
+                    Text("The saved AMS counts are incomplete or invalid. Check both hotends before replacing them.")
+                    Button("Enter new counts") { draft = .init(serialized: nil) }
+                        .accessibilityIdentifier("grouping.usbAMS.repair")
+                }
                 counts(for: 0, title: "Left (main)")
+                    .disabled(draft.declaration == .invalid)
                 counts(for: 1, title: "Right (auxiliary)")
+                    .disabled(draft.declaration == .invalid)
                 if draft.hasAMS(on: 1) || draft.hasAMS(on: 2) {
                     Picker("Filament routing for this plate", selection: Binding(get: {
-                        route.flatMap { $0 == 0 || draft.hasAMS(on: $0) ? $0 : nil } ?? suggestedRoute
+                        route.flatMap { draft.hasAMS(on: $0) ? $0 : nil } ?? 0
                     }, set: { route = $0 })) {
                         Text("Keep current grouping").tag(0)
                         if draft.hasAMS(on: 1) { Text("All filaments to left AMS").tag(1) }
@@ -630,6 +679,7 @@ private struct StudioX2DUSBAMSPanel: View {
                     }
                 }
                 Button("Apply AMS setup") { apply() }
+                    .disabled(draft.declaration == .invalid)
                     .buttonStyle(.studioSecondary)
                     .accessibilityIdentifier("grouping.usbAMS.apply")
             }
@@ -640,6 +690,7 @@ private struct StudioX2DUSBAMSPanel: View {
                 .studioFont(.sectionTitle)
                 .accessibilityIdentifier("grouping.usbAMS")
         }
+        .onAppear { if openInitially { expanded = true } }
         .onChange(of: expanded) { _, opened in if opened { resetDraft() } }
         .onChange(of: model.profileRevision) { _, _ in if expanded && !applying { resetDraft() } }
         .onChange(of: model.plateLayout.active) { _, _ in if expanded && !applying { resetDraft() } }
@@ -668,7 +719,7 @@ private struct StudioX2DUSBAMSPanel: View {
 
     private func apply() {
         guard !applying, let editingRevision else { return }
-        let selected = route.flatMap { $0 == 0 || draft.hasAMS(on: $0) ? $0 : nil } ?? suggestedRoute
+        let selected = route.flatMap { draft.hasAMS(on: $0) ? $0 : nil } ?? 0
         do {
             let proposed = try StudioNozzleGrouping.routingForX2DUSBAMS(
                 on: selected == 0 ? nil : selected, setup: draft, context: context)

@@ -7,6 +7,27 @@ enum StudioPhoneTab: String, Hashable, CaseIterable {
     case printer, files, tools
 }
 
+/// Receiving a document never imports it into phone storage or starts the
+/// slicer. Inspect only the file extension to explain the iPad workflow.
+enum StudioPhoneFileHandoff: String, Identifiable {
+    case project, preview
+    var id: Self { self }
+
+    init?(url: URL) {
+        guard url.isFileURL, let kind = StudioImportFile.kind(of: url) else { return nil }
+        if kind == .slicedProject || kind == .gcode { self = .preview }
+        else if kind.isModel { self = .project }
+        else { return nil }
+    }
+
+    var guidance: String {
+        switch self {
+        case .project: return "On iPad, open Projects, tap Import Project and choose the model in Files. Your original file is unchanged."
+        case .preview: return "On iPad, open a project and choose Open G-code from the project menu. Select this file to preview the toolpaths. Your original file is unchanged."
+        }
+    }
+}
+
 /// The picked tab, as a reference: closures handed to the printer screen (is it showing?
 /// open Files) read the current tab, not the one from when they were made.
 @MainActor final class StudioPhoneTabs: ObservableObject {
@@ -35,6 +56,7 @@ struct StudioPhoneRoot: View {
     let scenePhase: ScenePhase
     @StateObject private var tabs = StudioPhoneTabs()
     @State private var showsUnavailablePrinter = false
+    @State private var fileHandoff: StudioPhoneFileHandoff?
     @AppStorage(StudioAppearance.storageKey) private var appearance = StudioAppearance.dark.rawValue
 
     var body: some View {
@@ -58,6 +80,9 @@ struct StudioPhoneRoot: View {
         }
         .tint(StudioColor.accentText)
         .printAlertsDeniedNotice(alerts)
+        .modifier(StudioUsageInvitation(
+            ready: tabs.tab == .printer && fileHandoff == nil && !showsUnavailablePrinter,
+            controller: controller, additionalCheck: { true }))
         .environment(\.studioPrinterFleet, fleet)
         .environment(\.studioSpools, spools)
         .environment(\.studioSpoolLedger, spoolLedger)
@@ -80,6 +105,12 @@ struct StudioPhoneRoot: View {
             }
             fleet.pick(target)
             tabs.tab = .printer
+        }
+        .onOpenURL { url in
+            if let document = StudioPhoneFileHandoff(url: url) { fileHandoff = document }
+        }
+        .alert(item: $fileHandoff) { document in
+            Alert(title: Text("Open this file on iPad"), message: Text(document.guidance), dismissButton: .default(Text("OK")))
         }
         .alert("Printer unavailable", isPresented: $showsUnavailablePrinter) {
             Button("OK", role: .cancel) {}
@@ -351,7 +382,8 @@ private struct StudioPhoneSettingsPage: View {
                     .accessibilityIdentifier("app.settings.spools")
             } header: { StudioFormHeader("Filament") }
             StudioUsageSettingsSection()
-            StudioFeedbackSection()
+            StudioUsageSharingSection()
+            StudioFeedbackSection(printerCode: fleet.picked.statusIsFresh ? fleet.picked.snapshot?.printError : nil)
             Section {
                 LabeledContent("Version", value: StudioBuildInfo.label)
                     .accessibilityIdentifier("app.settings.version")

@@ -524,12 +524,21 @@ extension StudioDevicePresentation {
 
     static let printerModeFootnote = "The printer's reports don't say which mode it is in, so Polyform Slicer shows Unknown rather than guessing."
 
-    /// What each H2C network mode means for Studio (help card).
-    static var modeHelp: [(title: String, text: String)] { [
-        ("LAN only + Developer Mode", "Polyform Slicer works fully on this " + StudioDeviceWord.name + ": status, controls, filament and printing. The camera also needs LAN Only Liveview on that page."),
-        ("LAN only (Developer Mode off)", "Polyform Slicer may see the printer's status, but the printer refuses controls and prints from Polyform Slicer."),
-        ("Cloud mode", "The printer talks to Bambu's cloud and refuses Polyform Slicer's controls and prints."),
-        ("How to switch", "On the printer's screen open Settings, then LAN Only (on a P1 it's under WLAN). Turn on LAN Only Mode, then Developer Mode. The printer drops its connection for a moment; Polyform Slicer reconnects by itself."),
+    static func lanSettingsLocation(code: String?) -> String {
+        switch code {
+        case "C11", "C12": return "Open Settings, then WLAN, on the printer."
+        case "N1", "N2S": return "Look for LAN Only on the third page of the printer’s Settings."
+        case let code? where exactModelName(code: code) != nil:
+            return "Look for LAN Only in the printer’s Settings."
+        default: return "Check the printer’s network settings for LAN Only or WLAN."
+        }
+    }
+
+    static func modeHelp(code: String?) -> [(title: String, text: String)] { [
+        ("Before switching", "LAN Only disconnects Bambu cloud services. Leave it off if you rely on cloud access."),
+        ("Local connection", lanSettingsLocation(code: code) + " Use the eight-character access code shown on the printer."),
+        ("Controls and camera", "Availability depends on the printer and its firmware. Enable Developer Mode if required for local control. Check LAN Only Liveview if your printer offers it."),
+        ("Non-local connection", "Pair a Mac or Windows PC on the printer’s network using its six-digit Companion code.")
     ] }
 
     static let modeChangedText = "The printer's connection dropped. If you just changed its mode (LAN only or Developer Mode), that's expected. Polyform Slicer reconnects automatically."

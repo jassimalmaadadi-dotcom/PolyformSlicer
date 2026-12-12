@@ -115,7 +115,7 @@ final class WatchTests: XCTestCase {
         XCTAssertTrue(h.events("watch").isEmpty, "FINISH unchanged since the publish proves nothing yet")
         h.report(["gcode_state": "PREPARE"])
         h.report(["gcode_state": "FINISH"])
-        XCTAssertEqual(h.events("watch").map { $0["state"] as? String }, ["preparing", "printing"],
+        XCTAssertEqual(h.events("watch").map { $0["state"] as? String }, ["preparing", "completed"],
                        "After it left idle for our file, FINISH is this job's")
 
         let failed: [String: Any] = ["gcode_state": "FAILED", "gcode_file": "old.gcode.3mf", "subtask_name": "Benchy",
@@ -131,7 +131,7 @@ final class WatchTests: XCTestCase {
         let idle = try sent(after: ["gcode_state": "IDLE", "gcode_file": "old.gcode.3mf", "print_error": 0,
                                     "ams": Harness.loadedAMS])
         idle.report(["gcode_state": "FINISH", "gcode_file": Fixture.printerFile])
-        XCTAssertEqual(idle.events("watch").map { $0["state"] as? String }, ["printing"],
+        XCTAssertEqual(idle.events("watch").map { $0["state"] as? String }, ["completed"],
                        "IDLE at publish, FINISH of our file after it: a short print that ran")
     }
 
@@ -184,7 +184,7 @@ final class WatchTests: XCTestCase {
         report.apply(["gcode_state": "FINISH"], at: 3)
         XCTAssertFalse(PrintWatch.stateMoved(report, after: 1, baseline: baseline))
         XCTAssertEqual(verdict(after: 1), PrintWatch.Verdict.none, "Unchanged since the publish")
-        XCTAssertEqual(verdict(after: 1, moved: true), PrintWatch.Verdict.printing, "After it moved, FINISH of our file")
+        XCTAssertEqual(verdict(after: 1, moved: true), PrintWatch.Verdict.completed, "After it moved, FINISH of our file")
         report.apply(["gcode_state": "RUNNING"], at: 4)
         XCTAssertTrue(PrintWatch.stateMoved(report, after: 3, baseline: baseline))
         XCTAssertFalse(PrintWatch.stateMoved(report, after: 4, baseline: baseline))

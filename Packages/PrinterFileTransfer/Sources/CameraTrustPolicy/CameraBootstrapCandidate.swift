@@ -94,6 +94,16 @@ public struct CameraBootstrapCandidate {
     /// and public API cannot replace the production anchor set.
     static func makeCandidate(sourceDER: [Data], selection: CameraSelection,
                               anchors: [SecCertificate], at instant: CameraPolicyInstant) throws -> Self {
+        let (profile, expires) = try validatedProfile(sourceDER: sourceDER, selection: selection,
+                                                      anchors: anchors, at: instant)
+        return Self(sourceSPKI: profile.spkiDER, selection: selection, created: instant, sourceExpires: expires)
+    }
+
+    // Full native verification always precedes profile checks. The FTPS-only
+    // issuer pin is never supplied by the camera candidate path.
+    static func validatedProfile(sourceDER: [Data], selection: CameraSelection,
+                                 anchors: [SecCertificate], at instant: CameraPolicyInstant,
+                                 ftpsV1Issuer: String? = nil) throws -> (CameraCertificateProfile.Leaf, Date) {
         guard instant.monotonic.isFinite, instant.monotonic >= 0,
               instant.wall.timeIntervalSince1970.isFinite else { throw CameraPolicyError.invalidClock }
         guard !sourceDER.isEmpty, sourceDER.count <= 16, !anchors.isEmpty else { throw CameraPolicyError.sourceChainRejected }
@@ -118,8 +128,8 @@ public struct CameraBootstrapCandidate {
               let leaf = chain.first, SecCertificateCopyData(leaf) as Data == sourceDER[0] else {
             throw CameraPolicyError.sourceChainRejected
         }
-        let (profile, expires) = try CameraCertificateProfile.evaluatedSourceChain(chain, serial: selection.serial, at: instant.wall)
-        return Self(sourceSPKI: profile.spkiDER, selection: selection, created: instant, sourceExpires: expires)
+        return try CameraCertificateProfile.evaluatedSourceChain(chain, serial: selection.serial, at: instant.wall,
+                                                                  ftpsV1Issuer: ftpsV1Issuer)
     }
 
     public mutating func invalidate() { active = false }

@@ -4,6 +4,10 @@ import Foundation
 /// What the screen's buttons do. The renderer itself holds no state.
 @MainActor struct CompanionScreenActions {
     var quit: () -> Void = {}
+    var showApplications: () -> Void = {}
+    var installUpdate: () -> Void = {}
+    var recheckUpdate: () -> Void = {}
+    var revealUpdated: () -> Void = {}
     var openSettings: () -> Void = {}
     var showCode: () -> Void = {}
     var pairADevice: () -> Void = {}
@@ -15,6 +19,7 @@ import Foundation
     var detailsExpanded = false
     var toggleDetails: () -> Void = {}
     var done: () -> Void = {}
+    var viewConnections: () -> Void = {}
     var keepAwake: (Bool) -> Void = { _ in }
 }
 
@@ -28,6 +33,14 @@ import Foundation
         } else {
             super.keyDown(with: event)
         }
+    }
+}
+
+/// A static NSTextField derives its value from the displayed string even after
+/// setAccessibilityValue. Read leading zeros as separate digits for VoiceOver.
+@MainActor private final class CompanionCodeDigits: NSTextField {
+    override func accessibilityValue() -> String? {
+        stringValue.filter(\.isNumber).map(String.init).joined(separator: " ")
     }
 }
 
@@ -123,7 +136,7 @@ import Foundation
             return view
         }
         func digits(_ text: String) -> NSTextField {
-            let field = NSTextField(labelWithString: text)
+            let field = CompanionCodeDigits(labelWithString: text)
             let font = NSFont.monospacedDigitSystemFont(ofSize: 38, weight: .semibold)
             field.alignment = .center
             field.attributedStringValue = NSAttributedString(string: text, attributes: [.kern: 2, .font: font])
@@ -131,7 +144,7 @@ import Foundation
             return field
         }
 
-        func deviceRows(_ connection: (CompanionMobileDevice) -> CompanionServiceStatus.DeviceRow) -> NSStackView {
+        func deviceRows(firstSetup: Bool = false, _ connection: (CompanionMobileDevice) -> CompanionServiceStatus.DeviceRow) -> NSStackView {
             let devices = NSStackView()
             devices.orientation = .vertical; devices.alignment = .leading; devices.spacing = 8
             for device in CompanionMobileDevice.allCases {
@@ -157,7 +170,9 @@ import Foundation
                 row.widthAnchor.constraint(equalToConstant: 372).isActive = true
                 row.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
                 if state == .notPaired {
-                    let pair = button(device.pairTitle, id: "companion.pair" + device.rawValue) { actions.pairMobile(device) }
+                    let title = firstSetup ? device.rawValue + " steps" : device.pairTitle
+                    let pair = button(title, id: "companion.pair" + device.rawValue) { actions.pairMobile(device) }
+                    if firstSetup { pair.setAccessibilityHelp("Show instructions for this device using the same pairing code.") }
                     pair.controlSize = .regular
                     row.addArrangedSubview(pair)
                 }
@@ -171,20 +186,29 @@ import Foundation
         switch screen {
         case .wrongPlace, .anotherCopy, .olderCompanion:
             let text = screen == .wrongPlace ? CompanionWords.wrongPlace : screen == .anotherCopy ? CompanionWords.anotherCopy : CompanionWords.olderCompanion
-            views = [symbol("folder", size: 30, color: .secondaryLabelColor), label(text, size: 15, id: "companion.message"),
-                     button(CompanionWords.quit, primary: true, id: "companion.quit", actions.quit)]
+            views = [symbol("folder", size: 30, color: .secondaryLabelColor), label(text, size: 15, id: "companion.message")]
+            if screen == .wrongPlace {
+                views.append(button("Open Applications", primary: true, id: "companion.openApplications", actions.showApplications))
+            }
+            views.append(button(CompanionWords.quit, primary: screen != .wrongPlace, link: screen == .wrongPlace,
+                                id: "companion.quit", actions.quit))
         case let .gettingReady(problem):
             views = [spinner(), label(CompanionWords.gettingReady, size: 17, weight: .medium, id: "companion.message")]
             if let problem {
                 views.append(label(problem == .offline ? CompanionWords.offline : CompanionWords.relayBusy, size: 13,
                                    color: .secondaryLabelColor, id: "companion.detail"))
+                views.append(label(CompanionWords.localOnly, size: 13, id: "companion.localOnly"))
             }
         case let .code(model):
             views = codeViews(model, label: label, digits: digits, symbol: symbol, spinner: spinner, button: button, actions: actions)
             if (model.device != nil || actions.pairingAnotherDevice) && model.line != .claimed {
-                footer = button(CompanionWords.cancel, link: true, id: "companion.cancelPairing", actions.cancelDevicePairing)
+                let back = button(model.firstSetup ? "Back to devices" : CompanionWords.cancel,
+                                  link: true, id: "companion.cancelPairing", actions.cancelDevicePairing)
+                back.keyEquivalent = "\u{1b}"
+                back.keyEquivalentModifierMask = []
+                footer = back
             } else if model.firstSetup && model.digits != nil {
-                footer = deviceRows { _ in .notPaired }
+                footer = deviceRows(firstSetup: true) { _ in .notPaired }
             }
         case .settingUp, .signingOut:
             views = [spinner(),
@@ -192,16 +216,23 @@ import Foundation
                            size: 17, weight: .medium, id: "companion.message"),
                      label(CompanionWords.keepOpen, size: 13, color: .secondaryLabelColor, id: "companion.detail")]
         case let .done(awayReady, receiptConfirmed):
-            views = [symbol("checkmark.circle.fill", size: 36, color: .systemGreen),
+            views = [symbol(receiptConfirmed ? "checkmark.circle.fill" : "questionmark.circle", size: 36,
+                            color: receiptConfirmed ? .systemGreen : .secondaryLabelColor),
                      label(receiptConfirmed ? CompanionWords.allSet : "Setup sent", size: 22, weight: .semibold, id: "companion.message"),
                      label(receiptConfirmed ? (awayReady ? CompanionWords.worksEverywhere : CompanionWords.worksAtHome)
                                             : "Open Polyform Slicer on your device to check that it saved the setup.", size: 13, id: "companion.detail"),
-                     label(CompanionWords.keepOn, size: 11, color: .secondaryLabelColor)]
-            if !awayReady { views.append(label(CompanionWords.awayLater, size: 11, color: .secondaryLabelColor, id: "companion.awayLater")) }
+                     label(CompanionWords.keepOn, size: 12, color: .secondaryLabelColor)]
+            if !awayReady { views.append(label(CompanionWords.awayLater, size: 13, weight: .medium, id: "companion.awayLater")) }
             views.append(label(CompanionWords.backgroundService, size: 13, id: "companion.backgroundService"))
             views.append(label(CompanionWords.reopenStatus, size: 12, color: .secondaryLabelColor, id: "companion.reopenStatus"))
-            views.append(button(CompanionWords.finishSetup, primary: true, id: "companion.done", actions.done))
-            footer = button(CompanionWords.pairADevice, link: true, id: "companion.pairAnIPad", actions.pairADevice)
+            views.append(button(receiptConfirmed ? CompanionWords.finishSetup : "Close", primary: true,
+                                id: "companion.done", actions.done))
+            let shortcuts = NSStackView(views: [
+                button("View connections", link: true, id: "companion.viewConnections", actions.viewConnections),
+                button(CompanionWords.pairADevice, link: true, id: "companion.pairAnIPad", actions.pairADevice)
+            ])
+            shortcuts.spacing = 24
+            footer = shortcuts
         case let .ready(model):
             let target = Target(actions.toggleDetails); keep.append(target)
             let disclosure = CompanionDetailsButton(title: CompanionWords.connectionDetails, target: target, action: #selector(Target.fire))
@@ -220,24 +251,52 @@ import Foundation
             views = [label(CompanionWords.deviceConnections, size: 20, weight: .semibold, id: "companion.message"),
                      deviceRows(model.status.row(for:))]
             if !hasPairButton { views.append(pairAnother) }
-            views.append(contentsOf: [separator, disclosure])
+            views.append(separator)
+            let relay = model.status.relay
+            let value = relay == .connected ? CompanionWords.serviceReady : relay == .disconnected
+                ? CompanionWords.serviceNotReady : CompanionWords.unconfirmed
+            let name = label(CompanionWords.nonLocalService, size: 13, weight: .medium)
+            let state = label(value, size: 13, color: .secondaryLabelColor, id: "companion.nonLocalAccess")
+            state.setAccessibilityLabel(CompanionWords.nonLocalService)
+            state.setAccessibilityValue(value)
+            let refresh = button(CompanionWords.checkStatus, link: true, id: "companion.refreshStatus", actions.refreshStatus)
+            refresh.keyEquivalent = "r"
+            refresh.keyEquivalentModifierMask = [.command]
+            refresh.toolTip = "Check connections again (⌘R)"
+            let service = NSStackView(views: [name, NSView(), state])
+            service.spacing = 6
+            service.widthAnchor.constraint(equalToConstant: 372).isActive = true
             if actions.detailsExpanded {
                 let panel = FleetPanel(model: model, maximumHeight: max(70, min(maximumHeight, 720) - 334))
-                let relay = model.status.relay
-                let value = relay == .connected ? CompanionWords.serviceReady : relay == .disconnected
-                    ? CompanionWords.serviceNotReady : CompanionWords.unconfirmed
-                let name = label(CompanionWords.nonLocalService, size: 12, weight: .medium)
-                let state = label(value, size: 12, color: .secondaryLabelColor, id: "companion.nonLocalAccess")
-                state.setAccessibilityLabel(CompanionWords.nonLocalService)
-                state.setAccessibilityValue(value)
-                let refresh = button(CompanionWords.checkStatus, link: true, id: "companion.refreshStatus", actions.refreshStatus)
-                let service = NSStackView(views: [name, state, NSView(), refresh])
-                service.spacing = 6
-                service.widthAnchor.constraint(equalToConstant: 372).isActive = true
-                views.append(contentsOf: [panel, service])
+                views.append(panel)
                 if hasPairButton { views.append(pairAnother) }
                 root.setFrameSize(NSSize(width: size.width, height: max(size.height, panel.visibleHeight + 334)))
+            } else {
+                let summary = model.printerOverview
+                let title = NSTextField(labelWithString: summary.name)
+                title.font = .systemFont(ofSize: 13, weight: .medium)
+                title.lineBreakMode = .byTruncatingMiddle
+                title.setAccessibilityIdentifier("companion.printerOverview")
+                title.toolTip = summary.name
+                title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                let status = NSTextField(labelWithString: summary.state)
+                status.font = .systemFont(ofSize: 13)
+                status.textColor = .secondaryLabelColor
+                status.setAccessibilityIdentifier("companion.printerOverviewState")
+                status.setAccessibilityLabel(summary.name + " status")
+                status.setAccessibilityValue(summary.state)
+                status.setContentCompressionResistancePriority(.required, for: .horizontal)
+                let printer = NSStackView(views: [title, NSView(), status])
+                printer.widthAnchor.constraint(equalToConstant: 372).isActive = true
+                views.append(printer)
             }
+            views.append(service)
+            if !actions.detailsExpanded, let advice = model.connectionAdvice {
+                views.append(label(advice, size: 13, color: .secondaryLabelColor, id: "companion.connectionAdvice"))
+            }
+            let controls = NSStackView(views: [disclosure, NSView(), refresh])
+            controls.widthAnchor.constraint(equalToConstant: 372).isActive = true
+            views.append(controls)
             let check = CompanionBrandButton(checkboxWithTitle: CompanionWords.keepAwake, target: nil, action: nil)
             check.rendersCheckbox = true; check.focusRingType = .exterior
             check.state = model.keepAwake ? .on : .off; check.font = .systemFont(ofSize: 12)
@@ -245,6 +304,42 @@ import Foundation
             check.target = toggle; check.action = #selector(Target.fire)
             check.setAccessibilityIdentifier("companion.keepAwake")
             footer = check
+        case let .upgrade(state):
+            func heading(_ text: String) -> NSTextField {
+                label(text, size: 20, weight: .semibold, id: "companion.message")
+            }
+            func guidance(_ text: String) -> NSTextField {
+                label(text, size: 14, color: .secondaryLabelColor, id: "companion.detail")
+            }
+            let quit = button("Quit This Copy", id: "companion.quit", actions.quit)
+            quit.keyEquivalent = "\u{1b}"
+            quit.keyEquivalentModifierMask = []
+            switch state {
+            case .checking:
+                views = [spinner(), heading("Checking both copies…"), guidance("Your installed Companion will stay in place while we check the update."), quit]
+            case let .review(previous, next):
+                // No default Return action on an operation that stops services.
+                views = [heading("Update Companion to build \(next)?"),
+                         guidance("Build \(previous) is installed. Close its window and finish printing first. The update briefly pauses connections, keeps your printers and pairings, and saves the previous app for recovery."),
+                         button("Install Update", id: "companion.installUpdate", actions.installUpdate), quit]
+            case .applying:
+                views = [spinner(), heading("Updating Companion…"),
+                         guidance("Keep this window open. Companion will check the updated services and restore the previous copy if startup fails.")]
+            case let .installed(build):
+                views = [symbol("checkmark.circle.fill", size: 34, color: CompanionBrand.connectedText),
+                         heading("Build \(build) is installed"),
+                         guidance("The services restarted. Open the updated app at its original location. You can remove only the separate update copy after you quit it."),
+                         button("Show Updated App", primary: true, id: "companion.revealUpdated", actions.revealUpdated), quit]
+            case let .problem(problem):
+                views = [heading("Check your Companion update"), guidance(problem.message)]
+                if ![.notNewer, .recovery, .archive, .untrusted, .incomplete].contains(problem) {
+                    views.append(button("Check Again", id: "companion.recheckUpdate", actions.recheckUpdate))
+                }
+                views.append(quit)
+            case .replaced:
+                views = [heading("Restore your previous Companion"),
+                         guidance("This copy does not match the saved installation. Restore the exact original app at this location, then open the new copy separately in Applications. Keep your saved setup. Contact support if the original is missing."), quit]
+            }
         case .finishingUpdate:
             views = [spinner(), label(CompanionWords.finishingUpdate, size: 17, weight: .medium, id: "companion.message")]
         case .updateNeedsAttention:
@@ -292,12 +387,39 @@ import Foundation
             case .pairAgain: title = CompanionWords.pairAgain
             default: title = CompanionWords.pairHeading
             }
-            let heading = label(model.device?.pairTitle ?? title, 22, .semibold, .labelColor, "companion.message")
-            let message = model.device?.pairingInstructions ?? CompanionWords.typeCode
-            let instructions = label(message, 14, .regular, .secondaryLabelColor, "companion.detail")
-            var views: [NSView] = [heading, digits(model.digits ?? "––– –––"), instructions]
-            views.append(label(CompanionWords.sameWiFi, 12, .regular, .secondaryLabelColor, nil))
-            if model.firstSetup { views.append(label(CompanionWords.allowPrompt, 12, .regular, .secondaryLabelColor, nil)) }
+            let heading = label(model.line == .pair ? model.device?.pairTitle ?? title : title,
+                                22, .semibold, .labelColor, "companion.message")
+            let message = model.device?.pairingInstructions ?? "Open Polyform Slicer. " + CompanionWords.awayPath
+            let code = digits(model.digits ?? "––– –––")
+            var views: [NSView] = [heading]
+            if let computerName = model.computerName {
+                let name = NSTextField(labelWithString: computerName)
+                name.font = .systemFont(ofSize: 14, weight: .semibold)
+                name.lineBreakMode = .byTruncatingMiddle
+                name.widthAnchor.constraint(lessThanOrEqualToConstant: 372).isActive = true
+                name.toolTip = computerName
+                name.setAccessibilityIdentifier("companion.computerName")
+                name.setAccessibilityLabel("Mac to select")
+                name.setAccessibilityValue(computerName)
+                let offer = NSStackView(views: [name, code])
+                offer.orientation = .vertical
+                offer.alignment = .centerX
+                offer.spacing = 3
+                views.append(offer)
+            } else {
+                views.append(code)
+            }
+            if let recovery = model.recovery {
+                views.append(label(recovery, 13, .medium, .labelColor, "companion.recovery"))
+            }
+            views.append(label(message, 14, .regular, .labelColor, "companion.detail"))
+            let printerStep = model.firstSetup && model.recovery == nil ? CompanionWords.firstPrinter + "\n" : ""
+            views.append(label(printerStep + CompanionWords.enterCode, 13, .regular, .labelColor, "companion.codeInstructions"))
+            views.append(label(CompanionWords.sameWiFi, 12, .regular, .secondaryLabelColor, "companion.sameNetwork"))
+            if model.firstSetup && model.recovery == nil {
+                let help = model.device == nil ? CompanionWords.localOnly : CompanionWords.allowPrompt
+                views.append(label(help, 12, .regular, .secondaryLabelColor, "companion.setupHint"))
+            }
             return views
         }
     }
@@ -307,19 +429,31 @@ import Foundation
         let icon = CompanionHeaderMark.bundled()
         let title = NSTextField(labelWithString: CompanionWords.appName); title.font = .systemFont(ofSize: 15, weight: .semibold)
         let header = NSStackView(views: [icon, title]); header.orientation = .horizontal; header.spacing = 10; header.alignment = .centerY
-        let column = NSStackView(views: views); column.orientation = .vertical; column.alignment = .centerX; column.spacing = expanded ? 10 : 14
+        let column = NSStackView(views: views); column.orientation = .vertical; column.alignment = .centerX
+        column.spacing = expanded || views.count >= 6 ? 10 : 14
         for view in [header, column] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
         var constraints = [icon.widthAnchor.constraint(equalToConstant: 30), icon.heightAnchor.constraint(equalToConstant: 30),
                            header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
                            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
                            column.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-                           expanded ? column.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 18)
-                                    : column.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: 14),
                            column.widthAnchor.constraint(lessThanOrEqualToConstant: 400)]
         if let footer {
             footer.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(footer)
             constraints += [footer.centerXAnchor.constraint(equalTo: root.centerXAnchor),
                             footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20)]
+        }
+        if expanded {
+            constraints.append(column.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 18))
+        } else {
+            // Centre in the available space. The two device rows need more room
+            // than the single row of shortcuts after pairing.
+            let body = NSLayoutGuide()
+            root.addLayoutGuide(body)
+            constraints += [body.topAnchor.constraint(equalTo: header.bottomAnchor),
+                            body.bottomAnchor.constraint(equalTo: footer?.topAnchor ?? root.bottomAnchor),
+                            body.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                            body.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                            column.centerYAnchor.constraint(equalTo: body.centerYAnchor)]
         }
         NSLayoutConstraint.activate(constraints)
     }
@@ -479,6 +613,7 @@ import Foundation
     private let flow: CompanionSetupFlow
     private var content: NSView?
     private var detailsExpanded = false
+    private var pairingReturnID: String?
     static let statusRefreshInterval: TimeInterval = 3
     private var statusTimer: Timer?
     private var activeObserver: NSObjectProtocol?
@@ -534,14 +669,29 @@ import Foundation
         let oldHeading = (content?.descendant("companion.message") as? NSTextField)?.stringValue
         if let old = content { CompanionScreenView.release(old) }
         var actions = CompanionScreenActions()
-        actions.quit = { [weak self] in self?.window?.close() }
+        actions.quit = { [weak self] in self?.quit() }
+        actions.installUpdate = { [weak self] in self?.flow.installReviewedUpdate() }
+        actions.recheckUpdate = { [weak self] in self?.flow.checkUpdateAgain() }
+        actions.revealUpdated = { [weak self] in
+            guard let self, let location = flow.updatedLocation else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([location])
+        }
+        window.standardWindowButton(.closeButton)?.isEnabled = !flow.installingUpdate
         actions.done = { [weak self] in self?.window?.close() }
+        actions.viewConnections = { [weak self] in Task { await self?.flow.viewConnections() } }
+        actions.showApplications = { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications", isDirectory: true)) }
         actions.openSettings = {
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") { NSWorkspace.shared.open(url) }
         }
         actions.showCode = { [weak self] in self?.flow.showACode() }
-        actions.pairADevice = { [weak self] in self?.flow.pairADevice() }
-        actions.pairMobile = { [weak self] device in self?.flow.pairADevice(device) }
+        actions.pairADevice = { [weak self] in
+            self?.pairingReturnID = "companion.pairAnother"
+            self?.flow.pairADevice()
+        }
+        actions.pairMobile = { [weak self] device in
+            self?.pairingReturnID = "companion.pair" + device.rawValue
+            self?.flow.pairADevice(device)
+        }
         actions.pairingAnotherDevice = flow.pairingAnotherDevice
         actions.cancelDevicePairing = { [weak self] in self?.flow.cancelDevicePairing() }
         actions.detailsExpanded = detailsExpanded
@@ -553,9 +703,12 @@ import Foundation
         actions.retrySetup = { [weak self] in self?.flow.retrySetup() }
         actions.refreshStatus = { [weak self] in
             Task {
-                guard let self, let button = self.content?.descendant("companion.refreshStatus") as? NSButton else { return }
-                button.isEnabled = false
-                defer { button.isEnabled = true }
+                guard let self, let button = self.content?.descendant("companion.refreshStatus") as? NSButton,
+                      button.title == CompanionWords.checkStatus else { return }
+                // Disabling a focused NSButton moves keyboard focus away before
+                // the status refresh can restore it. The flow coalesces requests.
+                button.title = "Checking…"
+                defer { button.title = CompanionWords.checkStatus }
                 await self.flow.refreshStatus()
             }
         }
@@ -580,8 +733,24 @@ import Foundation
                 NSRect(origin: oldScroll, size: scroll.contentView.bounds.size)).origin)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
-        if let focusedID {
-            let next = view.descendant(focusedID) ?? view.descendant("companion.connectionDetails")
+        // The offer may disappear while returning from pairing. Prefer the
+        // originating control, then the disclosure if that device connected.
+        var focus = focusedID
+        switch screen {
+        case .done:
+            pairingReturnID = nil
+        case .ready:
+            focus = pairingReturnID ?? focus
+            pairingReturnID = nil
+        case .code where view.descendant("companion.cancelPairing") != nil:
+            if focus.flatMap(view.descendant) == nil { focus = "companion.cancelPairing" }
+        case .code(let model) where model.firstSetup && model.digits != nil:
+            focus = pairingReturnID ?? focus
+            pairingReturnID = nil
+        default: break
+        }
+        if let focus {
+            let next = view.descendant(focus) ?? view.descendant("companion.connectionDetails")
             if let next, next.acceptsFirstResponder { window.makeFirstResponder(next) }
         }
         if let message = view.descendant("companion.message") as? NSTextField, message.stringValue != oldHeading {
@@ -595,7 +764,14 @@ import Foundation
         flow.close(); NSApplication.shared.stopModal()
     }
 
-    @objc private func quit() { window?.close() }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { !flow.installingUpdate }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        flow.installingUpdate ? .terminateCancel : .terminateNow
+    }
+    @objc private func quit() {
+        guard !flow.installingUpdate else { return }
+        window?.close()
+    }
     static var windowTitle: String {
         releaseDisplayVersion.map { "\(CompanionWords.appName) \($0)" } ?? CompanionWords.appName
     }
@@ -609,11 +785,17 @@ import Foundation
         options[.applicationVersion] = Self.releaseDisplayVersion
         NSApplication.shared.orderFrontStandardAboutPanel(options)
     }
-    @objc private func signOutAll() {
+    static func signOutConfirmation() -> NSAlert {
         let alert = NSAlert()
         alert.messageText = CompanionWords.signOutTitle; alert.informativeText = CompanionWords.signOutMessage
-        alert.addButton(withTitle: CompanionWords.signOut); alert.addButton(withTitle: CompanionWords.cancel)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        alert.addButton(withTitle: CompanionWords.cancel)
+        let signOut = alert.addButton(withTitle: CompanionWords.signOut)
+        signOut.hasDestructiveAction = true
+        signOut.keyEquivalent = ""
+        return alert
+    }
+    @objc private func signOutAll() {
+        guard Self.signOutConfirmation().runModal() == .alertSecondButtonReturn else { return }
         Task { [weak self] in
             guard let self, !(await self.flow.signOutAll()), let window = self.window, window.isVisible else { return }
             let result = NSAlert()

@@ -18,7 +18,8 @@ from test_print_acceptance import SuccessfulPrintWorker
 class PrintReviewTests(test_controller.ControllerFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.artifact, _ = self.upload()
+        self.archive_bytes = test_controller.package()
+        self.artifact, _ = self.upload(self.archive_bytes)
         self.ready()
         self.observation = context("synthetic-printer", self.clock.wall_time, self.binding(self.artifact))
         self.publish()
@@ -121,7 +122,10 @@ class PrintReviewTests(test_controller.ControllerFixture, unittest.TestCase):
         self.assertNotEqual(other["sha256"], self.artifact["sha256"])
         params = {"plate_index": 1, "artifact_sha256": other["sha256"], "artifact_byte_count": other["byte_count"], "project_revision": 72}
         self.assertCode("print_review_binding_mismatch", lambda: self.review(artifact_id=other["artifact_id"], parameters=params))
-        same_bytes, _ = self.upload()
+        # ZIP timestamps vary. Only the upload ID should differ here.
+        same_bytes, _ = self.upload(self.archive_bytes)
+        self.assertNotEqual(same_bytes["artifact_id"], self.artifact["artifact_id"])
+        self.assertEqual(same_bytes["sha256"], self.artifact["sha256"])
         self.assertCode("print_review_binding_mismatch", lambda: self.review(artifact_id=same_bytes["artifact_id"]))
         params = {**self.review_body()["parameters"], "project_revision": 72}
         self.assertCode("print_review_binding_mismatch", lambda: self.review(parameters=params))
@@ -171,7 +175,9 @@ class PrintReviewTests(test_controller.ControllerFixture, unittest.TestCase):
         value = json.loads(self.intent(review))
         value["parameters"]["project_revision"] += 1
         self.assertCode("print_review_binding_mismatch", lambda: self.service.submit(json.dumps(value).encode()))
-        other, _ = self.upload()
+        other, _ = self.upload(self.archive_bytes)
+        self.assertNotEqual(other["artifact_id"], self.artifact["artifact_id"])
+        self.assertEqual(other["sha256"], self.artifact["sha256"])
         self.assertCode("print_review_binding_mismatch", lambda: self.service.submit(self.intent(review, artifact_id=other["artifact_id"])))
         for key, wrong in (("artifact_sha256", "1" * 64), ("artifact_byte_count", self.artifact["byte_count"] + 1), ("plate_index", 2)):
             value = json.loads(self.intent(review))

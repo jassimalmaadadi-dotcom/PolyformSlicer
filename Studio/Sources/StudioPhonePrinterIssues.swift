@@ -21,7 +21,7 @@ enum StudioPhoneIssuePage: String, Identifiable {
     static func message(device: StudioDeviceStore, noticeCount: Int) -> String? {
         if let snapshot = device.displaySnapshot,
            let error = StudioPrinterErrorPresentation(printError: snapshot.printError,
-                dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel)) {
+                dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)) {
             return error.message
         }
         guard noticeCount > 0 else { return nil }
@@ -237,11 +237,15 @@ private struct StudioPhoneWarningCard: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let snapshot = device.snapshot,
                let model = StudioPrinterErrorPresentation(printError: snapshot.printError,
-                    dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel)) {
+                    dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)) {
                 VStack(alignment: .leading, spacing: StudioSpace.x8) {
                     Label(model.level.title + " · " + model.display, systemImage: "exclamationmark.triangle")
                         .studioFont(.sectionTitle).accessibilityIdentifier("errors.code")
                     Text(model.message).studioFont(.body)
+                    if let hint = model.hint {
+                        Text(hint).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                        StudioCopyPrinterCode(code: model.display)
+                    }
                     if model.actions.contains(.viewLiveview) {
                         Button("Show camera") { open(.liveView) }.buttonStyle(.bordered)
                             .accessibilityIdentifier("errors.showCamera")
@@ -249,7 +253,7 @@ private struct StudioPhoneWarningCard: View {
                     if model.actions.contains(.okRack), snapshot.nozzlesReported {
                         Button("Show hotends") { open(.hotendRack) }.buttonStyle(.bordered)
                     }
-                    if let evidence = device.currentPhoneAlert, evidence.binding.error == model.code,
+                    if case .text = model.lookup, let evidence = device.currentPhoneAlert, evidence.binding.error == model.code,
                        !device.phoneAlertResponses.isEmpty {
                         ForEach(device.phoneAlertResponses) { response in
                             Button(response.title, role: response == .stop ? .destructive : nil) {
@@ -302,7 +306,11 @@ private struct StudioPhoneWarningCard: View {
                 feedback = "Printer acknowledged the response. Check the reported print status."
             } catch {
                 guard !Task.isCancelled, isSelected() else { return }
-                feedback = error.localizedDescription
+                if let command = error as? StudioFilamentCommandError, case .refused = command {
+                    feedback = "The printer rejected this response. Check its screen for the current warning."
+                } else {
+                    feedback = error.localizedDescription
+                }
             }
         }
     }

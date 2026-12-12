@@ -34,7 +34,7 @@ enum StudioStorageCommand {
     static let downloadLimit: Int64 = PrinterStorageClient.defaultDownloadLimit
     static let unavailableText = "Printer storage is unavailable. Check the printer connection or Polyform Slicer Companion on your computer."
     static let deleteMessage = "This can't be undone."
-    static func deleteTitle(_ name: String) -> String { "Delete \(name) from the USB stick?" }
+    static func deleteTitle(_ name: String) -> String { "Delete \(name) from printer storage?" }
     static func deleteConfirmationMessage(printerName: String?) -> String {
         guard let printerName else { return deleteMessage }
         return "Printer: \(printerName). \(deleteMessage)"
@@ -123,7 +123,7 @@ enum StudioStorageError: LocalizedError, Equatable {
     case notFound, exists
     var errorDescription: String? {
         switch self {
-        case .notFound: return "That item is no longer on the USB stick."
+        case .notFound: return "That item is no longer on printer storage."
         case .exists: return "The download destination already exists."
         }
     }
@@ -630,7 +630,17 @@ struct StudioStoragePrintPlan {
     /// button can become available. Do not make that review unreachable.
     var canReview: Bool { problems.allSatisfy { $0 == Self.hotendText } }
 
-    static let inFolderText = "Print from storage isn't available yet for files in folders. Polyform Slicer only starts files at the top of the USB stick, the place it has confirmed the printer accepts."
+    /// Project printing and starting a file already on printer storage have
+    /// independent capabilities. Unknown identity must never imply H2C.
+    static func storageStartHint(model: String?) -> String? {
+        guard let model, !model.isEmpty else {
+            return "Waiting for the printer model. You can still download the file."
+        }
+        guard model != "Bambu Lab H2C" else { return nil }
+        return "Only H2C can start stored files from this app. To print on this printer, open the editable project on iPad, slice the plate and choose Print."
+    }
+
+    static let inFolderText = "Print from storage isn't available yet for files in folders. Polyform Slicer only starts files in the root folder of printer storage."
     static let hotendText = "Ask the printer to assign compatible hotends for this stored plate."
     static let noGcodeText = "This file has no G-code. Slice it and export it again."
 
@@ -717,7 +727,7 @@ struct StudioStoragePrintPlan {
 }
 
 struct StudioStoragePrintJob: Equatable, Identifiable {
-    enum State: String, Equatable { case sending, accepted, printing, attention, failed, notSent, uncertain }
+    enum State: String, Equatable { case sending, accepted, printing, completed, attention, failed, notSent, uncertain }
     let id: UUID
     let path: PrinterStoragePath
     let fileName: String
@@ -732,6 +742,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
         switch state {
         case .sending: return "Starting \(fileName), plate \(plateIndex)…"
         case .accepted: return "The printer accepted \(fileName), plate \(plateIndex)"
+        case .completed: return "The printer reported \(fileName) finished"
         case .printing: return "Printing was confirmed for \(fileName)"
         case .attention: return "The printer reported an issue with \(fileName)"
         case .failed: return "The print didn't start"
@@ -786,6 +797,8 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
     @Published private(set) var downloads: [PrinterStoragePath: Download] = [:]
     @Published private(set) var notice: Notice?
     @Published private(set) var printJob: StudioStoragePrintJob?
+    private let usage: any StudioPrintUsageRecording
+    private var pendingPrintUsage: (id: UUID, startedAt: Date, route: StudioUsageSharing.Route)?
     @Published private(set) var printHistoryIssue: String?
     /// The stored file being checked against the reviewed copy before a print.
     @Published private(set) var verifying: Transfer?
@@ -858,11 +871,16 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
          availability: @escaping @MainActor (StudioDeviceStore) -> Bool = StudioStorageStore.defaultAvailability,
          ledgerBlock: @escaping @MainActor () -> String? = StudioStorageStore.lanPrintLedgerBlock,
          downloadsRoot: URL = FileManager.default.temporaryDirectory.appendingPathComponent("StudioStorage", isDirectory: true),
-         historyURL: URL? = nil) {
+         historyURL: URL? = nil, usage: any StudioPrintUsageRecording = StudioUsageSharing.shared) {
+        self.usage = usage
         self.makeBrowser = makeBrowser; self.availability = availability; self.ledgerBlock = ledgerBlock
         self.downloadsRoot = downloadsRoot
         printHistory = StudioStoragePrintHistory(url: historyURL)
         printJob = printHistory.restoredJob; printHistoryIssue = printHistory.issue
+        if usage.enabled, printHistoryIssue == nil, let interrupted = printHistory.interruptedPrint {
+            // The file browser binding cannot prove the MQTT transport.
+            usage.printOutcome(.printUnconfirmed, route: .unknown, jobKey: interrupted.id.uuidString, startedAt: interrupted.startedAt)
+        }
         // Downloads are session copies for sharing; earlier launches' copies go.
         try? FileManager.default.removeItem(at: downloadsRoot)
     }
@@ -1329,7 +1347,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
     }
 
     static func batchSummary(deleted: Int, of total: Int) -> String {
-        if deleted == total { return total == 1 ? "Deleted 1 file from the USB stick." : "Deleted \(total) files from the USB stick." }
+        if deleted == total { return total == 1 ? "Deleted 1 file from printer storage." : "Deleted \(total) files from printer storage." }
         return "Deleted \(deleted) of \(total) files."
     }
 
@@ -1350,7 +1368,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
         let stillListed = listing?.contains { $0.path == item.path }
         if stillListed == false {
             discardDownload(item.path)
-            notice = Notice(text: "Deleted \(item.name) from the USB stick.", isError: false, isSuccessfulDeletion: true)
+            notice = Notice(text: "Deleted \(item.name) from printer storage.", isError: false, isSuccessfulDeletion: true)
         } else if let error {
             notice = Notice(text: StudioStorageText.deleteFailure(error, name: item.name), isError: true)
         } else if stillListed == true {
@@ -1468,7 +1486,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
         }, current: { self.hotendReview(item, plate: plate, device: device, filaments: plan.filaments) })
     }
 
-    static let changedText = "The file on the USB stick changed since it was downloaded. Download it again to review it."
+    static let changedText = "The file on printer storage changed since it was downloaded. Download it again to review it."
 
     /// Whether the reviewed copy can still stand for the file on the stick.
     private func fileProblem(_ path: PrinterStoragePath) -> String? {
@@ -1510,7 +1528,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
             return nil
         } catch {
             if Self.isCancellation(error) || Task.isCancelled { return "Print canceled. Nothing was sent to the printer." }
-            return "Polyform Slicer couldn't confirm the file on the USB stick, so nothing was sent. " +
+            return "Polyform Slicer couldn't confirm the file on printer storage, so nothing was sent. " +
                 StudioStorageText.transferFailure(error, name: path.name ?? "")
         }
     }
@@ -1523,6 +1541,8 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
     func startPrint(_ item: StudioStorageItem, plateIndex: Int, choices: [Int: String], device: StudioDeviceStore,
                     hotends: StudioStorageHotendSelection? = nil) async {
         guard printJob?.blocks != true else { return }
+        let admittedAt = Date()
+        let optedInAtTap = usage.enabled
         guard let plate = downloads[item.path]?.info?.plates.first(where: { $0.index == plateIndex }) else {
             notice = Notice(text: "Download the file again to review it.", isError: true); return
         }
@@ -1563,6 +1583,10 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
         printJob = pending
         let baseline = StudioLANStartWatch.Report(device.snapshot)
         let startedAt = Date()
+        StudioUsageMilestones.shared.record(.printAttempt, startedAt: startedAt)
+        if optedInAtTap && usage.enabled {
+            pendingPrintUsage = (id, admittedAt, device.storedPrintRoute)
+        }
         // The durable sending record now exists. This is the sole submission;
         // a later launch restores uncertainty and cannot replay this command.
         do {
@@ -1589,12 +1613,25 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
         }
     }
 
-    private func updateJob(_ id: UUID, _ state: StudioStoragePrintJob.State, _ detail: String?) {
+    private func updateJob(_ id: UUID, _ state: StudioStoragePrintJob.State, _ detail: String?, matchedFailure: Bool = false) {
         guard printJob?.id == id else { return }
         printJob?.state = state; printJob?.detail = detail
         if let printJob {
             do { try printHistory.update(printJob) }
             catch { printHistoryIssue = StudioStoragePrintHistory.unavailable }
+        }
+        guard let pending = pendingPrintUsage, pending.id == id else { return }
+        let event: StudioUsageSharing.Event
+        switch state {
+        case .sending, .accepted: return
+        case .printing: event = .printStarted
+        case .failed, .notSent: event = .printFailed
+        case .attention: event = matchedFailure ? .printFailed : .printUnconfirmed
+        case .completed, .uncertain: event = .printUnconfirmed
+        }
+        pendingPrintUsage = nil
+        if usage.enabled {
+            usage.printOutcome(event, route: pending.route, jobKey: id.uuidString, startedAt: pending.startedAt)
         }
     }
 
@@ -1628,12 +1665,16 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
                 var report = StudioLANStartWatch.Report(snapshot)
                 if let reported = snapshot.gcodeFile { report.gcodeFile = Self.reportNamesFile(reported, path: path) ? marker : "" }
                 switch watch.observe(report) {
+                case .completed?:
+                    self.updateJob(id, .completed, "The printer reported completion before a running status was seen.")
+                    return
                 case .printing?:
                     StudioUsageMilestones.shared.record(.printStarted, startedAt: startedAt)
                     self.updateJob(id, .printing, "Seen in the printer's report: it's running this file.")
                     return
                 case .attention(let what)?:
-                    self.updateJob(id, .attention, what + (snapshot.errorSummary.map { " " + $0 + "." } ?? "") + " Check the printer's screen.")
+                    self.updateJob(id, .attention, what + (snapshot.errorSummary.map { " " + $0 + "." } ?? "") + " Check the printer's screen.",
+                                   matchedFailure: watch.matchedFailure)
                     return
                 case .preparing?:
                     self.updateJob(id, .accepted, "The printer is preparing (heating, leveling, calibrating).")
@@ -1670,7 +1711,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
 
 enum StudioStorageText {
     static let tooLargeText = "This file is larger than 200 MB, the most Polyform Slicer downloads from the printer."
-    static let storageUnavailableText = "Can't read the USB stick. Check it's inserted.\nIf it still can't be read, try formatting it on the printer."
+    static let storageUnavailableText = "Can't read printer storage. Check that the USB drive or microSD card is inserted and readable on the printer."
 
     static func size(_ bytes: Int64?) -> String {
         guard let bytes else { return "" }
@@ -1712,8 +1753,8 @@ enum StudioStorageText {
     static func listFailure(_ error: Error, folder: PrinterStoragePath, timelapseRoot: PrinterStoragePath) -> String {
         if error as? StudioStorageError == .notFound || (error as? TransferFailure)?.replyCode == 550 {
             if folder.isRoot { return storageUnavailableText }
-            if folder == timelapseRoot { return "The USB stick has no timelapse folder yet." }
-            return "This folder is no longer on the USB stick. Go back and refresh."
+            if folder == timelapseRoot { return "Printer storage has no timelapse folder yet." }
+            return "This folder is no longer on printer storage. Go back and refresh."
         }
         if (error as? TransferFailure)?.code == .tooLarge { return "This folder has too many files to show." }
         return common(error) ?? "Couldn't load the files. Check the Wi-Fi and try again."
@@ -1725,7 +1766,7 @@ enum StudioStorageText {
             return "The download of \(name) was incomplete, so it was discarded. Try again."
         }
         if error as? StudioStorageError == .notFound || (error as? TransferFailure)?.replyCode == 550 {
-            return "\(name) is no longer on the USB stick. Refresh the list."
+            return "\(name) is no longer on printer storage. Refresh the list."
         }
         return common(error) ?? "The download of \(name) failed."
     }
@@ -1739,7 +1780,7 @@ enum StudioStorageText {
                 return "The printer didn't confirm the delete, and the list couldn't be checked. Refresh to see whether \(name) is still there."
             }
         }
-        if error as? StudioStorageError == .notFound { return "\(name) is no longer on the USB stick." }
+        if error as? StudioStorageError == .notFound { return "\(name) is no longer on printer storage." }
         return common(error) ?? "\(name) couldn't be deleted."
     }
 
@@ -1759,7 +1800,7 @@ enum StudioStorageText {
             switch failure.replyCode {
             case 530?: return "The printer refused the access code."
             case 421?: return "The printer is busy. Try again later."
-            case 450?, 451?, 452?: return "The printer couldn't read the USB stick. Try again."
+            case 450?, 451?, 452?: return "The printer couldn't read its storage. Try again."
             default: return "The printer refused the request" + (failure.replyCode.map { " (reply \($0))." } ?? ".")
             }
         default: return "The storage operation failed (\(failure.code.rawValue))."
@@ -1908,7 +1949,7 @@ struct StudioStoragePage: View {
         let files: [StudioStorageItem]
 
         var title: String {
-            files.count == 1 ? "Delete 1 file from the USB stick?" : "Delete \(files.count) files from the USB stick?"
+            files.count == 1 ? "Delete 1 file from printer storage?" : "Delete \(files.count) files from printer storage?"
         }
     }
 
@@ -2013,7 +2054,7 @@ struct StudioStoragePage: View {
         return layout {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: StudioSpace.x4) {
-                    Text("USB stick").font(.subheadline.weight(.semibold)).foregroundStyle(StudioColor.textPrimary)
+                    Text("Printer storage").font(.subheadline.weight(.semibold)).foregroundStyle(StudioColor.textPrimary)
                         .accessibilityAddTraits(.isHeader).accessibilityIdentifier("storage.location")
                     if let phonePrinterName {
                         Text(phonePrinterName).font(.footnote).foregroundStyle(StudioColor.textSecondary)
@@ -2063,7 +2104,7 @@ struct StudioStoragePage: View {
 
     private var fileInfo: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Files on the USB stick").font(.headline)
+            Text("Files on printer storage").font(.headline)
             if store.hasRetainedListing(for: device), store.visibleItems().hidden > 0 {
                 Text("Only \(store.tab.rawValue.lowercased()) files and folders are shown.")
                     .accessibilityIdentifier("storage.hidden")
@@ -2133,7 +2174,7 @@ struct StudioStoragePage: View {
     private func regularHeader(available: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text("Storage").font(.headline).accessibilityAddTraits(.isHeader)
-            Text("USB stick").font(labelFont).foregroundStyle(StudioColor.textSecondary)
+            Text("Printer storage").font(labelFont).foregroundStyle(StudioColor.textSecondary)
             Spacer()
             if available, let date = store.listedAt {
                 Text("Updated " + date.formatted(date: .omitted, time: .shortened))
@@ -2245,13 +2286,13 @@ struct StudioStoragePage: View {
     }
 
     private var pathTitle: String {
-        (["USB stick"] + store.currentFolder.components).joined(separator: " › ")
+        (["Printer storage"] + store.currentFolder.components).joined(separator: " › ")
     }
 
     @ViewBuilder private var content: some View {
         let visible = store.visibleItems()
         if store.tab == .timelapse, store.timelapseFolderMissing, store.currentFolder == store.timelapseRoot {
-            status("The USB stick has no timelapse folder yet.", systemImage: "film")
+            status("Printer storage has no timelapse folder yet.", systemImage: "film")
         } else if visible.items.isEmpty {
             switch store.listState {
             case .loading: status("Loading file list…", systemImage: nil)
@@ -2363,9 +2404,12 @@ struct StudioStoragePage: View {
                 Button("Open") { store.open(item, device: device) }
             } else {
                 if item.kind == .model {
-                    // One step: download, then the print review (still the single confirmation).
-                    Button("Print…", systemImage: "printer") { printWhenReady = true; selected = item }
-                        .disabled(store.isBusy || (item.size ?? 0) > StudioStorageCommand.downloadLimit)
+                    if StudioStoragePrintPlan.storageStartHint(model: device.projectPrinterModel) == nil {
+                        Button("Print…", systemImage: "printer") { printWhenReady = true; selected = item }
+                            .disabled(store.isBusy || (item.size ?? 0) > StudioStorageCommand.downloadLimit)
+                    } else {
+                        Button("Printing options", systemImage: "info.circle") { printWhenReady = false; selected = item }
+                    }
                 }
                 Button("Details") { printWhenReady = false; selected = item }
                 if store.downloads[item.path] == nil {
@@ -2574,6 +2618,7 @@ private struct StudioStorageDetailSheet: View {
         // A model's details load by themselves when the file is small enough.
         .task {
             guard item.kind == .model, download == nil, store.transfer == nil, !store.isBusy,
+                  StudioStoragePrintPlan.storageStartHint(model: device.projectPrinterModel) == nil,
                   let size = item.size, size <= StudioStorageCommand.downloadLimit, store.isAvailable(device) else { return }
             store.download(item, device: device)
         }
@@ -2641,7 +2686,7 @@ private struct StudioStorageDetailSheet: View {
         return VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 14 : 6) {
             row("Size", StudioStorageText.size(item.size))
             row("Modified", StudioStorageText.date(item.modified))
-            row("Location", (["USB stick"] + item.path.components.dropLast()).joined(separator: " › "))
+            row("Location", (["Printer storage"] + item.path.components.dropLast()).joined(separator: " › "))
             if let info = download?.info {
                 if let plate = selectedPlate {
                     if let seconds = plate.predictionSeconds { row("Print time", StudioStorageText.duration(seconds)) }
@@ -2764,7 +2809,13 @@ private struct StudioStorageDetailSheet: View {
     @ViewBuilder private var printSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !isPhoneModel { Text("Print from storage").font(.subheadline.weight(.semibold)) }
-            if let info = download?.info {
+            if let hint = StudioStoragePrintPlan.storageStartHint(model: device.projectPrinterModel) {
+                note(hint).accessibilityIdentifier("storage.detail.startHint")
+                if isPhoneModel, download == nil {
+                    if let transfer = store.transfer, transfer.path == item.path { downloadProgress(transfer) }
+                    else { downloadButton }
+                }
+            } else if let info = download?.info {
                 if info.slicedPlates.isEmpty {
                     note(StudioStoragePrintPlan.noGcodeText)
                 } else if let plate = selectedPlate {
@@ -2794,7 +2845,7 @@ private struct StudioStorageDetailSheet: View {
                     if (item.size ?? 0) > StudioStorageCommand.downloadLimit { note(StudioStorageText.tooLargeText) }
                 }
             } else {
-                note("Download the file to see its plates and whether it can be printed from the USB stick.")
+                note("Download the file to see its plates and whether it can be started from printer storage.")
             }
         }
     }
@@ -2874,7 +2925,7 @@ private struct StudioStoragePrintReview: View {
                     if let checking {
                         HStack(spacing: 8) {
                             ProgressView()
-                            Text(verbatim: "Checking that the file on the USB stick is the one reviewed here…" +
+                            Text(verbatim: "Checking that the file on printer storage is the one reviewed here…" +
                                  (checking.total.map { $0 > 0 ? " \(Int(Double(checking.received) * 100 / Double($0)))%" : "" } ?? ""))
                         }
                         .font(labelFont)

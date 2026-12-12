@@ -500,6 +500,10 @@ struct StudioObjectBar: View {
                 bar(nameWidth: Self.minimumNameWidth)
                 bar(nameWidth: 96)
                 bar(nameWidth: nil)
+                // With an expanded inspector or a narrow window even the
+                // unnamed row can overflow. Only scroll the values, keeping
+                // the filament and object actions in their usual places.
+                bar(nameWidth: nil, scrollValues: true)
             }
             // Keep the menu outside the adaptive bar variants.
             .overlay(alignment: .trailing) {
@@ -557,10 +561,38 @@ struct StudioObjectBar: View {
 
     /// Editable values share the settings' quiet filled tiles. The name and
     /// object actions keep their places at either end.
-    private func bar(nameWidth: CGFloat?) -> some View {
+    private func bar(nameWidth: CGFloat?, scrollValues: Bool = false) -> some View {
         HStack(spacing: StudioSpace.x4) {
             filamentMenu(nameWidth: nameWidth)
             StudioBarDivider()
+            if scrollValues {
+                ScrollView(.horizontal) { transformFields.fixedSize() }
+                    .frame(height: StudioSize.minimumTarget)
+            } else {
+                transformFields
+            }
+            StudioBarDivider()
+            StudioIconButton("Clone", symbol: StudioObjectBar.cloneSymbol, shortcut: "⌘D", identifier: "object.duplicate", action: duplicate)
+                .popover(isPresented: $choosingCopies) { copiesPopover }
+                .sheet(isPresented: $partBooleanOpen) { StudioObjectBooleanSheet(model: model, partsOf: object.id) }
+            StudioIconButton("Delete object", symbol: "trash", pressedTint: StudioColor.dangerText,
+                             identifier: "tool.delete") {
+                if let delete { delete() } else { Task { _ = await StudioCanvasDeletion.deleteObject(model, object) } }
+            }
+            // Reserve the existing 44-point target within every candidate.
+            Color.clear
+                .frame(width: StudioSize.iconButton, height: StudioSize.iconButton)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
+        .padding(StudioSpace.x4)
+        .frame(minHeight: StudioCanvasInsets.bottomBarHeight)
+        .fixedSize(horizontal: !scrollValues, vertical: true)
+        .studioChrome()
+    }
+
+    private var transformFields: some View {
+        HStack(spacing: StudioSpace.x4) {
             StudioBarField(label: "X", unit: "mm", showsUnit: false, value: pose.offset.x - plateOrigin.x,
                            limit: StudioPlacementLimits.maximumValue, width: 54, identifier: "selection.x", resetToken: fieldReset,
                            rejected: reject, filled: true, expands: false) { move(x: $0) }
@@ -580,24 +612,7 @@ struct StudioObjectBar: View {
                 .disabled(mirrored)
                 // Say why instead of greying out silently.
                 .studioDisabledReason(pose.isUniformScale ? nil : Self.mixedScaleReason)
-            StudioBarDivider()
-            StudioIconButton("Clone", symbol: StudioObjectBar.cloneSymbol, shortcut: "⌘D", identifier: "object.duplicate", action: duplicate)
-                .popover(isPresented: $choosingCopies) { copiesPopover }
-                .sheet(isPresented: $partBooleanOpen) { StudioObjectBooleanSheet(model: model, partsOf: object.id) }
-            StudioIconButton("Delete object", symbol: "trash", pressedTint: StudioColor.dangerText,
-                             identifier: "tool.delete") {
-                if let delete { delete() } else { Task { _ = await StudioCanvasDeletion.deleteObject(model, object) } }
-            }
-            // Reserve the existing 44-point target within every candidate.
-            Color.clear
-                .frame(width: StudioSize.iconButton, height: StudioSize.iconButton)
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
         }
-        .padding(StudioSpace.x4)
-        .frame(minHeight: StudioCanvasInsets.bottomBarHeight)
-        .fixedSize()
-        .studioChrome()
     }
 
     private var objectMenuContext: StudioBarObjectMenuDescriptor.Context {
@@ -1051,7 +1066,7 @@ struct StudioBarField: View {
                     Text(label).studioFont(.footnote)
                 }
             }
-            .foregroundStyle(isEnabled ? StudioColor.textTertiary : StudioColor.textDisabled)
+            .foregroundStyle(isEnabled ? StudioColor.textPrimary : StudioColor.textDisabled)
             // The short label never gives way to the number (a narrow tile squeezed "X" to a sliver).
             .fixedSize()
             .accessibilityHidden(true)
@@ -1063,7 +1078,7 @@ struct StudioBarField: View {
                 if showsUnit && shownText == nil {
                     Text(unit)
                         .studioFont(.value)
-                        .foregroundStyle(isEnabled ? StudioColor.textTertiary : StudioColor.textDisabled)
+                        .foregroundStyle(isEnabled ? StudioColor.textPrimary : StudioColor.textDisabled)
                         .accessibilityHidden(true)
                 }
             }

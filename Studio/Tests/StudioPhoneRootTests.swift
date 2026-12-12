@@ -6,6 +6,17 @@ import UIKit
 /// sections fold and stay folded, and the one line each folded section shows, from the same
 /// synthetic printer reports the screen tests use. Offline; nothing reaches a printer.
 @MainActor final class StudioPhoneRootTests: XCTestCase {
+    func testFilesHandoffExplainsModelsAndSlicedPreviewWithoutReadingTheDocument() {
+        for file in ["bracket.3mf", "sample.stl", "part.STEP", "model.obj"] {
+            XCTAssertEqual(StudioPhoneFileHandoff(url: URL(fileURLWithPath: "/never-open/" + file)), .project)
+        }
+        for file in ["part.GCODE.3MF", "toolpath.gcode"] {
+            XCTAssertEqual(StudioPhoneFileHandoff(url: URL(fileURLWithPath: "/never-open/" + file)), .preview)
+        }
+        XCTAssertNil(StudioPhoneFileHandoff(url: URL(string: "https://example.invalid/test.3mf")!))
+        XCTAssertNil(StudioPhoneFileHandoff(url: URL(fileURLWithPath: "/never-open/example.txt")))
+    }
+
     func testPhonePathTracksAnOutageEvenWhenTheInterfaceComesBackTheSame() {
         var path = StudioPhoneNetworkPath()
         XCTAssertNil(path.observe(.cellular))
@@ -285,6 +296,8 @@ import UIKit
         XCTAssertEqual(StudioPhoneSummaries.camera(.live).parts, [.liveDot, .text("Live", .plain)])
         XCTAssertEqual(StudioPhoneSummaries.camera(.live).spoken, "Live")
         XCTAssertEqual(StudioPhoneSummaries.camera(.off).spoken, "Off")
+        XCTAssertEqual(StudioPhoneSummaries.camera(.unsupported).spoken, "Unsupported video format")
+        XCTAssertEqual(StudioPhoneSummaries.camera(.failed).spoken, "Camera unavailable")
         XCTAssertEqual(StudioPhoneSummaries.camera(.connecting).spoken, "Connecting…")
         XCTAssertEqual(StudioPhoneSummaries.camera(.unavailable).spoken, "Not set up")
     }
@@ -292,6 +305,7 @@ import UIKit
     func testPrintingSummaries() throws {
         // "monitoring": an H2C printing Bracket sample, 42 %, 86 minutes left, layer 84 of 200.
         let printing = try snapshot(StudioDeviceUIFixture.monitoring)
+        XCTAssertEqual(StudioPhoneSummaries.print(printing, isCurrent: false, stopped: false, waiting: "Waiting").spoken, "Status out of date")
         XCTAssertEqual(StudioPhoneSummaries.print(printing, isCurrent: true, stopped: false, waiting: "Waiting").spoken, "42% · 1h 26m left")
         XCTAssertEqual(StudioPhoneSummaries.print(printing, isCurrent: true, stopped: true, waiting: "Waiting").spoken, "Stopped",
                        "A print this app saw stop is not shown as running")

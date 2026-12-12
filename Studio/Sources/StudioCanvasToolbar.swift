@@ -39,10 +39,9 @@ struct StudioCanvasToolItem: Identifiable {
 
 /// Bambu's top canvas toolbar with labels: one centred chrome capsule
 /// (radius 20, calm Main.dc.html), 4 pt padding, 66 × 58 tools with 12 pt
-/// labels and hairlines between the tool groups. When the labelled strip does
-/// not fit (a narrow canvas, or large text from xLarge up) it keeps its labels
-/// and scrolls sideways, fading at the edges. Only accessibility text sizes
-/// show icons alone (the large content viewer shows the name).
+/// labels and hairlines between the tool groups. Prefer labels for all tools,
+/// then the most common import and placement tools on a compact canvas.
+/// The narrowest layout scrolls sideways, fading at the edges.
 struct StudioCanvasToolbar: View {
     let items: [StudioCanvasToolItem]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -63,6 +62,9 @@ struct StudioCanvasToolbar: View {
                 .fixedSize()
                 .studioChrome(radius: Self.radius)
             if size == .labeled && dynamicTypeSize <= .large {
+                strip(.icon, labelPlacement: true)
+                    .fixedSize()
+                    .studioChrome(radius: Self.radius)
                 strip(.icon)
                     .fixedSize()
                     .studioChrome(radius: Self.radius)
@@ -74,11 +76,12 @@ struct StudioCanvasToolbar: View {
         .accessibilityIdentifier("canvas.toolbar")
     }
 
-    private func strip(_ size: StudioToolButton.Size) -> some View {
+    private func strip(_ size: StudioToolButton.Size, labelPlacement: Bool = false) -> some View {
         HStack(spacing: StudioSpace.toolGap) {
             ForEach(items) { item in
+                let showName = labelPlacement && ["tool.add", "tool.move", "tool.rotate", "tool.scale", "tool.layOnFace"].contains(item.id)
                 if item.startsGroup && item.id != items.first?.id { groupDivider(size) }
-                tool(item, size: size)
+                tool(item, size: showName ? .labeled : size)
             }
         }
         .padding(StudioSpace.x4)
@@ -1099,12 +1102,23 @@ extension StudioModel {
         return toggleCanvasMode(mode, afterEntering: afterEntering)
     }
 
+    /// Finish any typed angle first. The same selection and revision checks as
+    /// a tool change protect the subsequent, relative world-space half turn.
+    func flipCanvasSelection(axis: Int, finished: @escaping () -> Void) {
+        guard canvasMode == .rotate, axis == 0 || axis == 1 else { return }
+        _ = requestCanvasMode(.rotate) { [weak self] in
+            guard let self else { return }
+            self.commitCanvasRelativeRotation(byDegrees: 180, axis: axis, selection: self.selectedObjectIDs,
+                                              primary: self.selectedObjectID, finished: finished)
+        }
+    }
+
     /// Capture the typed relative turn synchronously. The existing rotation
     /// commit still validates exact selection, revision, poses and meshes in
     /// the serial lane; a later task must never discover a different target.
-    func commitCanvasGroupRotation(byDegrees degrees: Double, axis: Int,
+    func commitCanvasRelativeRotation(byDegrees degrees: Double, axis: Int,
                                    selection: [String], primary: String?, finished: @escaping () -> Void) {
-        guard selectedObjectIDs == selection, selectedObjectID == primary, selection.count > 1,
+        guard selectedObjectIDs == selection, selectedObjectID == primary, !selection.isEmpty,
               degrees.isFinite, abs(degrees.truncatingRemainder(dividingBy: 360)) > 1e-9,
               let changes = StudioPrepareRotation.plans(viewportRotationTargets, axis: axis, degrees: degrees) else {
             finished()
@@ -1312,6 +1326,7 @@ struct StudioCanvasModePanel: View {
     var scaleToolbarTop: CGFloat = 0
     @State private var lockRatio = true
     @State private var fieldReset = 0
+    @AppStorage("studio.rotate.flipHintSeen") private var flipHintSeen = false
     @State private var scaleCardSize = CGSize(width: 376, height: 56)
 
     static let height: CGFloat = StudioCanvasInsets.bottomBarHeight
@@ -1417,6 +1432,14 @@ struct StudioCanvasModePanel: View {
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 420)
                         .accessibilityIdentifier("mode.notice")
+                } else if mode == .rotate && !flipHintSeen {
+                    Text("Drag the background to orbit the view. Flip turns the model 180°. Use Lay on face for precise placement.")
+                        .studioFont(.footnote)
+                        .foregroundStyle(StudioColor.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                        .accessibilityIdentifier("mode.rotate.hint")
+                        .onDisappear { flipHintSeen = true }
                 }
             }
             .accessibilityElement(children: .contain)
@@ -1446,11 +1469,20 @@ struct StudioCanvasModePanel: View {
               let context = controller.context(model) else { return }
         let plan = make(context), owner = completionOwner
         let objectID = object.id, instanceID = instance.id
+        let pendingAngle = mode == .rotate ? model.canvasFieldCommits.begin(context: .init(
+            workspace: owner.workspace, project: owner.project, generation: owner.generation,
+            revision: model.documentRevision, selection: owner.selection.objectIDs, primary: owner.selection.primaryID)) : nil
         Task {
+            var applied = false
+            defer {
+                if let pendingAngle {
+                    model.canvasFieldCommits.finish(pendingAngle, applied: applied, revision: model.documentRevision)
+                }
+            }
             // A project can change before this task reaches the serial lane.
             // Selection changes keep the accepted target; replacement does not.
             guard model.historyProjectID == owner.project, model.lane.generation == owner.generation else { return }
-            await controller.apply(plan, model, objectID: objectID, instanceID: instanceID,
+            applied = await controller.apply(plan, model, objectID: objectID, instanceID: instanceID,
                                    ownsUI: { completionOwner == owner })
             if completionOwner == owner { fieldReset += 1 }
         }
@@ -1483,7 +1515,7 @@ struct StudioCanvasModePanel: View {
                            identifier: "mode.rotate.\(name.lowercased())", resetToken: fieldReset,
                            rejected: { controller.notice = $0 }) { degrees in
                 if group {
-                    model.commitCanvasGroupRotation(byDegrees: degrees, axis: axis, selection: selection, primary: primary) {
+                    model.commitCanvasRelativeRotation(byDegrees: degrees, axis: axis, selection: selection, primary: primary) {
                         if completionOwner == owner { fieldReset += 1 }
                     }
                 } else {
@@ -1497,6 +1529,16 @@ struct StudioCanvasModePanel: View {
             }
         }
         if group { Text("Relative").studioFont(.caption).foregroundStyle(StudioColor.textSecondary) }
+        ForEach(0..<2, id: \.self) { axis in
+            let name = axis == 0 ? "X" : "Y"
+            pill("Flip \(name) 180°", identifier: "mode.rotate.flip.\(name.lowercased())") {
+                model.flipCanvasSelection(axis: axis) {
+                    if completionOwner == owner { fieldReset += 1 }
+                }
+            }
+            .disabled(context == nil || context?.blocked != nil)
+            .accessibilityHint("Turns the selection 180 degrees around the plate’s \(name) axis.")
+        }
     }
 
     private func scaleDimensions(_ context: StudioPlacementContext) -> some View {

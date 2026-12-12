@@ -144,18 +144,24 @@ import Security
                   (interface.ifa_flags & UInt32(IFF_UP)) != 0, (interface.ifa_flags & UInt32(IFF_LOOPBACK)) == 0,
                   String(cString: interface.ifa_name).hasPrefix("en") else { continue }
             let own = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
-            result += neighbours(of: own)
+            guard let mask = interface.ifa_netmask, mask.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let subnet = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            result += neighbours(of: own, subnet: subnet)
         }
         var seen = Set<String>()
         return result.filter { seen.insert($0).inserted }
     }
 
-    /// The home-network addresses that share this one's first three numbers, without itself.
-    nonisolated static func neighbours(of own: UInt32) -> [String] {
+    /// Keep the existing local search budget. Respect smaller networks and
+    /// exclude their network and broadcast addresses. Manual covers wider LANs.
+    nonisolated static func neighbours(of own: UInt32, subnet: UInt32 = 0xFFFF_FF00) -> [String] {
         let text = { (value: UInt32) in "\(value >> 24 & 255).\(value >> 16 & 255).\(value >> 8 & 255).\(value & 255)" }
         guard StudioFurtherPrinterRegistry.isHomeAddress(text(own)) else { return [] }
+        let hostBits = ~subnet
+        guard subnet != 0, hostBits >= 3, hostBits & (hostBits &+ 1) == 0 else { return [] }
+        let network = own & subnet, broadcast = network | hostBits
         let base = own & 0xFFFF_FF00
-        return (1...254).map { base | UInt32($0) }.filter { $0 != own }.map(text)
+        return (1...254).map { base | UInt32($0) }.filter { $0 != own && $0 > network && $0 < broadcast }.map(text)
     }
 
     // MARK: - Is it a printer

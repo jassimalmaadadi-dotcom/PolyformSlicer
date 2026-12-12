@@ -413,7 +413,8 @@ struct StudioAwayCameraTile: View {
                     .overlay {
                         StudioSampleLayerView(layer: direct.layer)
                             .accessibilityIdentifier("device.camera.direct.image")
-                            .accessibilityHidden(!hasStill && direct.phase != .live)
+                            .opacity(StudioLANCameraRecoveryText.note(direct.recovery) == nil ? 1 : 0)
+                            .accessibilityHidden((!hasStill && direct.phase != .live) || StudioLANCameraRecoveryText.note(direct.recovery) != nil)
                     }
                     .overlay {
                         if showingVideo {
@@ -1025,15 +1026,20 @@ struct StudioCameraFullScreen: View {
                         Image(uiImage: image).resizable().scaledToFit()
                     }
                 }
-            } else {
+                .opacity(available && camera.phase == .live ? 1 : 0)
+                .accessibilityHidden(!available || camera.phase != .live)
+            }
+            if !available || camera.phase != .live || (camera.videoLayer == nil && camera.image == nil) {
                 VStack(spacing: StudioSpace.x8) {
                     if camera.phase == .connecting { ProgressView().tint(.white) }
-                    Text(camera.message ?? (available ? "Camera is off. Return to Device and tap Play." : "No camera connection is available."))
+                    Text(!available ? "Waiting for a current camera connection." :
+                            camera.message ?? (camera.phase == .connecting ? "Waiting for live video…" : "Camera unavailable. Return to the printer and tap Play."))
                         .studioFont(.footnote).foregroundStyle(.white)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            StudioCameraViewerControls(framing: $framing, close: close, light: light)
+            StudioCameraViewerControls(framing: $framing, close: close, light: light,
+                                       pictureIsLive: available && camera.phase == .live && (camera.videoLayer != nil || camera.image != nil))
         }
         // Full screen presents the existing lease; it never opens or reopens one.
         .onChange(of: camera.awayLivePaused) { _, paused in

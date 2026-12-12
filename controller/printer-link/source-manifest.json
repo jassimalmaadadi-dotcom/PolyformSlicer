@@ -5,7 +5,7 @@
     {
       "source": "Studio/Sources/StudioProjectFile.swift",
       "copy": "Sources/StudioPrinterLinkCore/Generated/StudioProjectFile.swift",
-      "sha256": "7377614f7d2c1f81b82029a9615fa8a4d7d65827dc4c76104a0b02caf4ff3d66"
+      "sha256": "6e822fe849d7bd8486424ff891fa597dbd3bd5278b30dac7886a542a34efebb5"
     },
     {
       "source": "Studio/Sources/StudioMQTTCodec.swift",
@@ -58,7 +58,7 @@
         "Binary"
       ],
       "file_count": 462,
-      "tree_sha256": "4cc49fc75627c59b7c56359e107545eb6bc82f87ea1eb84aa852b1a4908bd9de"
+      "tree_sha256": "20a2abf6ee967647b310d1ddb7bad5867c4bf3e7c061d5e0e6c0b1bcb7114e63"
     }
   ],
   "lockfile": {

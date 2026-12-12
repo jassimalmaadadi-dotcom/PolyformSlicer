@@ -115,6 +115,15 @@ import UIKit
     static func type(_ text: String, into field: XCUIElement) {
         for _ in 0..<3 {
             field.tap()
+            #if targetEnvironment(simulator)
+            // A new simulator may present the system keyboard tutorial over
+            // the field. Only dismiss that identified keyboard overlay.
+            let keyboard = XCUIApplication().keyboards.firstMatch
+            if keyboard.buttons["Continue"].exists,
+               keyboard.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'sliding your finger'")).firstMatch.exists {
+                keyboard.buttons["Continue"].tap()
+            }
+            #endif
             if let value = field.value as? String, value != text, !value.isEmpty, value != field.placeholderValue {
                 field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
             }
@@ -173,7 +182,7 @@ import UIKit
         XCTAssertTrue(connect.waitForExistence(timeout: 15)); connect.tap()
         let away = app.buttons["setup.way.homeAndAway"]
         XCTAssertTrue(away.waitForExistence(timeout: 10))
-        XCTAssertTrue(away.label.contains("Non-local connection"))
+        XCTAssertTrue(away.label.contains("Away from home"))
         attach("ipad-01-ways", app)
         away.tap()
         // I-2: the printer first; a Mac that is set up offers the shortcut on one line.

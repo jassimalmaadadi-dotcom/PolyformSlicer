@@ -43,7 +43,7 @@ org.polyform.Studio.ControllerPrinterLink`, then `codesign --verify --deep
 
 ## Polyform Slicer Companion v0.1 Beta
 
-For an existing installation using the former default app filename, apply the signed release bundle with its distributed name, `Polyform Slicer Companion.app`, using the Companion updater. The updater moves the installed app to the new name and rebinds the launch agents and saved setup in one recoverable transaction. Custom installation names retain their path.
+Build 29 ships as a separate numbered app. The reviewed customer update keeps the path recorded by your original installation, including custom names. See [Updating a paired Mac](#updating-a-paired-mac).
 
 Design: `companion-mom-easy-20261114/DESIGN.md` (owner notes). Opening the app
 in `/Applications` or `~/Applications` gets an identity and its own relay route
@@ -268,7 +268,15 @@ this is not a promise of complete process-memory zeroization.
 
 Build the reviewed PrinterOpenSSL framework with `python3 scripts/build-printer-openssl.py --jobs 1` from the source root. Set `STUDIO_RELAY_HOST` to your public deployment hostname. Run `controller/printer-link/build.sh` with `STUDIO_PRINTER_LINK_CONFIGURATION=release` and fresh absolute `STUDIO_PRINTER_LINK_APP_OUTPUT` and `STUDIO_PRINTER_LINK_SCRATCH` paths. The app output must end in `StudioPrinterLink.app`.
 
-Build 23 uses a relocatable Apple silicon CPython 3.13.18 runtime with OpenSSL 3.5.9 and the wheels pinned in `controller/requirements-macos-runtime.txt`. The interpreter resides at `bin/python3.13` below the runtime root. The stage checks exercise the relocated standard library, package imports and dynamic-library dependencies. Run these commands from the repository root, supplying the paths and Developer ID identity for your build.
+Use a relocatable Apple silicon CPython 3.13.18 runtime with OpenSSL 3.5.9 and the wheels pinned in `controller/requirements-macos-runtime.txt`. The interpreter resides at `bin/python3.13` below the runtime root. The stage checks exercise the relocated standard library, package imports and dynamic-library dependencies. The packaging script rejects stale bundle metadata, setup contexts and reserved test hosts before signing. Check the relay hostname against the approved deployment separately.
+
+Run the metadata and update tests from the repository root before signing.
+
+~~~sh
+python3.12 -B -m unittest controller.tests.test_companion_beta_metadata controller.tests.test_fresh_update
+~~~
+
+Supply the runtime paths and Developer ID identity for the build.
 
 ~~~sh
 python3.12 controller/printer-link/package_release.py --app "$STUDIO_PRINTER_LINK_APP_OUTPUT" \
@@ -281,16 +289,59 @@ xcrun notarytool submit "$COMPANION_RELEASE_OUTPUT/notarization-input.zip" \
 After Apple accepts the submission, staple the ticket to the signed app, archive it, then extract and verify the customer copy. Run these commands with a new extraction directory.
 
 ~~~sh
-companion_app="$COMPANION_RELEASE_OUTPUT/staged/Polyform Slicer Companion.app"
-download="$COMPANION_RELEASE_OUTPUT/Polyform-Slicer-Companion-macOS-arm64-build26.zip"
+companion_app="$COMPANION_RELEASE_OUTPUT/staged/Polyform Slicer Companion 29.app"
+download="$COMPANION_RELEASE_OUTPUT/Polyform-Slicer-Companion-macOS-arm64-build29.zip"
 xcrun stapler staple "$companion_app"
 ditto -c -k --norsrc --keepParent "$companion_app" "$download"
 ditto -x -k "$download" "$COMPANION_RELEASE_OUTPUT/verify"
-extracted="$COMPANION_RELEASE_OUTPUT/verify/Polyform Slicer Companion.app"
+extracted="$COMPANION_RELEASE_OUTPUT/verify/Polyform Slicer Companion 29.app"
 xcrun stapler validate "$extracted"
 codesign --verify --deep --strict "$extracted"
 spctl --assess --type execute --verbose=4 "$extracted"
 "$extracted/Contents/MacOS/studio-printer-link" --check-installation
 ~~~
 
-The notarization service needs the exact signed package. An Xcode export that re-signs the runtime binaries changes the file hashes in the sealed manifest. Build 23 uses Xcode to submit the unchanged signed ZIP as a nested payload, then validated the ticket on the extracted customer app.
+Submit the exact signed package. An Xcode export that re-signs the runtime binaries changes the file hashes in the sealed manifest. Verify that the final ZIP contains the same signed files with only the stapled ticket added.
+
+### Build 29 installation checks
+
+Use two disposable native Mac profiles. Keep the owner’s installation untouched. In the first, open the extracted customer copy as a new user, finish setup with test devices and verify the app and both services after login. In the second, start with the public build 28 ZIP from `v1.1.2-companion.12473` and verify its published checksum. The expected SHA-256 is `a4e1d07549583438f30fdf5570e0b247fbf4fc6cdb4a56339c00ff78a52ded4b`.
+
+Use synthetic printer and device records. Exercise the installed update, check that the original pairings, printer choices and permissions survive, then verify both services report the new build after restart. Exercise failure recovery in a disposable copy. The build 28 customer app uses `FreshRuntime` and `controller.fresh_update`. The separate supervised-server migration allowlist does not apply to this package. A fixture with simulated services covers data migration and rollback only. Record native installation and restart results separately.
+
+### Updating a paired Mac
+
+These are the qualification steps for build 29. Distribution remains on hold until the signed customer package passes native testing.
+
+1. Finish any print, transfer, camera session or pending setup. Quit the original Companion window. Leave the original app in place and its background services running.
+2. Open the verified ZIP and move **Polyform Slicer Companion 29.app** into Applications as a separate copy. If Finder asks to replace anything, cancel. Open the numbered copy. A new installation without saved setup follows the usual pairing flow.
+3. Check the installed and offered build numbers. If you expected an update and see fresh setup, quit and verify that you are signed in to the original Mac account. Do not pair again.
+4. Select **Install Update** once. Leave the window open while Companion checks the installation again, keeps a copy of your old app and restarts its services. A stale review or active work stops the update. Resolve the message before checking again.
+5. After success choose **Show Updated App**, quit the separate update copy and open the updated original. Check each saved printer and device pairing, away-from-home status and login preference. Restart and sign back in to confirm the same setup. Only the separate update copy can be put away after verification.
+
+If startup fails and Companion confirms restoration, open the original to check that it works. If the outcome is unclear, keep both copies and any backups. Open the installed app to finish an interrupted transaction. If Finder already replaced a paired app outside the updater, restore the exact verified prior version at the recorded location from an intact backup or original public package. Keep your data in place. Do not edit the installation record, erase your pairings or change a signature to force startup.
+
+For qualification, inspect the private backup directory beside the installed app, named `.polyform-companion-backup-*`. The previous app resides in `rollback/previous/`. Verify the previous signature and the saved file hashes. For an interrupted backup, the installed app resumes the committed journal. Preserve the work directory if recovery cannot finish. Use a disposable test account for failure injection.
+
+### Operator checks
+
+**Do not use Finder Replace on a paired installation.** The existing manifest pins the helper and its runtime. Replacing the app alone leaves stale pins and startup fails with `runtime_file_changed`. Keep the working app in place. The published ZIP contains an app. It does not stage an upgrade for the night agent. That agent reads a separately prepared `updates/ready/Studio Companion.app` under the Companion data directory at 03:30 local time. It does not fetch release assets.
+
+The explicit update tool is for operators. Run it only within the disposable test account that owns the installation. It resolves the account home via `getpwuid`, so overriding `HOME` will not isolate a test. Never use sudo. Close Companion windows, keep the two existing services available and make sure there is no active print, transfer, camera stream or pending setup. Verify the customer ZIP checksum, ticket, Developer ID, team, Gatekeeper result and offline check above before executing anything from the candidate.
+
+Keep the candidate at a separate, canonical absolute path. Set `CANDIDATE` to that extracted app and `PREVIOUS_OUT` to a new absolute path ending in `.app` under an existing writable backup directory. Use the candidate's bundled interpreter from its own source directory.
+
+~~~sh
+runtime="$CANDIDATE/Contents/Resources/FreshRuntime"
+cd "$runtime/source" || exit 1
+"$runtime/python/bin/python3.13" -E -s -B -m controller.fresh_update inspect --candidate "$CANDIDATE"
+~~~
+
+Compare the returned `previous_build` and `candidate_build` with the two verified packages' sealed `source/controller/companion-build.json` identities. The display labels alone can match. Check that `service_changes` is false and `printer_actions` is zero. Stop on any unexpected identity or error. Only after reviewing that exact plan, set `REVIEWED_PLAN` to the returned `plan_sha256` and apply it.
+
+~~~sh
+"$runtime/python/bin/python3.13" -E -s -B -m controller.fresh_update apply \
+  --candidate "$CANDIDATE" --expected-plan "$REVIEWED_PLAN" --previous-out "$PREVIOUS_OUT"
+~~~
+
+Require `committed`, the expected build identities and an intact old app at the returned `previous_app` path. Check setup, pairings and service health again after login. On a changed plan stop and inspect again. On any recovery error preserve the app, journal and backup for diagnosis. Never edit the recorded pins or erase the user’s setup to force an upgrade. The operator command is a separate diagnostic. Qualify the customer window and numbered ZIP independently before publication.

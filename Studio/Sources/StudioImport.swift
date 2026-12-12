@@ -606,3 +606,11 @@ enum StudioImportAnswer: Equatable {
     /// Desktop's Skip: the shape only, on one filament.
     case oneColor
 }
+
+
+/// A cancelled secondary prompt leaves the previous workspace intact. A partial
+/// batch has already opened content and must let the user see it and any error.
+enum StudioImportResult: Equatable, Sendable {
+    case success, partial, cancelled, failed
+    var didOpen: Bool { self == .success || self == .partial }
+}

@@ -259,6 +259,7 @@ struct StudioControllerPanel: View {
             if printFlowStage.isWorking { printFlowStage = .stopped("Review closed. Check the existing plate status before continuing.") }
         }
         .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.data]) { result in
+            let startedAt = Date()
             do {
                 let url = try result.get(); let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -275,13 +276,16 @@ struct StudioControllerPanel: View {
                     token = pairing.token
                     // The file verified (fingerprint and certificate included): connect right away.
                     configurationError = nil
-                    connect()
+                    connect(startedAt: startedAt)
                     return
                 } else {
                     certificate = data; certificateName = url.lastPathComponent
                 }
                 configurationError = nil
-            } catch { configurationError = importsPairing ? "The pairing file could not be verified. Import the file made by Polyform Slicer Companion on your computer." : StudioControllerError.invalidCertificate.localizedDescription }
+            } catch {
+                if importsPairing, case .success = result { StudioPairingUsage(startedAt: startedAt).finish(false) }
+                configurationError = importsPairing ? "The pairing file could not be verified. Import the file made by Polyform Slicer Companion on your computer." : StudioControllerError.invalidCertificate.localizedDescription
+            }
         }
         .confirmationDialog("Send this action to the selected printer?", isPresented: $confirmsAction, titleVisibility: .visible) {
             Button("Send action") { if let pendingIntent { Task { await store.send(pendingIntent) } } }
@@ -1242,7 +1246,7 @@ struct StudioControllerPanel: View {
             .disabled(workflowIsBusy || !store.canSend(intent.kind) || (try? intent.parameters()) == nil)
             .accessibilityIdentifier("controller.action." + intent.kind.rawValue)
     }
-    private func connect() {
+    private func connect(startedAt: Date = Date()) {
         guard !workflowIsBusy else { configurationError = StudioSetupError.busy.localizedDescription; return }
         do {
             guard let certificate else { throw StudioControllerError.invalidConfiguration }
@@ -1250,14 +1254,24 @@ struct StudioControllerPanel: View {
             configurationError = nil
             let secret = token
             let rememberToken = remember
+            let restoring = c == store.configuration && secret.isEmpty && store.savedTokenAvailable
+            let pairing = restoring ? nil : StudioPairingUsage(startedAt: startedAt)
+            let reconnect = StudioReconnectUsage(printer: false, companion: restoring, startedAt: startedAt)
             Task {
                 let connected = await store.connectEditedConfiguration(c, token: secret, remember: rememberToken)
+                if !Task.isCancelled {
+                    pairing?.finish(connected)
+                    reconnect?.finish(.companion, fresh: connected && store.statusIsFresh)
+                }
                 // Refused or failed attempts retain the staged token, even if
                 // an older connection to this same Mac is still healthy.
                 if connected, token == secret { token = "" }
                 else { configurationError = store.message }
             }
-        } catch { configurationError = StudioControllerError.invalidConfiguration.localizedDescription }
+        } catch {
+            StudioPairingUsage(startedAt: startedAt).finish(false)
+            configurationError = StudioControllerError.invalidConfiguration.localizedDescription
+        }
     }
     /// One explicitly claimed Print plate intent may prepare one package and
     /// request one review. Local waiting observes the existing store only;

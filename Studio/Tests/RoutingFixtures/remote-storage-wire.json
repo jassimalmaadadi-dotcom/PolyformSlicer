@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "actual_server_output": true,
+  "server_source_sha256": "4066a92264a6d30a8b040bcdf516c1cfe7d6727c3b5f1a421adb113eb9b6b5c9",
+  "status": {
+    "schema_version": 1,
+    "enabled": true,
+    "helper": "ready",
+    "printer_serial_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "max_store_bytes": 1073741824,
+    "max_download_bytes": 1073741824,
+    "max_listing_entries": 256,
+    "blocking_operation_id": null,
+    "active": {
+      "operation_id": "c8bbbf41-2a46-4523-aff5-808ea058f4aa",
+      "controller_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "printer_serial_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "kind": "list",
+      "state": "completed",
+      "error": null,
+      "created_at": 1800000000.0,
+      "updated_at": 1800000000.0,
+      "acknowledged": false,
+      "result": {
+        "directory": [],
+        "entries": [
+          {
+            "entry_id": "bd7cdf43-c341-4068-925f-412eb0c853cb",
+            "kind": "file",
+            "modified_ms": 1800000000000,
+            "name": "part.gcode.3mf",
+            "size": 4
+          }
+        ],
+        "mode": "mlsd",
+        "skipped_lines": 0
+      }
+    }
+  },
+  "operations": [
+    {
+      "operation_id": "c8bbbf41-2a46-4523-aff5-808ea058f4aa",
+      "controller_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "printer_serial_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "kind": "list",
+      "state": "completed",
+      "error": null,
+      "created_at": 1800000000.0,
+      "updated_at": 1800000000.0,
+      "acknowledged": false,
+      "result": {
+        "directory": [],
+        "entries": [
+          {
+            "entry_id": "bd7cdf43-c341-4068-925f-412eb0c853cb",
+            "kind": "file",
+            "modified_ms": 1800000000000,
+            "name": "part.gcode.3mf",
+            "size": 4
+          }
+        ],
+        "mode": "mlsd",
+        "skipped_lines": 0
+      }
+    },
+    {
+      "operation_id": "c7b3bc67-cc36-452e-9ea4-708dd4e4fd86",
+      "controller_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "printer_serial_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "kind": "download",
+      "state": "completed",
+      "error": null,
+      "created_at": 1800000000.0,
+      "updated_at": 1800000000.0,
+      "acknowledged": false,
+      "result": {
+        "file": {
+          "filename": "part.gcode.3mf",
+          "path": "part.gcode.3mf",
+          "sha256": "37a680133bd09342f934afb8dd2c7d9e1b624da5f35e3a38adb103e37c055ed1",
+          "size": 4
+        }
+      }
+    },
+    {
+      "operation_id": "ac82d1ff-061e-4d17-bd0c-ab76a90f32c7",
+      "controller_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "printer_serial_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "kind": "delete",
+      "state": "completed",
+      "error": null,
+      "created_at": 1800000000.0,
+      "updated_at": 1800000000.0,
+      "acknowledged": false,
+      "result": {
+        "deleted": true,
+        "file": {
+          "filename": "part.gcode.3mf",
+          "path": "part.gcode.3mf",
+          "sha256": "37a680133bd09342f934afb8dd2c7d9e1b624da5f35e3a38adb103e37c055ed1",
+          "size": 4
+        }
+      }
+    },
+    {
+      "operation_id": "254691de-0d14-4f7d-895f-c4a2943d8a75",
+      "controller_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "printer_serial_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "kind": "store_file",
+      "state": "completed",
+      "error": null,
+      "created_at": 1800000000.0,
+      "updated_at": 1800000000.0,
+      "acknowledged": false,
+      "result": {
+        "file": {
+          "filename": "native-c9d9f752-6e65-46dc-83da-8421a46960d2.gcode.3mf",
+          "path": "native-c9d9f752-6e65-46dc-83da-8421a46960d2.gcode.3mf",
+          "sha256": "10add4c1119d9cbc10ab933bbdd525d51f7515ec774d6d7a3276a6e21e8ca1ac",
+          "size": 30
+        }
+      }
+    }
+  ]
+}

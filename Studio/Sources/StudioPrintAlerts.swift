@@ -372,7 +372,7 @@ enum StudioPhoneNotificationDestination: Equatable, Sendable {
     private func post(_ event: StudioPrintEvent, snapshot: StudioPrinterSnapshot, printer: StudioDeviceStore?) {
         var notice: String?
         if case .attention(let entry) = event {
-            let dictionary = StudioHMSDictionary.forPrinter(serial: device?.endpoint?.serial, model: snapshot.printerModel)
+            let dictionary = StudioHMSDictionary.forPrinter(serial: device?.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)
             if case .text(let text) = dictionary.lookup(hms: entry) { notice = text }
         }
         let words = StudioPrintAlertContent.make(event, job: showsPrintNames ? snapshot.jobName.map(StudioFlowDynamicsMode.displayJobName) : nil,

@@ -653,6 +653,7 @@ private struct StudioSidebarInventoryRegion<Content: View>: View {
 private struct StudioSidebarPrinterStatus: View {
     @ObservedObject var signal: StudioSidebarPrinterStatusSignal
     var identifier = "printer.status"
+    var projectProfile: String
 
     var body: some View {
         let status = signal.status
@@ -664,11 +665,17 @@ private struct StudioSidebarPrinterStatus: View {
         }
         HStack(spacing: StudioSpace.x8) {
             Circle().fill(dot).frame(width: 7, height: 7).accessibilityHidden(true)
-            Text(status.text).studioFont(.caption).foregroundStyle(StudioColor.textTertiary)
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: StudioSpace.x2) {
+                Text(projectProfile).studioFont(.footnote, weight: .semibold)
+                    .foregroundStyle(StudioColor.textPrimary)
+                    .accessibilityLabel("Project profile, " + projectProfile)
+                Text(status.text).studioFont(.caption).foregroundStyle(StudioColor.textSecondary)
+            }
+            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: 20)
+        .frame(minHeight: StudioSize.minimumTarget)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier)
     }
@@ -1136,12 +1143,14 @@ struct StudioSidebar: View {
         let colors = StudioMaterialColors(serialized: model.effectiveSettings["filament_colour"])
         let count = model.selection.filaments.count
         let shown = min(count, 6)
+        let profile = currentPrinter?.printerGroupTitle ?? model.selection.printer
         return HStack(spacing: StudioSpace.x8) {
             Button { select(.printer) } label: {
-                StudioSidebarPrinterStatus(signal: printerStatusSignal, identifier: "inspector.status")
+                StudioSidebarPrinterStatus(signal: printerStatusSignal, identifier: "inspector.status",
+                                           projectProfile: Self.shortPrinterName(profile))
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Shows the printer")
+            .accessibilityHint("Shows printer, plate, nozzle and filament settings.")
             // The panel below lists the filaments itself; the chips are for the other tabs.
             if tab != .printer {
             Button { select(.filaments) } label: {
@@ -1149,15 +1158,20 @@ struct StudioSidebar: View {
                     ForEach(0..<shown, id: \.self) { index in
                         StudioFilamentChip(number: index + 1, color: colors.value(at: index), size: StudioSize.swatchMedium)
                     }
+                    if count == 1 && dynamicTypeSize < .xxLarge {
+                        Text(filamentName(0)).studioFont(.footnote)
+                            .foregroundStyle(StudioColor.textPrimary)
+                            .lineLimit(2).truncationMode(.middle).frame(maxWidth: 100, alignment: .leading)
+                    }
                     if count > shown {
                         Text("+\(count - shown)").studioFont(.caption).foregroundStyle(StudioColor.textSecondary)
                     }
                 }
-                .frame(minHeight: 28)
+                .frame(minWidth: StudioSize.minimumTarget, minHeight: StudioSize.minimumTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(count) project filament\(count == 1 ? "" : "s")")
+            .accessibilityLabel(count == 1 ? "Project filament, " + filamentName(0) : "\(count) project filaments")
             .accessibilityHint("Shows the filaments")
             .accessibilityIdentifier("inspector.filaments")
             }
@@ -1284,6 +1298,13 @@ struct StudioSidebar: View {
         }
     }
 
+    /// Keep the model identifier visible even on the smallest printer tile.
+    /// The menu and VoiceOver retain the manufacturer's full name.
+    private static func shortPrinterName(_ name: String) -> String {
+        let prefix = "Bambu Lab "
+        return name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : name
+    }
+
     private var printerTile: some View {
         let name = currentPrinter?.printerGroupTitle ?? model.selection.printer
         let menu = printerNativeMenu
@@ -1291,7 +1312,7 @@ struct StudioSidebar: View {
                                      identifier: "profiles.printer.open", enabled: !model.busy) {
             VStack(spacing: StudioSpace.x8) {
                 printerCover
-                tileLabel(name, enabled: !model.busy)
+                tileLabel(Self.shortPrinterName(name), enabled: !model.busy)
             }
             .padding(.horizontal, StudioSpace.x8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1494,6 +1515,7 @@ struct StudioSidebar: View {
     }
 
     private var syncTile: some View {
+        let offline = device.endpoint == nil
         let review = printerSyncReview
         let target = syncTargetModel(review.printerModel)
         return Button { syncNow(nozzles: true, reviewed: review) } label: {
@@ -1501,14 +1523,17 @@ struct StudioSidebar: View {
                 if syncing && syncNozzles {
                     ProgressView().controlSize(.small).tint(StudioColor.accent)
                 } else {
-                    StudioSymbol("arrow.triangle.2.circlepath", size: 20, relativeTo: .body, weight: .medium, color: StudioColor.accent)
+                    StudioSymbol("arrow.triangle.2.circlepath", size: 20, relativeTo: .body, weight: .medium,
+                                 color: offline ? StudioColor.textSecondary : StudioColor.accent)
                 }
-                Text(target.map { "Use " + $0 } ?? "Sync setup").studioFont(.rowLabel, weight: .semibold).foregroundStyle(StudioColor.accentText)
+                Text(target.map { "Use " + $0 } ?? "Sync setup").studioFont(.rowLabel, weight: .semibold)
+                    .foregroundStyle(offline ? StudioColor.textSecondary : StudioColor.accentText)
                     .lineLimit(1).minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(StudioColor.surface, in: RoundedRectangle(cornerRadius: StudioRadius.tile, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: StudioRadius.tile, style: .continuous).strokeBorder(StudioColor.accent, lineWidth: 1.5))
+            .overlay(RoundedRectangle(cornerRadius: StudioRadius.tile, style: .continuous)
+                .strokeBorder(offline ? StudioColor.fieldBorder : StudioColor.accent, lineWidth: offline ? 1 : 1.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(StudioPressStyle(fill: StudioButtonFill(normal: .clear, pressed: StudioColor.selectedRow), radius: StudioRadius.tile))
@@ -2147,11 +2172,11 @@ struct StudioSidebar: View {
                 }
                 .padding(.horizontal, Self.inset)
             } else {
-                // Two columns, as Bambu Studio 2.9.1 lists them (owner's screenshot,
-                // 12 Nov 2026): a numbered square in the filament's color, its name, an edit button.
-                // Several nozzle sizes: one column, so each filament has room for its name and its size.
-                LazyVGrid(columns: model.selection.severalSizes ? [GridItem(.flexible(), spacing: 0)]
-                                   : [GridItem(.flexible(), spacing: StudioSpace.x12), GridItem(.flexible(), spacing: 0)],
+                // Reserve space for the swatch, full preset name and settings.
+                // A solitary filament or a size assignment gets the whole row.
+                let single = model.selection.severalSizes || model.selection.filaments.count == 1
+                LazyVGrid(columns: single ? [GridItem(.flexible(), spacing: 0)]
+                                   : [GridItem(.adaptive(minimum: 204), spacing: StudioSpace.x12)],
                           alignment: .leading, spacing: StudioSpace.x4) {
                     ForEach(Array(model.selection.filaments.enumerated()), id: \.offset) { index, name in
                         filamentCell(index, name: name, menuSource: menuSource, currentModel: currentModel, topology: currentTopology,
@@ -2341,10 +2366,10 @@ struct StudioSidebar: View {
                     title: "Project filament \(index + 1) color",
                     identifier: "profiles.filament.color.\(index + 1)",
                     value: Self.hexString(value.color) ?? "Custom color")
-                    .frame(width: 36, height: StudioSize.minimumTarget)
+                    .frame(width: StudioSize.minimumTarget, height: StudioSize.minimumTarget)
                     .opacity(0.02)
             }
-            .frame(width: 36, height: StudioSize.minimumTarget)
+            .frame(width: StudioSize.minimumTarget, height: StudioSize.minimumTarget)
 
             HStack(spacing: StudioSpace.x4) {
                 StudioSymbol("chevron.down", size: 10, relativeTo: .caption, weight: .semibold,
@@ -2380,7 +2405,7 @@ struct StudioSidebar: View {
                              color: enabled ? StudioColor.textSecondary : StudioColor.textDisabled)
                     .frame(width: 22, height: 22)
                     .overlay(Circle().strokeBorder(enabled ? StudioColor.textTertiary : StudioColor.textDisabled, lineWidth: 1.2))
-                    .frame(width: 30, height: StudioSize.minimumTarget)
+                    .frame(width: StudioSize.minimumTarget, height: StudioSize.minimumTarget)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

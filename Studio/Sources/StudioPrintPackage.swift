@@ -11,15 +11,18 @@ struct StudioPackageExportRequest: Identifiable, Sendable {
     let url: URL
     let x2dPlatePreview: Data?
     let x2dHotends: [Int]
+    let x2dAMS: StudioNozzleGrouping.X2DUSBAMS?
 
     init(url: URL) {
         self.url = url
         x2dPlatePreview = nil
         x2dHotends = []
+        x2dAMS = nil
     }
 
-    init(url: URL, x2dPlate: Int, hotends: [Int]) throws {
+    init(url: URL, x2dPlate: Int, hotends: [Int], ams: StudioNozzleGrouping.X2DUSBAMS? = nil) throws {
         self.url = url
+        x2dAMS = ams
         x2dHotends = hotends
         let stem = "Metadata/plate_\(x2dPlate)"
         guard let archive = try? StudioStorageZip(url: url),

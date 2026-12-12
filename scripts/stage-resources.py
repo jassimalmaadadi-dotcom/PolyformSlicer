@@ -31,7 +31,14 @@ P3C_FILAMENT_FILENAMES = {
 
 PINNED_RESOURCES = {
     "cert/printer.cer": "36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0",
-    # The LAN-only app bundles the pinned H2C (31B) English HMS tables.
+    # Text only for these model-specific tables. Only H2C has qualified actions.
+    "hms/hms_en_20P.json": "e4f067d027b9bcbb9bbf6cb90f41f11130cf4d83dffd3dee101db7826dc808c3",
+    "hms/hms_en_22E.json": "87426021aea2bd4e8d721e46e1c86808fd7c6fc06f52baf6d952ead9e8d14d1e",
+    "hms/hms_en_26A.json": "2c586ce50b03d04903b2fa43e013fde385c0a98bd0653f5c925011ebdbb4ece8",
+    "hms/hms_en_32X.json": "433e3d1e8b77ff40546a09fab17ee16b49bf2aa8f5b2bdb3076fc1281d7fbfcb",
+    "hms/hms_en_094.json": "047c15e2140738ec08258b74536e6cb996cddf0c586c5c39e2318e54125a9e76",
+    "hms/hms_en_093.json": "7801fd6c355854b62ecb62ee32727b4e5dcca908841dbcfd5e5de45b3dfd1c25",
+    "hms/hms_en_239.json": "c1d23d5302756d57df5cb9bc795d95fc54ef1db7565dca1f04b69a024886426a",
     "hms/hms_en_31B.json": "dcf63657bff5451f0715ea3c032efe482279bc8cbc28cb9b8ae51c7354826574",
     "hms/hms_action_31B.json": "398b35c2349e009ec8e9e291cc96b99bc5bd413e27303f1c90ae7d0ac52b1573",
 }

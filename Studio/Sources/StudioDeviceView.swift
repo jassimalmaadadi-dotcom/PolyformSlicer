@@ -564,7 +564,9 @@ struct StudioDeviceView: View {
                         .studioFont(.footnote)
                         .foregroundStyle(state.tone == .error ? StudioColor.dangerText : state.tone == .warning ? StudioColor.warning : StudioColor.textSecondary)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .frame(minHeight: StudioSize.minimumTarget)
                         .accessibilityElement(children: .ignore)
+                        .accessibilityAddTraits(.isStaticText)
                         .accessibilityLabel(state.accessibilitySummary)
                         .accessibilityIdentifier("device.printerActivity")))
                 }
@@ -615,7 +617,7 @@ struct StudioDeviceView: View {
     private var shownNoticeCodes: [String] {
         guard let snapshot = device.snapshot else { return [] }
         return StudioHMSNotice.notices(snapshot.hms, dictionary: StudioHMSDictionary.forPrinter(
-            serial: device.endpoint?.serial, model: snapshot.printerModel)).shown.map(\.longCode)
+            serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)).shown.map(\.longCode)
     }
 
     /// Notices not seen yet: opening (or leaving) Assistant marks the current ones seen.
@@ -679,6 +681,11 @@ struct StudioDeviceView: View {
                 }
             }
             .lineLimit(1).minimumScaleFactor(0.8)
+            if phone && connection.level != .connected {
+                Image(systemName: connection.level == .disconnected ? "arrow.clockwise" : "chevron.right")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(StudioColor.accentIcon)
+                    .accessibilityHidden(true)
+            }
         }
         .frame(minHeight: StudioSize.minimumTarget)
         .overlay {
@@ -738,9 +745,9 @@ struct StudioDeviceView: View {
     private var modeHelpCard: some View {
         // Inline help, so a quiet raised tile rather than a bordered card.
         StudioCard(radius: StudioRadius.tile, fill: StudioColor.raised, bordered: false,
-                   header: { Text("How to switch modes on your H2C").studioFont(.sectionTitle) }) {
+                   header: { Text("Printer connection modes").studioFont(.sectionTitle) }) {
             VStack(alignment: .leading, spacing: StudioSpace.x8) {
-                ForEach(StudioDevicePresentation.modeHelp, id: \.title) { item in
+                ForEach(StudioDevicePresentation.modeHelp(code: device.reportedSetupModel == nil ? nil : device.snapshot?.printerModel), id: \.title) { item in
                     VStack(alignment: .leading, spacing: StudioSpace.x2) {
                         Text(item.title).studioFont(.rowLabel, weight: .semibold)
                         Text(item.text).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
@@ -872,7 +879,7 @@ struct StudioDeviceView: View {
                                      assistantShown: deviceTab == "Assistant", open: openFromBanner)
         } else if let snapshot = device.displaySnapshot, !device.statusIsFresh,
                   let previous = StudioPrinterErrorPresentation(printError: snapshot.printError,
-                    dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel)) {
+                    dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)) {
             // This is a past report only; never expose its action buttons.
             Label(previous.message, systemImage: "exclamationmark.triangle")
                 .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
@@ -1529,6 +1536,8 @@ struct StudioDeviceView: View {
         if matchedControlTask == nil, device.canSendControlCommands, reportContext.isCurrent, let snapshot {
             let report = StudioPrintControlReport(snapshot)
             if report.isPrinting {
+                let stopReason = StudioPrintControlRules.gate(.stop, report).reason
+                    ?? (device.currentTaskIdentity == nil ? "Use the printer to stop this unidentified print." : nil)
                 actionLayout {
                     if report.jobState == 6 {
                         working("Pausing…", id: "device.job.pausing")
@@ -1543,7 +1552,7 @@ struct StudioDeviceView: View {
                         working("Stopping…", id: "device.job.stopping")
                     } else {
                         jobButton("Stop", symbol: "stop.fill", id: "device.job.stop", destructive: true,
-                                  reason: StudioPrintControlRules.gate(.stop, report).reason ?? (device.currentTaskIdentity == nil ? "Use the printer to stop this unidentified print." : nil)) {
+                                  reason: stopReason) {
                             if let target = device.currentTaskIdentity, StudioPrintControlRules.gate(.stop, StudioPrintControlReport(device.snapshot ?? snapshot)) == .confirm {
                                 pendingStopTask = nil; pendingLocalStop = target.fingerprint; confirmingStop = true
                             }
@@ -1551,6 +1560,9 @@ struct StudioDeviceView: View {
                     }
                     if let phoneSpeed { phoneSpeed }
                     if !boardShowing && !phone { Spacer(minLength: 0) }
+                }
+                if phone && report.jobState != 11, let stopReason {
+                    stopUnavailable(stopReason)
                 }
                 if report.isPaused && report.resumeBlockedOnPrinter {
                     Text(StudioPrinterSnapshot.resumeOnPrinterText).studioFont(.caption).foregroundStyle(StudioColor.textMuted)
@@ -1576,6 +1588,9 @@ struct StudioDeviceView: View {
                 if let phoneSpeed { phoneSpeed }
                 if !boardShowing && !phone { Spacer(minLength: 0) }
             }
+            if phone && !controller.canControlTask(.stop) {
+                stopUnavailable("Waiting for the current print to be confirmed by Companion.")
+            }
         } else if controller.taskControlAttempt?.isUnresolved != true && !confirmedStoppedTask,
                   snapshot.map(StudioDevicePresentation.isActiveJob) ?? (controller.currentObservedPrint != nil) {
             Text(printControlsAvailabilityText)
@@ -1586,6 +1601,13 @@ struct StudioDeviceView: View {
         } else if let phoneSpeed {
             phoneSpeed
         }
+    }
+
+    private func stopUnavailable(_ reason: String) -> some View {
+        Text("Stop unavailable. " + reason)
+            .studioFont(.caption).foregroundStyle(StudioColor.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("device.job.stopReason")
     }
 
     private func jobButton(_ title: String, symbol: String, id: String, destructive: Bool, reason: String?,

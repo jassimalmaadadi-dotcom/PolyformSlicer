@@ -15,7 +15,7 @@ spec = importlib.util.spec_from_file_location("audited_fixture", helper)
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 directory = pathlib.Path(directory)
-fixture.identities(directory)
+fixture.identities(directory, v1=mode == "legacy-v1")
 context = fixture.tls_context(directory, "control", version)
 other = fixture.tls_context(directory, "control", version) if mode == "no-resumption" else context
 

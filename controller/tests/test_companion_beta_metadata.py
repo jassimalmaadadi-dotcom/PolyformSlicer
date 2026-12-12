@@ -5,8 +5,27 @@ import subprocess
 import sys
 import unittest
 
+from controller.release_version import mac_companion_info, mac_distribution_name, validate_mac_release_info
+
 
 class MacCompanionMetadataTests(unittest.TestCase):
+    def test_packaging_refuses_old_or_noncustomer_bundle_before_signing(self):
+        # Metadata only. No DNS lookup, signing tools or Keychain access.
+        current = mac_companion_info("relay.polyform.qa")
+        validate_mac_release_info(current)
+        self.assertEqual(mac_distribution_name(current), "Polyform Slicer Companion 29.app")
+        with self.assertRaises(ValueError):
+            mac_distribution_name({**current, "CFBundleVersion": "28"})
+        with self.assertRaises(ValueError):
+            validate_mac_release_info([])
+        for changed in ({"CFBundleVersion": "28"}, {"StudioSetupContextPath": "/tmp/context"},
+                        {"CFBundleIdentifier": "org.example.Other"}, {"StudioRelayHost": None}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                validate_mac_release_info({**current, **changed})
+        for host in ("relay.example.test", "test.invalid", "relay.example.com", "example.net"):
+            with self.subTest(host=host), self.assertRaisesRegex(ValueError, "test relay"):
+                validate_mac_release_info(mac_companion_info(host))
+
     def test_active_bundle_declares_pairing_permissions_and_public_release(self):
         source = Path(__file__).resolve().parents[1] / "release_version.py"
         process = subprocess.run(
@@ -22,7 +41,15 @@ class MacCompanionMetadataTests(unittest.TestCase):
         self.assertEqual(manifest["NSLocalNetworkUsageDescription"],
                          "Polyform Slicer Companion pairs with your iPhone or iPad and connects to your printer over your local network.")
         self.assertEqual(manifest["CFBundleShortVersionString"], "0.1.0")
-        self.assertEqual(manifest["CFBundleVersion"], "26")
+        self.assertEqual(manifest["CFBundleVersion"], "29")
+        self.assertEqual(manifest["LSMinimumSystemVersion"], "14.0")
         self.assertEqual(manifest["StudioReleaseDisplayVersion"], "v0.1 Beta")
         self.assertEqual(manifest["StudioRelayHost"], "relay.example.test")
         self.assertNotIn("StudioSetupContextPath", manifest)
+
+        # The notice copied into the app must point to this exact build.
+        build = manifest["CFBundleVersion"]
+        notice = (source.parent / "printer-link" / "CORRESPONDING-SOURCE.md").read_text()
+        self.assertIn(f"build {build},", notice)
+        self.assertIn("https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/"
+                      f"v1.1.3-companion.12474/Polyform-Slicer-Companion-macOS-build{build}-source.tar.gz)", notice)

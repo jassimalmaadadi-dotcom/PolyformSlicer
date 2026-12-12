@@ -43,7 +43,8 @@ final class AuthorityGraceTransport: StudioLANTransport {
     private(set) var statusRequests = 0
     func connect(host: String, serial: String, accessCode: String, event: @escaping @Sendable (StudioLANEvent) -> Void) { connections += 1; callback = event }
     func disconnect() { disconnects += 1 }
-    func requestFullStatus() { statusRequests += 1 }
+    var onStatusRequest: (() -> Void)?
+    func requestFullStatus() { statusRequests += 1; onStatusRequest?() }
     func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) {
         commands += 1
         guard acknowledges,
@@ -93,12 +94,20 @@ final class AuthorityGraceTransport: StudioLANTransport {
         if let data = try? JSONSerialization.data(withJSONObject: body) { callback?(.message(data)) }
     }
 
-    func fullReport(state: String = "IDLE", file: String? = nil, model: String = "C12", subtaskID: String? = nil) {
-        callback?(.subscribed)
+    func fullReport(state: String = "IDLE", file: String? = nil, model: String = "C12", subtaskID: String? = nil,
+                    subscribe: Bool = true, inventory: [String: Any] = [:]) {
+        if subscribe { callback?(.subscribed) }
         var print: [String: Any] = ["command": "push_status", "msg": 0, "printer_type": model, "gcode_state": state]
+        print.merge(inventory) { status, _ in status }
         if let file { print["gcode_file"] = file }
         if let subtaskID { print["subtask_id"] = subtaskID }
         if let data = try? JSONSerialization.data(withJSONObject: ["print": print]) { callback?(.message(data)) }
+    }
+
+    func versionOnlyMiniProjects() {
+        callback?(.subscribed)
+        callback?(.message(Data(StudioDeviceUIFixture.a1MiniAMS.utf8)))
+        callback?(.message(Data(StudioDeviceUIFixture.a1MiniProjects.utf8)))
     }
 
     func versionOnlyA1Report() {

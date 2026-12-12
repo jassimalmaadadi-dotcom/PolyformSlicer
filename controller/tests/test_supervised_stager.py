@@ -340,9 +340,21 @@ class LegacyDrainAdmissionTests(unittest.TestCase):
     def setUp(self):
         self.f=Fixture();self.state=self.f.root/'idle-state';self.state.mkdir(mode=0o700)
         database=self.state/'jobs.sqlite3';db=sqlite3.connect(database);db.execute('CREATE TABLE jobs(state TEXT)');db.commit();db.close();database.chmod(0o600)
-        self.policy=SimpleNamespace(data={'state':str(self.state),'port':9443},source_root=Path(__file__).resolve().parents[2])
+        # This suite checks migration *from* the released daemon. The current
+        # daemon changes independently and must never stand in for its predecessor.
+        prior = Path(__file__).with_name('fixtures') / 'build27-supervised-server.py.txt'
+        self.assertEqual(digest(prior.read_bytes()), '1e54bf354e1ec52da619d4f0c7e3a1680668699ad9aea5fbeb380fdf7c54d055')
+        self.daemon = write(self.f.root / 'previous/controller/server/supervised_server.py', prior.read_bytes())
+        self.policy=SimpleNamespace(data={'state':str(self.state),'port':9443},source_root=self.f.root/'previous')
         self.backend=update.MacProcesses();self.backend.policy=lambda _:self.policy
         self.expected={'identity':[321,'start','argv','cwd'],'audit_token':[0,0,0,0,0,321,0,12]}
+    def test_unqualified_predecessor_refused_before_drain(self):
+        self.daemon.write_bytes(self.daemon.read_bytes() + b'\n')
+        with patch.object(update.life.MacOperations, 'run') as probe:
+            with self.assertRaisesRegex(UpdateError, 'unqualified_graceful_shutdown_source'):
+                self.backend.idle('/fixture', self.expected)
+            probe.assert_not_called()
+
     def test_close_wait_http_request_refuses_idle_admission(self):
         with patch.object(update.life.MacOperations,'run',return_value='p321\nf4\nTST=LISTEN\nf5\nTST=CLOSE_WAIT'):
             with self.assertRaisesRegex(UpdateError,'active_http_request_blocks_update'):self.backend.idle('/fixture',self.expected)

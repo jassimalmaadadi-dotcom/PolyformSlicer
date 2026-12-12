@@ -17,7 +17,7 @@ from .storage import DEFAULT_STORAGE_BUDGET, DEFAULT_FREE_SPACE_RESERVE, Storage
 from .supervisor import SupervisorError, WorkerProcess, WorkerSupervisor
 from .bambu_bridge import BambuBridge, BambuBridgeConfigError, parse_config as parse_bambu_bridge_config
 from .bridge_print import BridgePrintJobs
-from .lan_print import LanPrintError, LanPrintJobs, RACK_REVIEW_HELPER_VERSION
+from .lan_print import LanPrintError, LanPrintJobs, RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION
 from .printer_storage import PrinterStorageOperations, PrinterStorageError
 from .printer_link import PrinterLink, PrinterLinkConfigError, launch_config as lan_print_launch_config, parse_config as parse_lan_print_config
 
@@ -161,7 +161,7 @@ def start_lan_print(service, worker):
                      if isinstance(worker.get("expectedPrinterSerial"), str) else None)
 
     def versioned_helper():
-        return link is not None and getattr(link, "snapshot", lambda: {})().get("version") == RACK_REVIEW_HELPER_VERSION
+        return link is not None and getattr(link, "snapshot", lambda: {})().get("version") in (RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION)
 
     def a1_version_model():
         if versioned_helper():
@@ -182,6 +182,7 @@ def start_lan_print(service, worker):
                             mutation_fence=print_model_block,
                             rack_printer_model=lambda: service.lan_rack_printer_model(serial_sha256),
                             rack_fence=lambda: service.lan_print_fence(serial_sha256),
+                            feed_identity=lambda: service.lan_feed_identity(serial_sha256),
                             a1_version_printer_type=a1_version_model)
     except LanPrintError:
         raise ControllerError("private_database_required") from None

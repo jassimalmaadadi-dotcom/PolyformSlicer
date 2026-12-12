@@ -517,6 +517,69 @@ extension StudioPrinterSyncTests {
         _ = try reducer.consume(data)
         try observer.consume(data, report: reducer.latestH2CEvent?.report, receipt: receipt(time), binding: observer.binding)
     }
+    func testA1MiniProjectPairAcceptsBothOrdersWithoutRenewingStatusOnVersionTraffic() throws {
+        let catalog = genericCatalog(model: "Bambu Lab A1 mini")
+        let status = Data(StudioDeviceUIFixture.a1MiniCapturedStatus.utf8)
+        let version = Data(StudioDeviceUIFixture.a1MiniProjects.utf8)
+        let partial = Data(#"{"info":{"command":"get_version","module":[{"name":"ota","sw_ver":"01.04.00.00"}]}}"#.utf8)
+        for versionFirst in [true, false] {
+            var observer = StudioPrinterSyncObservedInventory(binding: binding), reducer = StudioPrinterTelemetryReducer()
+            let events = versionFirst ? [version, status] : [status, version]
+            try genericConsume(events[0], observer: &observer, reducer: &reducer, at: 0)
+            XCTAssertThrowsError(try observer.syncInventory(kind: .filaments, catalog: catalog, now: receipt(0)))
+            try genericConsume(events[1], observer: &observer, reducer: &reducer, at: 1)
+            let originalIdentity = observer.identityReceipt
+            try genericConsume(partial, observer: &observer, reducer: &reducer, at: 25)
+            try genericConsume(version, observer: &observer, reducer: &reducer, at: 26)
+            XCTAssertEqual(observer.identityReceipt, originalIdentity)
+            XCTAssertEqual(observer.modelCode, "N1")
+            XCTAssertTrue(observer.usesVersionIdentity)
+            XCTAssertFalse(observer.modelConflict)
+            let spools = try observer.syncInventory(kind: .filaments, catalog: catalog, now: receipt(26))
+            XCTAssertEqual(spools.model, "Bambu Lab A1 mini")
+            XCTAssertEqual(spools.slots.map(\.id), ["0:0", "0:1", "0:2", "0:3"])
+            XCTAssertEqual(try observer.syncInventory(kind: .printer, catalog: catalog, now: receipt(26)).legacyNozzleDiameter, 0.4)
+            XCTAssertThrowsError(try observer.syncInventory(kind: .filaments, catalog: catalog, now: receipt(32)))
+        }
+    }
+    func testA1MiniProjectPairRequiresOneMatchingBoardAndOTAWithNoContradictions() throws {
+        let version = StudioDeviceUIFixture.a1MiniProjects
+        let catalog = genericCatalog(model: "Bambu Lab A1 mini")
+        let ota = #"{"name":"ota","project_name":"N1"}"#
+        let board = #"{"name":"esp32","project_name":"N1","hw_ver":"AP05"}"#
+        let invalid = [
+            [ota, #"{"name":"esp32","hw_ver":"AP05"}"#],
+            [#"{"name":"ota"}"#, board],
+            [ota, board.replacingOccurrences(of: "N1", with: "N2S")],
+            [ota, board.replacingOccurrences(of: "AP05", with: "AP04")],
+            [ota, #"{"name":"esp32","project_name":"N1","hw_ver":"AP05","product_name":"Bambu Lab A1"}"#],
+            [#"{"name":"ota","product_name":"Bambu Lab A1","project_name":"N1"}"#, board],
+            [#"{"name":"ota","product_name":null,"project_name":"N1"}"#, board],
+            [ota, ota, board], [ota, board, board]
+        ]
+        for modules in invalid {
+            var observer = StudioPrinterSyncObservedInventory(binding: binding), reducer = StudioPrinterTelemetryReducer()
+            try genericConsume(genericReport(), observer: &observer, reducer: &reducer, at: 0)
+            let bad = #"{"info":{"command":"get_version","module":[\#(modules.joined(separator: ","))]}}"#
+            try genericConsume(Data(bad.utf8), observer: &observer, reducer: &reducer, at: 1)
+            XCTAssertTrue(observer.modelConflict, bad)
+            XCTAssertNil(observer.modelCode)
+            XCTAssertThrowsError(try observer.syncInventory(kind: .filaments, catalog: catalog, now: receipt(1)))
+        }
+        for code in ["N1", "N2S", "O1C2", "UNKNOWN"] {
+            var observer = StudioPrinterSyncObservedInventory(binding: binding), reducer = StudioPrinterTelemetryReducer()
+            try genericConsume(genericReport(code: code), observer: &observer, reducer: &reducer, at: 0)
+            try genericConsume(Data(version.utf8), observer: &observer, reducer: &reducer, at: 1)
+            XCTAssertEqual(observer.modelConflict, code != "N1")
+            XCTAssertFalse(observer.usesVersionIdentity)
+            if code == "N1" {
+                XCTAssertEqual(try observer.syncInventory(kind: .filaments, catalog: catalog, now: receipt(1)).slots.count, 1)
+            } else {
+                XCTAssertNil(observer.modelCode)
+                XCTAssertThrowsError(try observer.syncInventory(kind: .filaments, catalog: catalog, now: receipt(1)))
+            }
+        }
+    }
     func testGenericSingleNozzleSyncUsesExactConnectedModelAndCatalogTopology() throws {
         for (code, model) in [("N1", "Bambu Lab A1 mini"), ("N2S", "Bambu Lab A1"),
                               ("C12", "Bambu Lab P1S"), ("C11", "Bambu Lab P1P"),

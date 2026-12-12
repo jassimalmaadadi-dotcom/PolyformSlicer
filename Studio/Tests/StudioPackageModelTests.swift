@@ -92,6 +92,20 @@ final class StudioPackageModelTests: XCTestCase {
     }
 
     @MainActor
+    func testX2DUSBAMSSeparatesUnknownInvalidAndDeclaredCounts() {
+        typealias Setup = StudioNozzleGrouping.X2DUSBAMS
+        XCTAssertEqual(Setup(serialized: nil).declaration, .unknown)
+        XCTAssertEqual(Setup(serialized: ";").declaration, .unknown)
+        XCTAssertEqual(Setup(serialized: "1#0|4#0;1#0|4#0").declaration, .declared)
+        for text in ["1#0|4#1", ";1#0|4#1", "bad;bad", "1#0||4#1;1#0|4#0",
+                     "1#8|4#0;1#1|4#0", "1#0|4#4;1#0|4#1"] {
+            XCTAssertEqual(Setup(serialized: text).declaration, .invalid, text)
+        }
+        XCTAssertFalse(StudioNozzleGrouping.directX2DAMS(["has_filament_switcher": "1"]))
+        XCTAssertFalse(StudioNozzleGrouping.directX2DAMS(["enable_filament_dynamic_map": "true"]))
+    }
+
+    @MainActor
     private func checkStockPackage(modelName: String, code: String, twoColor: Bool = false,
                                    verifyUSBExport: Bool = false, usbAMSHotend: Int? = nil,
                                    verifyPrintRoutes: Bool = false) async throws {
@@ -210,6 +224,7 @@ final class StudioPackageModelTests: XCTestCase {
             let archive = try StudioStorageZip(url: exported.url)
             let image = try XCTUnwrap(archive.data("Metadata/plate_1.png", limit: 2 << 20))
             XCTAssertEqual(exported.x2dPlatePreview, image)
+            XCTAssertEqual(exported.x2dAMS, StudioNozzleGrouping.X2DUSBAMS(serialized: amsCounts?.joined(separator: ";")))
             if let usbAMSHotend { XCTAssertEqual(exported.x2dHotends, [usbAMSHotend]) }
             let source = try XCTUnwrap(CGImageSourceCreateWithData(image as CFData, nil))
             let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
@@ -284,7 +299,9 @@ final class StudioPackageModelTests: XCTestCase {
     func testControllerPreparationCanceledAtLoaderDoesNotReturnStalePackage() async throws {
         let root = try storageRoot("controller-background")
         let gate = PreviewLoadGate()
-        let model = StudioModel(autosavePolicy: .immediate, storageRoot: root, sliceOutputLoader: { url, revision in
+        var usage: [StudioUsageSharing.Event] = []
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: root, recordUsage: { event, _ in usage.append(event) },
+                                sliceOutputLoader: { url, revision in
             let loaded = try await Task.detached { try StudioSliceOutput.load(url: url, expectedRevision: revision) }.value
             await gate.pause()
             return loaded
@@ -303,8 +320,49 @@ final class StudioPackageModelTests: XCTestCase {
         await gate.release()
         let prepared = await task.value
         XCTAssertNil(prepared)
+        XCTAssertEqual(usage, [.sliceAttempt])
         XCTAssertNil(model.printPackage)
         XCTAssertNil(model.packageExportRequest)
+    }
+
+    @MainActor
+    func testUsageCountsFreshSliceAndPublishedFilesOnly() async throws {
+        let root = try storageRoot("usage-offline-exports")
+        var events: [(StudioUsageSharing.Event, Date)] = []
+        let capture = StudioUsageFlowTest.begin()
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: root, recordUsage: {
+            events.append(($0, $1))
+            capture?.record($0, startedAt: $1)
+        })
+        try await loadCube(model, root: root)
+        await model.slice(); try success(model)
+        let package = await model.prepareControllerPackage()
+        XCTAssertNotNil(package)
+        await model.prepareSlicedPackageExport(); try success(model)
+        let cancelled = try XCTUnwrap(model.packageExportRequest)
+        model.packageExportCompleted(requestID: cancelled.id, destination: nil)
+        await model.prepareSlicedPackageExport(); try success(model)
+        let saved = try XCTUnwrap(model.packageExportRequest)
+        model.packageExportCompleted(requestID: cancelled.id, destination: saved.url)
+        XCTAssertEqual(events.map(\.0), [.sliceAttempt, .sliceSuccess])
+        XCTAssertEqual(events.first?.1, events.last?.1)
+        let destination = try StudioLocalFilesExport.save(saved.url, named: "Sliced", to: root)
+        model.packageExportCompleted(requestID: saved.id, destination: destination)
+        model.packagePickerDismissed(requestID: saved.id)
+        model.packageExportCompleted(requestID: saved.id, destination: destination)
+        XCTAssertEqual(events.map(\.0), [.sliceAttempt, .sliceSuccess, .usbExport])
+        await model.prepareGcodeExport(); try success(model)
+        XCTAssertTrue(model.showExporter)
+        let gcode = try StudioLocalFilesExport.save(XCTUnwrap(model.gcodeURL), named: "Toolpath.gcode", to: root)
+        model.showExporter = false
+        model.exportCompleted(.success(gcode))
+        model.exportCompleted(.success(gcode))
+        await model.prepareProjectExport(); try success(model)
+        let project = try XCTUnwrap(model.exportItem?.document.url)
+        model.showExporter = false
+        model.exportCompleted(.success(try StudioLocalFilesExport.save(project, named: "Editable.3mf", to: root)))
+        XCTAssertEqual(events.map(\.0), [.sliceAttempt, .sliceSuccess, .usbExport, .usbExport])
+        await StudioUsageFlowTest.finish(capture)
     }
 
     @MainActor
@@ -597,7 +655,8 @@ final class StudioPackageModelTests: XCTestCase {
     @MainActor
     func testSliceAllMakesEveryPlatePrintableWithoutSlicingAgain() async throws {
         let root = try storageRoot("slice-all-reuse")
-        let model = StudioModel(autosavePolicy: .immediate, storageRoot: root)
+        var usage: [StudioUsageSharing.Event] = []
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: root, recordUsage: { event, _ in usage.append(event) })
         try await loadCube(model, root: root)
         await model.addPlate(); try success(model)
         await model.addShape(.cube, size: 10); try success(model)
@@ -625,6 +684,7 @@ final class StudioPackageModelTests: XCTestCase {
         XCTAssertEqual(model.plateLayout.active, 1)
         XCTAssertEqual(model.preview?.id, shownIdentity)
         XCTAssertEqual(try sliceDirectories(root), slicesBefore, "Saving uses the chosen plate's cached slice")
+        XCTAssertEqual(usage, [.sliceAttempt, .sliceSuccess])
     }
 
 
@@ -1089,7 +1149,22 @@ final class StudioPackageModelTests: XCTestCase {
         defer { device.disconnect() }
         XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial, accessCode: "fixture", remember: false))
         let rack = StudioRackPrinter(code: code)
-        if let rack { transport.rackReport(rack) } else { transport.fullReport(model: code) }
+        let dual = ["O1C2", "N6", "O1D", "O1E"].contains(code)
+        let physical = dual ? 1 : 0
+        // A holder number does not identify a dual-nozzle feed. Use an
+        // explicitly bound left-side AMS for these four positive controls.
+        let inventory: [String: Any]
+        if dual {
+            let tray = ["id": "0", "tray_type": "PLA", "tray_color": "EBEBEBFF"]
+            let unit: [String: Any] = ["id": "0", "info": "103", "tray": [tray]]
+            let nozzles: [[String: Any]] = [["id": 0, "diameter": 0.6, "stat": 0],
+                                             ["id": 1, "diameter": 0.4, "stat": 0]]
+            inventory = ["ams": ["ams_exist_bits": "1", "tray_exist_bits": "1", "ams": [unit]] as [String: Any],
+                         "device": ["nozzle": ["info": nozzles]]]
+        } else {
+            inventory = ["vt_tray": ["id": "255", "tray_type": "PLA"], "nozzle_diameter": "0.4"]
+        }
+        if let rack { transport.rackReport(rack) } else { transport.fullReport(model: code, inventory: inventory) }
         let deadline = Date().addingTimeInterval(3)
         while device.phase != .connected && Date() < deadline { await Task.yield() }
         await settleDeviceIdentityFixture(device)
@@ -1097,7 +1172,7 @@ final class StudioPackageModelTests: XCTestCase {
         let rackInventory = try rack.map { try device.rackPrintFeeds(for: $0) }
         let feed = try rackInventory.map { try XCTUnwrap($0.feeds.first) }
         let slot = feed.map { StudioBridgePrintSlot(syncSlot: $0.spool, catalog: ProfileCatalogState()) } ??
-            StudioBridgePrintSlot(amsID: 255, slotID: 0, material: "PLA", color: "#EBEBEB", filamentID: "", extruder: 1)
+            StudioBridgePrintSlot(amsID: dual ? 0 : 255, slotID: 0, material: "PLA", color: "#EBEBEBFF", filamentID: "", extruder: 1)
         let filament = StudioBridgePrintFilament(index: 0, presetName: "Stock PLA", material: slot.material,
             filamentID: slot.filamentID, color: slot.color, extruder: slot.extruder, slot: slot)
         let mapping = StudioBridgePrintPlan.mappingArrays(projectFilamentCount: 1, used: [filament])
@@ -1106,10 +1181,17 @@ final class StudioPackageModelTests: XCTestCase {
             review = .init(printer: rack, binding: rackInventory.binding, archiveSHA256: package.archiveSHA256, plate: 1,
                            feeds: [feed], v0: mapping.v0, v1: mapping.v1)
         }
+        let evidence: StudioLANPrinter.FeedEvidence? = rack != nil ? nil : .init(
+            feeds: [.init(index: 0, ams_id: slot.amsID, slot_id: slot.slotID, physical: physical,
+                          material: slot.material, color: slot.isExternal ? "" : slot.color)],
+            tools: [.init(id: physical, diameter_um: 400)])
+        transport.onStatusRequest = { [weak transport] in
+            if rack == nil { transport?.fullReport(model: code, subscribe: false, inventory: inventory) }
+        }
         let request = StudioLANPrinter.Request(package: package, taskName: "Stock slice", plateIndex: 1,
-            amsMapping: mapping.v0, amsMapping2: mapping.v1, nozzleMapping: nil, useAMS: rack != nil, bedLeveling: 0,
+            amsMapping: mapping.v0, amsMapping2: mapping.v1, nozzleMapping: nil, useAMS: rack != nil || dual, bedLeveling: 0,
             flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false,
-            printerSerialSHA256: hash, printerModel: model, rackPrintReview: review)
+            printerSerialSHA256: hash, printerModel: model, rackPrintReview: review, feedEvidence: evidence)
         transport.onProjectCommand = { fields in
             XCTAssertEqual(fields["param"] as? String, "Metadata/plate_1.gcode", code)
             XCTAssertEqual(fields["ams_mapping"] as? [Int], mapping.v0, code)
@@ -1121,15 +1203,38 @@ final class StudioPackageModelTests: XCTestCase {
         XCTAssertEqual(direct.jobs.last?.commandAccepted, true, code)
 
         let link = FakeMacLink(lan: .init(enabled: true, helper: "ready", blocking_job_id: nil,
-                                         blocking_state: nil, active: nil, printer_serial_sha256: hash))
+                                         blocking_state: nil, active: nil, printer_serial_sha256: hash, feed_review: 1))
         link.proofSerial = hash
         link.proofModel = code
         link.verifiedRack = rack
+        link.fake.onUpload = { file, _, digest, size in
+            let bytes = try Data(contentsOf: file)
+            XCTAssertEqual(Int64(bytes.count), size, code)
+            let actual = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            XCTAssertEqual(actual, digest, code)
+            XCTAssertEqual(actual, package.archiveSHA256, code)
+            #if targetEnvironment(simulator)
+            // Only the generated stock cubes reach this test. Replay the bytes
+            // seen by the upload endpoint, rather than a reconstructed archive.
+            let archive = XCTAttachment(data: bytes, uniformTypeIdentifier: "public.data")
+            archive.name = "stock-archive-" + code
+            archive.lifetime = .keepAlways
+            self.add(archive)
+            #endif
+        }
         link.fake.onSubmit = { submission in
             XCTAssertEqual(submission.artifactSHA256, package.archiveSHA256, code)
             XCTAssertEqual(submission.amsMapping, mapping.v0, code)
             XCTAssertEqual(submission.amsMapping2, mapping.v1, code)
             XCTAssertEqual(try submission.body()["rack_review"] != nil, rack != nil, code)
+            XCTAssertEqual(try submission.body()["feed_review"] != nil, rack == nil, code)
+            #if targetEnvironment(simulator)
+            let body = try JSONSerialization.data(withJSONObject: submission.body(), options: [.sortedKeys])
+            let request = XCTAttachment(data: body, uniformTypeIdentifier: "public.json")
+            request.name = "stock-request-" + code
+            request.lifetime = .keepAlways
+            self.add(request)
+            #endif
             return .init(job: .init(job_id: submission.jobID, state: "printing", stage: nil, upload_bytes: nil,
                                     total_bytes: nil, printer_file: filename, error: nil, acknowledged: false), created: true)
         }

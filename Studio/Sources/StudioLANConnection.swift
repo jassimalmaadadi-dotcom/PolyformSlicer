@@ -163,6 +163,7 @@ enum StudioLANReadGroup {
 
 protocol StudioLANTransport: AnyObject {
     var usesRemoteAccess: Bool { get }
+    @MainActor var storedPrintRoute: StudioUsageSharing.Route { get }
     /// A remote transport whose pairing's shared direct link is ready (new
     /// streams ride it rather than the relay). Read on any thread.
     var directLinkReady: Bool { get }
@@ -189,6 +190,7 @@ extension StudioLANTransport {
     func observeFullPrinterModel(_ model: String?, serial: String, receivedUptime: TimeInterval) {}
     func observeVersionReply(_ data: Data) {}
     var usesRemoteAccess: Bool { false }
+    @MainActor var storedPrintRoute: StudioUsageSharing.Route { usesRemoteAccess ? .unknown : .direct }
     var directLinkReady: Bool { false }
     var verifiedCertificateChain: [Data]? { nil }
     func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) { completion(false) }
@@ -232,9 +234,14 @@ struct StudioLANConnectionDeadline {
     func failure(at now: TimeInterval, localNetworkDenied: Bool) -> String? {
         guard now >= expiresAt else { return nil }
         if localNetworkDenied { return Self.permissionFailure }
-        return stage == .connection
-            ? "The printer could not be reached. Check Local Network permission, IP address and LAN mode."
-            : "The printer did not complete authentication or status subscription. Check its LAN access code."
+        switch stage {
+        case .connection:
+            return "The printer could not be reached. Check Local Network permission, the printer’s IP address and LAN settings."
+        case .authentication:
+            return "Printer sign-in timed out. Check the eight-character LAN access code on the printer and try again."
+        case .subscription:
+            return "Sign-in succeeded, but the printer did not confirm status updates. Check the serial number and LAN settings, then reconnect."
+        }
     }
 }
 
@@ -244,6 +251,12 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
     private let remoteAccess: StudioRemoteAccess?
     private let monitorPresence: StudioMobilePresence?
     var usesRemoteAccess: Bool { remoteAccess != nil }
+    @MainActor var storedPrintRoute: StudioUsageSharing.Route {
+        guard let remoteAccess else { return .direct }
+        // v3 MQTT uses the relay-only TLS stream. A direct link being
+        // available says nothing about the carrier of an older stream.
+        return remoteAccess.schemaVersion == 3 ? .relay : .unknown
+    }
     /// This attempt's certificate verdict (nil before the first attempt: treated as refused).
     private var trustVerdict: StudioTrustVerdict?
     var directLinkReady: Bool {

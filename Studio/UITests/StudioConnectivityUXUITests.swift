@@ -165,7 +165,21 @@ import XCTest
         XCTAssertTrue(printerCode.waitForExistence(timeout: 10), "The only printer found is picked")
         XCTAssertFalse(app.descendants(matching: .any)["pairing.code"].exists, "The Mac's code comes after the printer")
         stop(large ? "setup-large-printer" : "setup-printer", app)
-        reveal(printerCode); StudioMacPairingUITests.type("12345678", into: printerCode)
+        reveal(printerCode)
+        if !large {
+            StudioMacPairingUITests.type("123456", into: printerCode)
+            XCTAssertTrue(app.staticTexts["setup.find.lengthHint"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["setup.find.connect"].isEnabled)
+        }
+        StudioMacPairingUITests.type("12345678", into: printerCode)
+        if !large {
+            let action = app.buttons["setup.find.connect"]
+            XCTAssertTrue(action.isEnabled && action.isHittable)
+            XCTAssertGreaterThanOrEqual(action.frame.height, 44)
+            let keyboard = app.keyboards.firstMatch
+            if keyboard.exists { XCTAssertLessThanOrEqual(action.frame.maxY, keyboard.frame.minY + 1) }
+            stop("setup-printer-entered", app)
+        }
         StudioMacPairingUITests.connectPrinter(app)
         let code = app.descendants(matching: .any)["pairing.code"]
         XCTAssertTrue(code.waitForExistence(timeout: 10))
@@ -207,7 +221,7 @@ import XCTest
     }
 
     private func stop(_ name: String, _ app: XCUIApplication) {
-        let image = XCTAttachment(screenshot: app.screenshot()); image.name = name; image.lifetime = .keepAlways
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); image.name = name; image.lifetime = .keepAlways
         add(image)
         if ProcessInfo.processInfo.environment["STUDIO_QA_TOUR"] == "1" {
             sleep(2)

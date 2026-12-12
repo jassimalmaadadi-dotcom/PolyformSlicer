@@ -163,6 +163,37 @@ class RequestShapeTests(unittest.TestCase):
 
 
 class LedgerTests(LedgerFixture, unittest.TestCase):
+    def reviewed_request(self):
+        return request(feed_review=dict(schema_version=1, printer_serial_sha256=SHA,
+            printer_type="N1", subscription_id=SESSION, artifact_sha256=SHA, plate_index=1,
+            feeds=[dict(index=0, ams_id=0, slot_id=0, physical=0, material="PLA", color="#FF0000FF")],
+            tools=[dict(id=0, diameter_um=400)], nozzle_mapping=[]))
+
+    def test_review_bound_to_plate_helper_and_live_monitor_through_go(self):
+        version, identity = lp.RACK_REVIEW_HELPER_VERSION, (SESSION, "N1")
+        self.link.snapshot = lambda: {"version": version}
+        self.jobs = self.make(printer_serial_sha256=SHA, feed_identity=lambda: identity)
+        body = self.reviewed_request()
+        self.assertNotIn("feed_review", self.jobs.status())
+        self.assertCode("feed_review_changed", lambda: self.jobs.submit(body))
+        version = lp.FEED_REVIEW_HELPER_VERSION
+        self.assertEqual(self.jobs.status()["feed_review"], 1)
+        for field, value in (("schema_version", True), ("artifact_sha256", "c"*64), ("plate_index", 2),
+                             ("tools", []), ("nozzle_mapping", [1])):
+            wrong = self.reviewed_request()
+            wrong["feed_review"][field] = value
+            self.assertCode("invalid_request", lambda: self.jobs.submit(wrong), status=400)
+        wrong = self.reviewed_request()
+        wrong["mapping"]["ams_mapping2"][0]["slot_id"] = 3
+        self.assertCode("invalid_request", lambda: self.jobs.submit(wrong), status=400)
+        self.assertEqual(self.link.commands("start"), [])
+        self.assertTrue(self.jobs.submit(body)[1])
+        self.assertEqual(self.link.commands("start")[0]["project"]["feed_review"], body["feed_review"])
+        identity = (CONTROLLER, "N1")
+        self.ready()
+        self.assertFalse(self.jobs.submit(body)[1])
+        self.assertEqual(self.link.commands("send"), [])
+
     def rack_request(self, *, model="Bambu Lab H3C"):
         ams, slot, tray = (32, 6, 34) if model.endswith("H3C") else (33, 4, 41)
         return request(
@@ -269,6 +300,19 @@ class LedgerTests(LedgerFixture, unittest.TestCase):
         self.jobs.handle_event({"event": "watch", "job_id": JOB, "state": "printing"}, 1)
         self.assertEqual(self.jobs.get(JOB)["state"], "printing")
         self.assertIsNone(self.jobs.blocking_job())
+
+    def test_legacy_client_can_settle_completed_after_restart_without_replaying(self):
+        self.link.snapshot = lambda: {"version": lp.FEED_REVIEW_HELPER_VERSION}
+        self.jobs.submit(request())
+        self.ready()
+        self.jobs.handle_event({"event": "result", "job_id": JOB, "outcome": "sent", "err_code": 0}, 1)
+        self.jobs.handle_event({"event": "watch", "job_id": JOB, "state": "completed"}, 1)
+        self.reopen()
+        self.assertEqual(self.jobs.get(JOB)["state"], "completed")
+        self.assertIsNone(self.jobs.blocking_job())
+        self.assertTrue(self.jobs.acknowledge(JOB, {"checked": True})["acknowledged"])
+        self.assertFalse(self.jobs.submit(request())[1])
+        self.assertEqual(len(self.link.commands("send")), 1)
 
     def test_start_line_matches_the_protocol(self):
         self.jobs.submit(request(mapping={**request()["mapping"], "nozzle_mapping": None}))

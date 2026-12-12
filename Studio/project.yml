@@ -39,8 +39,6 @@ targets:
         excludes:
           - StudioPairingServerV3.swift
       - path: Resources/Assets.xcassets
-      - path: Resources/PrivacyInfo.xcprivacy
-        buildPhase: resources
       - path: ../bridge
       - path: Resources/ThirdPartyNotices
         type: folder
@@ -63,8 +61,8 @@ targets:
         # slicer in landscape; an iPhone gets the printer app in portrait
         # (StudioPhoneRoot) and never starts the slicer engine.
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: 1.1.2
-        CURRENT_PROJECT_VERSION: "124.73"
+        MARKETING_VERSION: 1.1.3
+        CURRENT_PROJECT_VERSION: "124.74"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridging.h
         OTHER_LDFLAGS: $(inherited) $(STUDIO_CORE_LDFLAGS)
@@ -111,6 +109,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         StudioReleaseVersion: $(MARKETING_VERSION)
+        StudioUsageSharingMode: $(STUDIO_USAGE_SHARING_MODE)
         # Model formats Studio reads, not owns (desktop FT_MODEL): imported
         # declarations (3MF, STEP, AMF and OLTP with Bambu Studio's own
         # identifiers), so Files and Safari offer them to Studio. glTF, FBX,
@@ -230,6 +229,12 @@ targets:
         basedOnDependencyAnalysis: false
       - name: Stage pinned offline resources
         script: 'python3 "$SRCROOT/../scripts/stage-resources.py"'
+        basedOnDependencyAnalysis: false
+    postBuildScripts:
+      - name: Stage matching privacy declaration before signing
+        script: 'python3 -B "$SRCROOT/../scripts/release/stage_usage_privacy.py"'
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/PrivacyInfo.xcprivacy"
         basedOnDependencyAnalysis: false
   StudioModelTests:
     type: bundle.unit-test

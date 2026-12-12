@@ -45,6 +45,18 @@ import XCTest
         XCTAssertEqual(beforeFields.count, 5)
         XCTAssertEqual(beforeFields.first, "automatic")
         XCTAssertFalse(beforeFields.count > 2 ? beforeFields[2].isEmpty : true, "Cube import must have a fitted object")
+        // The selection menu used to extend past the iPad mini’s right edge.
+        let more = app.buttons["selection.more"]
+        let fit = app.buttons["camera.fit"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        XCTAssertTrue(fit.waitForExistence(timeout: 10))
+        XCTAssertTrue(more.isHittable)
+        XCTAssertGreaterThanOrEqual(more.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(more.frame.height, 44)
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(more.frame), "Keep the entire More button on screen")
+        let selection = app.descendants(matching: .any)["selection.bar"].firstMatch
+        XCTAssertTrue(selection.exists)
+        XCTAssertFalse(selection.frame.intersects(fit.frame), "The object bar must leave Fit accessible")
         XCTAssertTrue(menu.isEnabled)
         menu.tap()
         let newProject = app.buttons["New project"]

@@ -40,7 +40,10 @@ enum StudioBuildInfo {
                 }
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
-                if phase == .active, !Self.isHostedUnitTest { StudioUsageMilestones.shared.recordActivity() }
+                if phase == .active, !Self.isHostedUnitTest {
+                    StudioUsageMilestones.shared.recordActivity()
+                    StudioUsageSharing.shared.foreground()
+                }
             }
         }
         .commands { StudioDocumentCommands() }

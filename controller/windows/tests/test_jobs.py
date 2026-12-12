@@ -1,10 +1,12 @@
 """Synthetic HTTP journeys through the actual durable printer ledgers."""
 import contextlib
 import email.message
+import ftplib
 import hashlib
 import io
 import json
 import os
+import socket
 from pathlib import Path
 import tempfile
 import threading
@@ -22,6 +24,7 @@ from controller.server.service import ControllerError, ControllerService
 from controller.server.task_observation import TaskStreamReceipt
 from controller.windows import jobs, printer as printer_api
 from controller.windows.state import WindowsControllerService
+from controller.windows.ftps import FTPFailure
 
 
 SELECTED = {"name": "Fixture", "host": "192.168.0.18", "serial": "SYNTHETIC0123", "access_code": "test-only"}
@@ -30,15 +33,15 @@ STANDARD_PRINT_MODELS = ("N9", "C11", "C12", "N7", "BL-P001", "BL-P002", "C13", 
                          "O1S", "O1D", "O1E", "O1C2")
 
 
-def a1_version(model):
+def a1_version(model, *, projects_only=False):
     # The A1 capture reports two N2S modules and no product name. The mini
     # capture confirms the OTA name even when project names are absent.
     modules = [{"name": "ota"}, {"name": "esp32", "hw_ver": "AP05"}]
-    if model == "N1":
+    if model == "N1" and not projects_only:
         modules[0]["product_name"] = "Bambu Lab A1 mini"
     else:
         for module in modules:
-            module["project_name"] = "N2S"
+            module["project_name"] = model
     return {"command": "get_version", "module": modules}
 
 
@@ -111,6 +114,12 @@ class FixturePrinter:
         self.reports = []
         self.files = {"/fixture.3mf": b"stored sample"}
         self.port = 0
+        self.closed = threading.Event()
+
+    def shutdown(self, how):
+        if how != socket.SHUT_RDWR:
+            raise AssertionError("Unexpected shutdown mode")
+        self.closed.set()
 
     @contextlib.contextmanager
     def mqtt_session(self, printer, anchors):
@@ -140,6 +149,8 @@ class FixturePrinter:
             self.reports.append({"info": version})
 
     def receive_report(self, client, serial, *, timeout, fresh_only=False):
+        if self.closed.is_set():
+            raise ConnectionAbortedError()
         if not self.reports:
             raise TimeoutError()
         return json.dumps(self.reports.pop(0)).encode()
@@ -404,6 +415,121 @@ class JobRoutesTests(unittest.TestCase):
                     self.assertEqual(sent["subtask_id"], "0")
                     self.assertEqual(printer.files["/" + sent["file"]], b"x"*100)
 
+    def test_reviewed_two_color_permutation_crosses_each_non_rack_sender(self):
+        self.service.lan_print_artifact = lambda _: dict(
+            sha256="a"*64, byte_count=100, plates=[1], path=self.service.artifacts/"fixture.3mf")
+        for model in (*STANDARD_PRINT_MODELS, "N1", "N2S"):
+            with self.subTest(model=model), self.model_reports(model=model):
+                dual = model in ("N6", "O1D", "O1E", "O1C2")
+                unit = 16 if model == "N9" else 0
+                info = "005" if model == "N9" else "002" if model in ("N1", "N2S") else "003"
+                status = dict(nozzle_diameter="0.4", ams=dict(
+                    ams_exist_bits="1000" if unit else "1", tray_exist_bits="5000000" if unit else "5",
+                    ams=[dict(id=str(unit), info=info, tray=[
+                        dict(id="0", tray_type="PLA", tray_color="112233FF"),
+                        dict(id="2", tray_type="PETG", tray_color="ABCDEF12")])]))
+                if dual:
+                    status["device"] = dict(nozzle=dict(info=[
+                        dict(id=0, diameter=0.4, stat=0), dict(id=1, diameter=0.6, stat=0)]))
+                is_a1 = model in ("N1", "N2S")
+                printer = FixturePrinter(model=model, drop_reply=is_a1, a1_status="matching" if is_a1 else None,
+                                         status_updates=[status])
+                with self.attach(self.fixture_sender(printer, rack_worker=True)):
+                    body = self.request()
+                    body["options"]["use_ams"] = True
+                    body["mapping"] = dict(ams_mapping=[unit*4 + 2, unit*4],
+                                           ams_mapping2=[dict(ams_id=unit, slot_id=i) for i in (2, 0)])
+                    body["feed_review"] = dict(schema_version=1, printer_serial_sha256=SERIAL_HASH,
+                        printer_type=model, subscription_id=self.service._native_model_sink.session,
+                        artifact_sha256="a"*64, plate_index=1, tools=[dict(id=0, diameter_um=400)],
+                        feeds=[dict(index=0, ams_id=unit, slot_id=2, physical=0, material="PETG", color="#ABCDEF12"),
+                               dict(index=1, ams_id=unit, slot_id=0, physical=0, material="PLA", color="#112233FF")],
+                        nozzle_mapping=[])
+                    path = "/v1/lan-prints"
+                    self.assertEqual(self.call("POST", path, body)[0], 202)
+                    receipt = self.wait_for(path + "/" + body["job_id"], "job", {"printing", "failed", "uncertain"})
+                    self.assertEqual(receipt["state"], "printing")
+                    self.assertEqual(len(printer.frames), 1)
+                    self.assertEqual(printer.frames[0]["ams_mapping2"], body["mapping"]["ams_mapping2"])
+
+    def test_dual_nozzle_external_holder_cannot_prove_the_selected_side(self):
+        from controller.windows.sender import feed_matches
+        for model in ("N6", "O1D", "O1E", "O1C2"):
+            for holder in (254, 255):
+                with self.subTest(model=model, holder=holder):
+                    review = dict(printer_type=model, tools=[dict(id=1, diameter_um=400)],
+                                  feeds=[dict(ams_id=holder, slot_id=0, physical=1, material="PLA")])
+                    status = dict(printer_type=model, vt_tray=dict(id=str(holder), tray_type="PLA"),
+                                  device=dict(nozzle=dict(info=[dict(id=0, diameter=0.6, stat=0),
+                                                                dict(id=1, diameter=0.4, stat=0)])))
+                    self.assertFalse(feed_matches(status, review, model))
+
+    def test_reviewed_ams_and_external_recheck_before_go(self):
+        self.service.lan_print_artifact = lambda _: dict(
+            sha256="a"*64, byte_count=100, plates=[1], path=self.service.artifacts/"fixture.3mf")
+        for unit, change in ((0, None), (254, None), (255, None), (0, "removed"), (0, "material"),
+                             (0, "nozzle"), (254, "wrong_holder"), (255, "missing_type")):
+            with self.subTest(unit=unit, change=change):
+                def status(fault):
+                    tray = dict(id="0", tray_type="PETG" if fault == "material" else "PLA", tray_color="ABCDEF12")
+                    return dict(nozzle_diameter="0.6" if fault == "nozzle" else "0.4",
+                        ams=dict(ams_exist_bits="1", tray_exist_bits="0" if fault == "removed" else "1",
+                                 ams=[dict(id="0", info="002", tray=[tray])]),
+                        vt_tray=dict(id=str(255 if fault == "wrong_holder" else unit),
+                                     tray_type="" if fault == "missing_type" else "PLA"))
+                printer = FixturePrinter(drop_reply=True, model="N1", a1_status="matching",
+                                         status_updates=[status(None), status(None), status(change)])
+                with self.model_reports(model="N1"), self.attach(self.fixture_sender(printer, rack_worker=True)):
+                    body = self.request()
+                    body["options"]["use_ams"] = unit == 0
+                    body["mapping"] = dict(ams_mapping=[0 if unit == 0 else -1],
+                                           ams_mapping2=[dict(ams_id=unit, slot_id=0)])
+                    body["feed_review"] = dict(schema_version=1, printer_serial_sha256=SERIAL_HASH,
+                        printer_type="N1", subscription_id=self.service._native_model_sink.session,
+                        artifact_sha256="a"*64, plate_index=1, tools=[dict(id=0, diameter_um=400)],
+                        feeds=[dict(index=0, ams_id=unit, slot_id=0, physical=0,
+                                    material="PLA", color="#ABCDEF12" if unit == 0 else "")], nozzle_mapping=[])
+                    path = "/v1/lan-prints"
+                    self.assertEqual(self.call("POST", path, body)[0], 202)
+                    job = self.wait_for(path + "/" + body["job_id"], "job", {"printing", "failed"})
+                    self.assertEqual(job["state"], "failed" if change else "printing")
+                    self.assertEqual(self.call("POST", path, body)[0], 200)
+                    self.assertEqual(len(printer.frames), 0 if change else 1)
+                    if not change:
+                        self.assertEqual(printer.frames[0]["ams_mapping2"], body["mapping"]["ams_mapping2"])
+                        self.assertNotIn("feed_review", printer.frames[0])
+
+    def test_upload_failures_keep_stage_but_never_echo_server_text(self):
+        for error, expected in [
+            (FTPFailure("session_not_resumed"), "upload_session_not_resumed"),
+            (FTPFailure("integrity_mismatch"), "upload_integrity_mismatch"),
+            (ftplib.error_perm("530 fixture"), "authentication_rejected"),
+            (ftplib.error_perm("522 fixture"), "upload_protocol_rejected"),
+            (ftplib.error_temp("452 fixture"), "upload_remote_rejected"),
+            (ConnectionResetError("fixture"), "upload_connection_failed"),
+            (TimeoutError("fixture"), "upload_timeout")]:
+            self.assertEqual(jobs.WindowsPrinterTransport._print_failure(error, "upload"), expected)
+
+    def test_a1_status_parser_and_silence_then_recovery(self):
+        sender = self.fixture_sender(FixturePrinter())
+        for state, expected in (("PAUSE", "attention"), ("FAILED", "attention"), ("FINISH", "completed"),
+                                ("PREPARE", "preparing"), ("RUNNING", "printing")):
+            for task in (42, "42", "042", 42.0, True, "43"):
+                record = dict(command="push_status", gcode_state=state, subtask_id=task)
+                self.assertEqual(sender._a1_start_state(record, "42"),
+                                 expected if type(task) in (int, str) and str(task) == "42" else None)
+        events = []
+        sender._event = lambda event, **values: events.append(values["state"])
+        replies = iter([printer_api.ReportIdleTimeout(), dict(command="push_status", gcode_state="RUNNING", subtask_id=42)])
+        def read(*_, **__):
+            value = next(replies)
+            if isinstance(value, TimeoutError):
+                raise value
+            return value
+        sender._read_report = read
+        sender._watch_a1(None, "fixture", "42", None)
+        self.assertEqual(events, ["printing"])
+
     def test_a1_family_requires_exact_task_id_when_the_command_reply_is_lost(self):
         self.service.lan_print_artifact = lambda _: dict(
             sha256="a"*64, byte_count=100, plates=[1], path=self.service.artifacts/"fixture.3mf")
@@ -432,9 +558,9 @@ class JobRoutesTests(unittest.TestCase):
     def test_version_only_a1_reaches_the_same_guarded_http_print_path(self):
         self.service.lan_print_artifact = lambda _: dict(
             sha256="a"*64, byte_count=100, plates=[1], path=self.service.artifacts/"fixture.3mf")
-        for model, version_first in (("N1", True), ("N2S", False)):
-            with self.subTest(model=model, version_first=version_first):
-                version = a1_version(model)
+        for model, version_first, projects_only in (("N1", True, False), ("N1", False, True), ("N2S", False, True)):
+            with self.subTest(model=model, version_first=version_first, projects_only=projects_only):
+                version = a1_version(model, projects_only=projects_only)
                 updates = []
                 if version_first:
                     version["sequence_id"] = "0"
@@ -447,7 +573,7 @@ class JobRoutesTests(unittest.TestCase):
                     self.assertEqual(status["lan_print"]["a1_version_printer_type"], model)
                     _, evidence = self.service._native_model_sink.model_status()
                     self.assertIsNone(evidence.get("printer_type") if evidence is not None else None)
-                    if model == "N2S":
+                    if projects_only:
                         self.assertIsNotNone(self.service.model_write_block(SERIAL_HASH))
                         store = self.storage_request("store_file", artifact_id=self.artifact_id,
                                                      artifact_sha256="a"*64, artifact_byte_count=100)
@@ -486,7 +612,19 @@ class JobRoutesTests(unittest.TestCase):
         invalid = a1_version("N1")
         invalid["module"][1]["hw_ver"] = "AP04"
         board_only = {"command": "get_version", "module": [{"name": "esp32", "hw_ver": "AP05"}]}
-        for model, version in (("N2S", a1_version("N1")), (None, invalid), (None, board_only)):
+        mini = a1_version("N1", projects_only=True)
+        ota, board = mini["module"]
+        invalid_projects = [
+            [ota, {"name": "esp32", "hw_ver": "AP05"}], [{"name": "ota"}, board],
+            [ota, dict(board, project_name="N2S")], [ota, dict(board, hw_ver="AP04")],
+            [ota, dict(board, product_name="Bambu Lab A1")],
+            [dict(ota, product_name="Bambu Lab A1"), board], [dict(ota, product_name=None), board],
+            [ota, ota, board], [ota, board, board],
+        ]
+        failures = [("N2S", a1_version("N1")), ("N2S", mini), (None, invalid), (None, board_only)]
+        failures.extend((None, dict(mini, module=modules)) for modules in invalid_projects)
+        failures.extend(("N1", dict(mini, module=modules)) for modules in invalid_projects)
+        for model, version in failures:
             with self.subTest(model=model, version=version), self.model_reports(model=model, version=version):
                 printer = FixturePrinter(model=model)
                 with self.attach(self.fixture_sender(printer)):

@@ -12,6 +12,15 @@ import XCTest
         StudioExport(document: StudioFileDocument(data: data), type: .studioProject, name: "Project.3mf")
     }
 
+    func testExportNameExplainsEveryBlockedSave() {
+        for name in ["", " ", " Plate", "Plate ", ".3mf", "a/b", "a\\b", "a:b", "a\nb", String(repeating: "é", count: 100)] {
+            XCTAssertNotNil(StudioLocalFilesExport.nameProblem(name), name)
+        }
+        for name in ["Plate", "Plate 2.gcode.3mf", "لوحة", String(repeating: "a", count: 228)] {
+            XCTAssertNil(StudioLocalFilesExport.nameProblem(name), name)
+        }
+    }
+
     func testLocalFilesPublishesUniqueCompletePackagesAndPreservesExistingBytes() async throws {
         let files = FileManager.default, top = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: top, withIntermediateDirectories: true)

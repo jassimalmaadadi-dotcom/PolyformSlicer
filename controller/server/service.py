@@ -642,6 +642,20 @@ class ControllerService:
         return next((model for model in ("Bambu Lab H3C", "Bambu Lab P3C")
                      if self.model_write_block(serial_sha256, rack_project=model) is None), None)
 
+    def lan_feed_identity(self, serial_sha256):
+        """A review never survives replacement of the live monitor subscription."""
+        with self.lock:
+            if self.model_write_block(serial_sha256, a1_project=True) is not None:
+                return None
+            sink = getattr(self, "_native_model_sink", None)
+            if sink is None or sink.expected_sha != serial_sha256 or not sink.has_current_full:
+                return None
+            subscription, evidence = sink.model_status()
+            if subscription is None:
+                return None
+            model = sink.a1_version_model_status() or (evidence or {}).get("printer_type")
+            return subscription.get("session_id"), model
+
     def lan_a1_version_printer_type(self, serial_sha256):
         with self.lock:
             if self.model_write_block(serial_sha256, a1_project=True) is None:

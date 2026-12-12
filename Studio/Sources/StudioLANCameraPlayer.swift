@@ -1280,7 +1280,10 @@ struct StudioLANCameraView: View {
                          // another try, never a separate setup.
                          retryTitle: "Try again",
                          liveNote: StudioLANCameraRecoveryText.note(player.recovery, slowConnection: player.slowConnection)) {
-            if !pictureHosted { StudioSampleLayerView(layer: player.layer) }
+            if !pictureHosted {
+                StudioSampleLayerView(layer: player.layer)
+                    .opacity(StudioLANCameraRecoveryText.note(player.recovery) == nil ? 1 : 0)
+            }
         }
     }
 
@@ -1308,7 +1311,8 @@ struct StudioLANCameraView: View {
                 .frame(height: StudioSize.sectionHeader)
                 ZStack(alignment: .topLeading) {
                     Rectangle().fill(Color.black)
-                    StudioSampleLayerView(layer: player.layer).opacity(player.phase == .live ? 1 : 0)
+                    StudioSampleLayerView(layer: player.layer)
+                        .opacity(player.phase == .live && StudioLANCameraRecoveryText.note(player.recovery) == nil ? 1 : 0)
                     if player.phase != .live {
                         VStack(spacing: StudioSpace.x8) {
                             if player.phase == .connecting { StudioCameraWaitingSymbol(tint: .white) } else { Image(systemName: "video.slash").font(.title2) }
@@ -1366,8 +1370,8 @@ struct StudioLANCameraFullScreen: View {
                                  identifier: "device.camera.direct.fullScreen.image") {
                 StudioSampleLayerView(layer: player.layer, fullScreen: true)
             }
-            .opacity(player.phase == .live ? 1 : 0)
-            .accessibilityHidden(player.phase != .live)
+            .opacity(player.phase == .live && StudioLANCameraRecoveryText.note(player.recovery) == nil ? 1 : 0)
+            .accessibilityHidden(player.phase != .live || StudioLANCameraRecoveryText.note(player.recovery) != nil)
             if player.phase != .live {
                 VStack(spacing: StudioSpace.x12) {
                     if player.phase == .connecting || player.phase == .stopping {
@@ -1382,7 +1386,7 @@ struct StudioLANCameraFullScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityIdentifier("device.camera.direct.fullScreen.status")
             } else if let note = StudioLANCameraRecoveryText.note(player.recovery) {
-                // The last picture stays up while a new session gets back to live.
+                // Keep the display host attached while the old frame is hidden.
                 HStack(spacing: StudioSpace.x8) {
                     ProgressView().controlSize(.small).tint(.white)
                     Text(note).studioFont(.footnote, weight: .semibold)
@@ -1409,7 +1413,8 @@ struct StudioLANCameraFullScreen: View {
                 .accessibilityLabel(StudioLANCameraRecoveryText.slowConnectionDetail)
                 .accessibilityIdentifier("device.camera.direct.fullScreen.status")
             }
-            StudioCameraViewerControls(framing: $framing, close: close, light: light)
+            StudioCameraViewerControls(framing: $framing, close: close, light: light,
+                                       pictureIsLive: player.phase == .live && StudioLANCameraRecoveryText.note(player.recovery) == nil)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("device.camera.direct.fullScreen")

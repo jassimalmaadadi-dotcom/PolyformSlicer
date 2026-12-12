@@ -8,6 +8,15 @@ import XCTest
 /// print-from-storage plan and its project_file, and (simulator) the store
 /// against the in-memory USB stick. No network and no printer.
 @MainActor final class StudioStoragePageTests: XCTestCase {
+    func testStoredStartEligibilityIsSeparateFromProjectPrint() {
+        XCTAssertNil(StudioStoragePrintPlan.storageStartHint(model: "Bambu Lab H2C"))
+        for name in ["Bambu Lab A1 mini", "Bambu Lab X2D", "Bambu Lab H3C"] {
+            XCTAssertTrue(StudioStoragePrintPlan.storageStartHint(model: name)?.contains("editable project") == true)
+        }
+        XCTAssertNotNil(StudioStoragePrintPlan.storageStartHint(model: nil))
+        XCTAssertFalse(StudioStorageText.storageUnavailableText.contains("formatting"))
+    }
+
     private var scratch: URL?
 
     /// A private directory for this test, removed when it ends.
@@ -73,7 +82,7 @@ import XCTest
         XCTAssertEqual(StudioStorageCommand.routes, ["print.project_file"])
         XCTAssertTrue(StudioStorageCommand.routes.isSubset(of: StudioMQTTCodec.appCommandRoutes))
         XCTAssertEqual(StudioStorageCommand.deleteTitle("Benchy.gcode.3mf") + " " + StudioStorageCommand.deleteMessage,
-                       "Delete Benchy.gcode.3mf from the USB stick? This can't be undone.")
+                       "Delete Benchy.gcode.3mf from printer storage? This can't be undone.")
         XCTAssertEqual(StudioStorageCommand.unavailableText, "Printer storage is unavailable. Check the printer connection or Polyform Slicer Companion on your computer.")
         XCTAssertEqual(StudioStorageCommand.taskName("Benchy.gcode.3mf"), "Benchy")
         XCTAssertEqual(StudioStorageCommand.taskName("Cube.3MF"), "Cube")
@@ -260,7 +269,7 @@ import XCTest
         XCTAssertEqual(StudioStorageText.listFailure(StudioStorageError.notFound, folder: .root, timelapseRoot: path("timelapse")),
                        StudioStorageText.storageUnavailableText)
         XCTAssertEqual(StudioStorageText.listFailure(StudioStorageError.notFound, folder: path("timelapse"), timelapseRoot: path("timelapse")),
-                       "The USB stick has no timelapse folder yet.")
+                       "Printer storage has no timelapse folder yet.")
     }
 
     // MARK: Items
@@ -449,7 +458,7 @@ import XCTest
         store.delete(benchy, device: device)
         XCTAssertEqual(store.deleting, benchy.path)
         try await waitUntil({ store.deleting == nil }, "delete")
-        XCTAssertEqual(store.notice?.text, "Deleted Benchy.gcode.3mf from the USB stick.")
+        XCTAssertEqual(store.notice?.text, "Deleted Benchy.gcode.3mf from printer storage.")
         XCTAssertFalse(store.visibleItems().items.contains { $0.path == benchy.path })
         XCTAssertNil(store.downloads[benchy.path])
         XCTAssertFalse(FileManager.default.fileExists(atPath: download.url.path))
@@ -518,8 +527,8 @@ import XCTest
     #endif
 
     func testBatchDeleteSummaryCountsWhatTheListingConfirmed() {
-        XCTAssertEqual(StudioStorageStore.batchSummary(deleted: 3, of: 3), "Deleted 3 files from the USB stick.")
-        XCTAssertEqual(StudioStorageStore.batchSummary(deleted: 1, of: 1), "Deleted 1 file from the USB stick.")
+        XCTAssertEqual(StudioStorageStore.batchSummary(deleted: 3, of: 3), "Deleted 3 files from printer storage.")
+        XCTAssertEqual(StudioStorageStore.batchSummary(deleted: 1, of: 1), "Deleted 1 file from printer storage.")
         XCTAssertEqual(StudioStorageStore.batchSummary(deleted: 1, of: 3), "Deleted 1 of 3 files.")
     }
 }

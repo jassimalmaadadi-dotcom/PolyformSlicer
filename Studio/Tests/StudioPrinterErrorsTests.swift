@@ -155,6 +155,42 @@ final class StudioPrinterErrorsTests: XCTestCase {
         XCTAssertFalse(StudioHMSDictionary.forPrinter(serial: "01P00A000000001", model: "C11").isLoaded)
     }
 
+    func testUnverifiedPrinterWarningsAreReadOnlyAndCannotInheritH2CInstructions() throws {
+        for (serial, model, product) in [(nil, nil, nil), ("31BTEST", nil, nil), ("31BTEST", "N1", nil),
+                                        ("01PTEST", "O1C", nil), ("31BTEST", "O1C", "Bambu Lab A1"),
+                                        ("TEST", "N6", nil), ("TEST", "C12", nil)] as [(String?, String?, String?)] {
+            let source = StudioHMSDictionary.forPrinter(serial: serial, model: model, product: product)
+            XCTAssertFalse(source.isLoaded)
+            for code in [0x07FE_8006, 0x07FF_8012, 0x0300_800A] {
+                let alert = try XCTUnwrap(StudioPrinterErrorPresentation(printError: code, dictionary: source))
+                XCTAssertTrue(alert.actions.isEmpty)
+                XCTAssertTrue(alert.message.contains("Check its screen"))
+                XCTAssertFalse(alert.display.isEmpty)
+                XCTAssertNotNil(alert.hint)
+            }
+        }
+    }
+
+    func testModelSpecificTextNeverEnablesH2COrGenericRecoveryActions() throws {
+        for (prefix, model) in [("20P","N6"), ("22E","N7"), ("26A","N9"), ("32X","N10"),
+                                ("094","O1D"), ("093","O1S"), ("239","O1E")] {
+            let dictionary = StudioHMSDictionary.forPrinter(serial: prefix + "TEST", model: model)
+            XCTAssertTrue(dictionary.isLoaded, model)
+            XCTAssertFalse(dictionary.actionsLoaded)
+            XCTAssertEqual(dictionary.actions(forPrintError: 0x07FF_8012), [])
+            XCTAssertEqual(dictionary.actions(forPrintError: 0x0300_800A), [])
+            XCTAssertFalse(StudioHMSDictionary.forPrinter(serial: "31BTEST", model: model).isLoaded)
+            XCTAssertFalse(StudioHMSDictionary.forPrinter(serial: prefix + "TEST", model: model,
+                                                          product: "Bambu Lab H2C").isLoaded)
+        }
+        let x2d = StudioHMSDictionary.forPrinter(serial: "20PTEST", model: "N6-V2")
+        let h3c = StudioHMSDictionary.forPrinter(serial: "32XTEST", model: "N10")
+        let code = 0x07FE_8006
+        XCTAssertTrue(try XCTUnwrap(x2d.text(forPrintError: code)).contains("left extruder"))
+        XCTAssertNotEqual(x2d.text(forPrintError: code), h3c.text(forPrintError: code))
+        XCTAssertTrue(try XCTUnwrap(StudioPrinterErrorPresentation(printError: code, dictionary: x2d)).actions.isEmpty)
+    }
+
     func testOtherLanguageBlocksAreAFallback() {
         let info = #"""
         {"result":0,"ver":2,"data":{"device_error":{"ver":2,
@@ -245,15 +281,15 @@ final class StudioPrinterErrorsTests: XCTestCase {
         XCTAssertTrue(pileUp.actions.contains(.viewLiveview))
 
         let unknown = try XCTUnwrap(StudioPrinterErrorPresentation(printError: 0x0300_FFFF, dictionary: dictionary))
-        XCTAssertEqual(unknown.message, "Unknown error.")
-        XCTAssertEqual(unknown.hint, "Check the printer's screen.")
+        XCTAssertTrue(unknown.message.contains("Check its screen"))
+        XCTAssertTrue(unknown.hint?.contains("Copy the code") == true)
         XCTAssertEqual(unknown.display, "0300-FFFF")
         XCTAssertEqual(unknown.buttons, [])
         XCTAssertTrue(unknown.allowsClose)
 
         let offline = try XCTUnwrap(StudioPrinterErrorPresentation(printError: 0x0300_8044, dictionary: .unavailable))
-        XCTAssertEqual(offline.message, "Unable to load error details.")
-        XCTAssertEqual(offline.hint, "Check the printer's screen.")
+        XCTAssertTrue(offline.message.contains("warning"))
+        XCTAssertTrue(offline.hint?.contains("no verified description") == true)
 
         let fire = try XCTUnwrap(StudioPrinterErrorPresentation(printError: 0x0300_8044, dictionary: dictionary))
         XCTAssertEqual(fire.buttons, [.turnOffFireAlarm])
@@ -451,7 +487,7 @@ final class StudioPrinterErrorsTests: XCTestCase {
 
         let offline = StudioHMSNotice.notices(hms, dictionary: .unavailable)
         XCTAssertEqual(offline.hidden, 0)
-        XCTAssertEqual(offline.shown.first?.text, "Details unavailable. Check the printer's screen.")
+        XCTAssertTrue(offline.shown.first?.text.contains("Check the printer’s screen") == true)
     }
 
     // MARK: Test printer

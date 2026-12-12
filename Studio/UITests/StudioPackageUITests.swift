@@ -24,6 +24,9 @@ import XCTest
         XCTAssertFalse(app.staticTexts["Needs attention"].exists)
         XCTAssertEqual(app.staticTexts["print.sheet.route"].label, "Set up your printer connection")
         XCTAssertFalse(app.buttons["print.sheet.send"].isEnabled)
+        XCTAssertTrue(app.staticTexts["print.sheet.offlineHelp"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["print.sheet.saveSlicedFile"].isEnabled)
+        XCTAssertFalse(app.buttons["print.sheet.sendFileOnly"].isEnabled)
         capture("whole-app-unpaired-print")
         app.buttons["print.sheet.openPrinter"].tap()
         XCTAssertTrue(app.buttons["setup.close"].waitForExistence(timeout: 15))
@@ -396,6 +399,22 @@ import XCTest
         let save = app.buttons["export.local.save"]
         waitEnabled(save)
         save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["workspace.preview"].isSelected)
+
+        // Repeat through the direct Preview shortcut. Cancelling must keep
+        // the slice and the offline AMS choice, with no pairing involved.
+        let usb = app.buttons["preview.results.saveUSB"]
+        waitEnabled(usb)
+        XCTAssertGreaterThanOrEqual(usb.frame.height, 44)
+        usb.tap()
+        XCTAssertTrue(app.images["export.x2d.preview"].waitForExistence(timeout: 90))
+        XCTAssertTrue(app.staticTexts["export.x2d.ams"].exists)
+        XCTAssertEqual(app.staticTexts["export.x2d.hotends"].label, "Sliced for the left (main) hotend")
+        XCTAssertTrue(app.buttons["export.otherLocation"].isHittable)
+        XCTAssertFalse(app.buttons["setup.close"].exists)
+        capture("offline-usb-direct-save")
+        app.buttons["export.local.cancel"].tap()
         XCTAssertTrue(save.waitForNonExistence(timeout: 30))
         XCTAssertTrue(app.buttons["workspace.preview"].isSelected)
         #endif

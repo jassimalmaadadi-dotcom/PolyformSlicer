@@ -35,7 +35,11 @@ VIAddVersionKey "FileVersion" "${RELEASE_LABEL}"
 VIAddVersionKey "ProductVersion" "${RELEASE_LABEL}"
 VIAddVersionKey "OriginalFilename" "Polyform-Slicer-Companion-Windows-x64-Setup.exe"
 
-!define MUI_FINISHPAGE_TEXT "Use the Polyform Slicer Companion shortcut in the Start menu to open the app."
+Var WelcomeText
+Var FinishText
+Var SetupFailure
+!define MUI_WELCOMEPAGE_TEXT "$WelcomeText"
+!define MUI_FINISHPAGE_TEXT "$FinishText"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -46,6 +50,8 @@ VIAddVersionKey "OriginalFilename" "Polyform-Slicer-Companion-Windows-x64-Setup.
 Var StageDir
 Var CompanionMutex
 Var PreviousInstall
+Var PreviousLauncher
+Var PreviousBuild
 Var RestoreStartup
 
 ; The app holds this exact SID-scoped mutex from process startup. Holding it
@@ -89,7 +95,7 @@ acquired:
     StrCpy $CompanionMutex "$9"
     Return
 running:
-    MessageBox MB_OK|MB_ICONINFORMATION "Polyform Slicer Companion is running. Stop Companion from its window, close it, then run Setup again." /SD IDOK
+    MessageBox MB_OK|MB_ICONINFORMATION "Companion is still running. Open it from the taskbar, choose Stop Companion and wait until it stops. Close its window, then try again." /SD IDOK
     SetErrorLevel 2
     Abort
 unavailable:
@@ -106,12 +112,35 @@ Function RequireEmptyDestination
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
     StrCpy $PreviousInstall ""
     StrCmp $0 "" checkDestination
+    StrCmp $0 "$INSTDIR" currentLocation
     StrCmp $0 "${PREVIOUS_DESTINATION}" 0 occupied
+    StrCpy $PreviousBuild "124.69"
+    StrCpy $PreviousLauncher "${PREVIOUS_LAUNCHER}"
     ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "DisplayVersion"
     StrCmp $1 "${PREVIOUS_VERSION}" 0 occupied
     IfFileExists "$0\${PREVIOUS_LAUNCHER}" 0 occupied
     IfFileExists "$0\Uninstall.exe" 0 occupied
     StrCpy $PreviousInstall "$0"
+    Goto checkDestination
+currentLocation:
+    ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "DisplayVersion"
+    StrCpy $PreviousBuild "124.70"
+    StrCmp $1 "v0.1 Beta (124.70)" supportedCurrentLocation
+    StrCpy $PreviousBuild "124.71"
+    StrCmp $1 "v0.1 Beta (124.71)" supportedCurrentLocation
+    ; Admit the published .73 payload only to a later build. The staged
+    ; verifier still checks both pinned hashes and every installed path.
+!if ${CANDIDATE_BUILD} > 12473
+    StrCpy $PreviousBuild "124.73"
+    StrCmp $1 "v0.1 Beta (124.73)" supportedCurrentLocation
+!endif
+    Goto occupied
+supportedCurrentLocation:
+    IfFileExists "$INSTDIR\${LAUNCHER}" 0 occupied
+    IfFileExists "$INSTDIR\Uninstall.exe" 0 occupied
+    StrCpy $PreviousLauncher "${LAUNCHER}"
+    StrCpy $PreviousInstall "$INSTDIR"
+    Goto clear
 checkDestination:
     IfFileExists "${SHORTCUT}" occupied
     System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r0 ?e'
@@ -120,7 +149,7 @@ checkDestination:
     StrCmp $1 2 clear
     StrCmp $1 3 clear
 occupied:
-    MessageBox MB_OK|MB_ICONINFORMATION "Setup found an existing installation or shortcut. Close and uninstall the existing installation before installing this preview. Your Companion data is kept when you uninstall." /SD IDOK
+    MessageBox MB_OK|MB_ICONINFORMATION "Setup cannot update the existing app or shortcut. Check the installed version in Settings > Apps > Installed apps. If you already have this version, open Companion from Start. Otherwise use a supported update. No files were replaced." /SD IDOK
     SetErrorLevel 2
     Abort
 clear:
@@ -138,10 +167,17 @@ Function .onInit
     ${EndIf}
     Call LockCompanion
     Call RequireEmptyDestination
+    StrCpy $WelcomeText "Install Companion for this Windows account to use Polyform Slicer away from home.$\r$\n$\r$\nFor same-network access or USB export on iPad, you can skip this installation."
+    StrCpy $FinishText "Open Polyform Slicer Companion from Start.$\r$\n$\r$\nFor the first pairing, keep your iPad or iPhone on the same network as this PC and the printer. Choose Pair iPad or Pair iPhone on this PC."
+    StrCmp $PreviousInstall "" done
+    StrCpy $WelcomeText "Update Companion from build $PreviousBuild for this account.$\r$\n$\r$\nSetup checks the previous installation before replacing it. Your saved printers, device pairings and sign-in preference stay with this account."
+    StrCpy $FinishText "Open Polyform Slicer Companion from Start. Check your printers and open Polyform Slicer on each paired device to reconnect.$\r$\n$\r$\nKeep the PC awake and Companion running for access away from home."
+done:
 FunctionEnd
 
 Section "Install"
     Call RequireEmptyDestination
+    StrCpy $SetupFailure "Setup could not finish installing the app. Check that your Windows account can write to its Programs folder and try again."
     ClearErrors
     CreateDirectory "$LOCALAPPDATA\Programs"
     GetTempFileName $StageDir "$LOCALAPPDATA\Programs"
@@ -156,24 +192,25 @@ Section "Install"
     WriteUninstaller "$StageDir\Uninstall.exe"
     IfErrors extractFailed
     SetOutPath "$LOCALAPPDATA\Programs"
-    ; Publish the complete new directory before relinquishing the old install.
-    ; The previous release has a different fixed directory and shortcut.
-    Rename "$StageDir" "$INSTDIR"
-    IfErrors extractFailed
-    StrCpy $StageDir "$INSTDIR"
-    StrCpy $RestoreStartup 0
-    StrCmp $PreviousInstall "" publish
+    ; Keep the staged app separate until the authenticated predecessor exits.
+    ; A restart after removal can resume from a clean install and keeps the vault.
+    ReadRegDWORD $RestoreStartup HKCU "Software\PolyformSlicerCompanion\Setup" "RestoreStartup12471"
+    StrCmp $PreviousInstall "" installStaged
     ; Verify the copy we will execute against the prior published installer.
     InitPluginsDir
     System::Call 'kernel32::CopyFileW(w "$PreviousInstall\Uninstall.exe", w "$PLUGINSDIR\previous-uninstall.exe", i 1) i .r0'
     StrCmp $0 0 previousFailed
-    nsExec::ExecToStack '"$StageDir\runtime\python.exe" -I -B "$StageDir\controller\windows\verify_previous.py" "$PLUGINSDIR\previous-uninstall.exe" "$PreviousInstall\package-checksums.csv"'
+    nsExec::ExecToStack '"$StageDir\runtime\python.exe" -I -B "$StageDir\controller\windows\verify_previous.py" "$PreviousBuild" "$PLUGINSDIR\previous-uninstall.exe" "$PreviousInstall\package-checksums.csv"'
     Pop $0
     Pop $1
     StrCmp $0 0 0 previousFailed
+    StrCpy $RestoreStartup 0
     ReadRegStr $0 HKCU "${RUN_KEY}" "${RUN_VALUE}"
-    StrCmp $0 '$\"$PreviousInstall\${PREVIOUS_LAUNCHER}$\" --startup' 0 +2
+    StrCmp $0 '$\"$PreviousInstall\$PreviousLauncher$\" --startup' 0 +2
     StrCpy $RestoreStartup 1
+    ClearErrors
+    WriteRegDWORD HKCU "Software\PolyformSlicerCompanion\Setup" "RestoreStartup12471" $RestoreStartup
+    IfErrors previousFailed
     ; The old uninstaller owns the same session mutex. Run its authenticated
     ; temp copy synchronously and let it remove only its registered files.
     System::Call 'kernel32::ReleaseMutex(p $CompanionMutex)'
@@ -184,7 +221,14 @@ Section "Install"
     Call LockCompanion
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
     StrCmp $0 "" 0 previousFailed
-publish:
+installStaged:
+    ; Recheck the fixed path and the shortcut after reacquiring the mutex.
+    ; No existing or unrelated destination is replaced.
+    IfFileExists "${SHORTCUT}" previousFailed
+    ClearErrors
+    Rename "$StageDir" "$INSTDIR"
+    IfErrors extractFailed
+    StrCpy $StageDir "$INSTDIR"
     ClearErrors
     SetOutPath "$INSTDIR"
     CreateShortCut "${SHORTCUT}" "$INSTDIR\${LAUNCHER}"
@@ -200,10 +244,12 @@ publish:
     StrCmp $RestoreStartup 1 0 +2
     WriteRegStr HKCU "${RUN_KEY}" "${RUN_VALUE}" '$\"$INSTDIR\${LAUNCHER}$\" --startup'
     IfErrors registrationFailed
+    DeleteRegValue HKCU "Software\PolyformSlicerCompanion\Setup" "RestoreStartup12471"
+    DeleteRegKey /ifempty HKCU "Software\PolyformSlicerCompanion\Setup"
     Goto installed
 
 previousFailed:
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Setup could not verify or replace the previous Companion installation. Your saved pairing and printer data remain in your account." /SD IDOK
+    StrCpy $SetupFailure "Setup could not verify or replace the previous app. Close Companion in every session and try the official update again. Your saved printers and pairing data remain in your account."
     Goto extractFailed
 registrationFailed:
     Delete "${SHORTCUT}"
@@ -216,7 +262,7 @@ extractFailed:
     Delete "$StageDir\Uninstall.exe"
     RMDir "$StageDir"
 stageFailed:
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Setup could not finish installing the app. Check that your Windows account can write to its Programs folder and try again." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$SetupFailure" /SD IDOK
     SetErrorLevel 2
     Abort
 installed:

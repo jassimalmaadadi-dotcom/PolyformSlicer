@@ -39,6 +39,35 @@ final class StudioPrepareFramingTests: XCTestCase {
         }
     }
 
+    func testRelativeFlipOnTiltedPartsAndGroupsPreservesBedAndFullTurn() throws {
+        let tilted = rotationTarget("a", offset: SIMD3(150, 160, 30))
+        let level = rotationTarget("b", offset: SIMD3(240, 180, 30), rotation: .zero)
+        for selection in [[tilted], [level], [tilted, level]] {
+            for axis in 0..<3 {
+                let changes = try XCTUnwrap(StudioPrepareRotation.plans(selection, axis: axis, degrees: 180))
+                var reversed: [StudioViewportRotationTarget] = []
+                for change in changes {
+                    let target = change.target
+                    let oldNormal = target.context.pose.rotationMatrix.columns.2
+                    let newNormal = change.plan.pose.rotationMatrix.columns.2
+                    XCTAssertEqual(newNormal.z, axis == 2 ? oldNormal.z : -oldNormal.z, accuracy: 1e-8)
+                    var next = target.context
+                    next.pose = change.plan.pose
+                    reversed.append(.init(objectID: target.objectID, instanceID: target.instanceID, context: next))
+                }
+                XCTAssertEqual(try XCTUnwrap(StudioPrepareRotation.bounds(reversed)).min.z, 0, accuracy: 1e-8)
+                let restored = try XCTUnwrap(StudioPrepareRotation.plans(reversed, axis: axis, degrees: 180))
+                for (original, change) in zip(selection, restored) {
+                    for column in 0..<3 {
+                        XCTAssertLessThan(simd_length(original.context.pose.rotationMatrix[column] -
+                            change.plan.pose.rotationMatrix[column]), 1e-8)
+                    }
+                    XCTAssertLessThan(simd_length(original.context.pose.offset - change.plan.pose.offset), 1e-7)
+                }
+            }
+        }
+    }
+
     func testAbsoluteXYZFieldsPreserveOtherComponentsAndScaleOnTiltedObject() throws {
         let target = rotationTarget("numeric", offset: SIMD3(180, 160, 30))
         for axis in 0..<3 {

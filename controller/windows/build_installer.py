@@ -104,6 +104,7 @@ def main():
         shutil.copyfile(HERE / "installer.nsi", folder / "installer.nsi")
         environment = dict(os.environ, NSISDIR=str(args.nsis_dir))
         subprocess.run([args.makensis, "-NOCD", "-V2", "-WX", f"-DPRODUCT_VERSION={version}",
+                        f"-DCANDIDATE_BUILD={int(version.rsplit('.', 1)[1])}",
                         f"-DRELEASE_LABEL={display}", "installer.nsi"], cwd=folder, env=environment, check=True)
         os.link(folder / "Polyform-Slicer-Companion-Windows-x64-Setup.exe", args.output)
     print(json.dumps({"output": str(args.output), "payload_files": len(paths),

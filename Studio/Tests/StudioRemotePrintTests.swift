@@ -223,6 +223,44 @@ import XCTest
         XCTAssertEqual(printer.jobs.last?.state, .failed)
     }
 
+    func testOrdinaryFeedProofRequiresUpdatedHostBeforeUpload() async throws {
+        let (root, folder, package) = try fixture(); defer { cleanUp(root, folder) }
+        let old = StudioControllerLanPrintStatus(enabled: true, helper: "ready", blocking_job_id: nil,
+            blocking_state: nil, active: nil, printer_serial_sha256: printerSHA)
+        let link = FakeMacLink(lan: old)
+        let printer = StudioLANPrinter(storageRoot: root)
+        do {
+            try await printer.startViaMac(request(package), link: link)
+            XCTFail("An unreviewed request reached a legacy host")
+        } catch StudioLANPrintError.otherLedger(let reason) {
+            XCTAssertTrue(reason.contains("Update Companion"))
+        }
+        XCTAssertEqual(link.fake.uploads, 0)
+        XCTAssertEqual(link.fake.submits, 0)
+    }
+
+    func testVerifiedFeedIsSentWithItsPlateDigestAndSubscription() async throws {
+        let (root, folder, package) = try fixture(); defer { cleanUp(root, folder) }
+        let printer = StudioLANPrinter(storageRoot: root)
+        let link = FakeMacLink()
+        link.fake.onSubmit = { submission in
+            let body = try submission.body()
+            let proof = try XCTUnwrap(body["feed_review"] as? [String: Any])
+            XCTAssertEqual(proof["artifact_sha256"] as? String, submission.artifactSHA256)
+            XCTAssertEqual(proof["plate_index"] as? Int, submission.plateIndex)
+            XCTAssertEqual(proof["subscription_id"] as? String, link.proofSubscription.uuidString.lowercased())
+            XCTAssertEqual(proof["printer_serial_sha256"] as? String, printerSHA)
+            XCTAssertEqual((proof["feeds"] as? [[String: Any]])?.first?["material"] as? String, "PLA")
+            XCTAssertEqual((proof["tools"] as? [[String: Any]])?.first?["diameter_um"] as? Int, 400)
+            return StudioLanPrintReceipt(job: self.macJob(submission.jobID, "completed"), created: true)
+        }
+        defer { link.fake.onSubmit = { _ in throw URLError(.cancelled) } }
+        try await printer.startViaMac(request(package), link: link)
+        XCTAssertEqual(printer.jobs.last?.state, .completed)
+        XCTAssertEqual(printer.jobs.last?.headline, "Print completed")
+        XCTAssertEqual(link.fake.submits, 1)
+    }
+
     func testValidModelProofKeepsExistingMacSubmission() async throws {
         let (root, folder, package) = try fixture(); defer { cleanUp(root, folder) }
         let link = FakeMacLink(), printer = StudioLANPrinter(storageRoot: root)
@@ -312,6 +350,68 @@ import XCTest
         XCTAssertEqual(api.submits, 1, "One POST")
         XCTAssertEqual(api.uploads, 1)
         print("SIM_START O1C2 companion accepted matchingJob oneUpload oneSubmit")
+    }
+
+    func testUsageRecordsOnlyTheSubmittedTransportAndOneTerminalResult() async throws {
+        for scenario in ["local", "unknown", "duplicate", "finished", "unconfirmed", "pause", "disabled", "revoked"] {
+            let (root, folder, package) = try fixture()
+            defer { cleanUp(root, folder) }
+            let link = FakeMacLink(), api = link.fake, usage = StudioPrintUsageSpy()
+            usage.enabled = scenario != "disabled"
+            let printer = StudioLANPrinter(storageRoot: root, usage: usage)
+            api.printSubmissionRoute = .relay
+            api.onUpload = { _, _, _, _ in
+                XCTAssertTrue(usage.events.isEmpty)
+                api.printSubmissionRoute = scenario == "unknown" ? .unknown : .local
+            }
+            defer { api.onUpload = { _, _, _, _ in } }
+            let state = ["finished": "completed", "unconfirmed": "unconfirmed", "pause": "attention"][scenario] ?? "printing"
+            api.onSubmit = { submission in
+                usage.enabled = scenario != "revoked"
+                return StudioLanPrintReceipt(job: self.macJob(submission.jobID, state), created: scenario != "duplicate")
+            }
+            try await printer.startViaMac(request(package), link: link)
+            let id = try XCTUnwrap(printer.jobs.last?.id)
+            api.printSubmissionRoute = .relay
+            api.onLookup = { id in self.macJob(id, state) }
+            _ = await printer.checkWithMac(id, link: link)
+            let restored = StudioLANPrinter(storageRoot: root, usage: usage)
+            _ = await restored.checkWithMac(id, link: link)
+            XCTAssertEqual(api.submits, 1)
+            if ["duplicate", "disabled", "revoked"].contains(scenario) {
+                XCTAssertTrue(usage.events.isEmpty, scenario)
+            } else {
+                XCTAssertEqual(usage.events, [state == "printing" ? .printStarted : .printUnconfirmed], scenario)
+                XCTAssertEqual(usage.routes, [scenario == "unknown" ? .unknown : .local], scenario)
+                XCTAssertEqual(usage.keys, [id.uuidString])
+            }
+        }
+    }
+
+    func testUsagePreservesOriginalRouteWhenRecoveredByAnotherClient() async throws {
+        let (root, folder, package) = try fixture()
+        defer { cleanUp(root, folder) }
+        let link = FakeMacLink(), usage = StudioPrintUsageSpy()
+        usage.capture = StudioUsageFlowTest.begin()
+        link.fake.printSubmissionRoute = .relay
+        link.fake.onSubmit = { _ in throw URLError(.networkConnectionLost) }
+        let printer = StudioLANPrinter(storageRoot: root, macPollDelay: { _ in await Task.yield() }, usage: usage)
+        try await printer.startViaMac(request(package), link: link)
+        let id = try XCTUnwrap(printer.jobs.last?.id)
+        await settle("Initial lookup cannot see the row yet") { printer.missingOnMac.contains(id) && printer.macFollowingJob == nil }
+        XCTAssertTrue(usage.events.isEmpty, "Waiting for the original job's status")
+        XCTAssertEqual(try saved(root).last?.pendingUsageRoute, .relay)
+        let restored = StudioLANPrinter(storageRoot: root, usage: usage)
+        link.fake.printSubmissionRoute = .local
+        link.fake.onLookup = { id in self.macJob(id, "printing") }
+        _ = await restored.checkWithMac(id, link: link)
+        _ = await restored.checkWithMac(id, link: link)
+        XCTAssertEqual(usage.events, [.printStarted])
+        XCTAssertEqual(usage.routes, [.relay])
+        XCTAssertEqual(usage.keys, [id.uuidString])
+        XCTAssertEqual(link.fake.submits, 1)
+        XCTAssertNil(try saved(root).last?.pendingUsageRoute)
+        await StudioUsageFlowTest.finish(usage.capture)
     }
 
     func testLostPOSTAnswerBecomesUncertainAndIsSettledByReadingTheMacNeverByResending() async throws {
@@ -422,7 +522,8 @@ import XCTest
         let (root, folder, package) = try fixture()
         defer { cleanUp(root, folder) }
         let link = FakeMacLink(), api = link.fake
-        let printer = StudioLANPrinter(storageRoot: root, macPollDelay: { _ in await Task.yield() })
+        let usage = StudioPrintUsageSpy()
+        let printer = StudioLANPrinter(storageRoot: root, macPollDelay: { _ in await Task.yield() }, usage: usage)
         api.onSubmit = { _ in throw StudioLanPrintFailure.refused(status: 409, code: "print_job_in_progress") }
         try await printer.startViaMac(request(package), link: link)
         XCTAssertEqual(printer.jobs.last?.state, .failed)
@@ -439,6 +540,7 @@ import XCTest
         XCTAssertEqual(printer.jobs.last?.reason, "The printer was busy.")
         XCTAssertNil(printer.blockingJob)
         XCTAssertEqual(api.submits, 2, "One POST per job")
+        XCTAssertEqual(usage.events, [.printFailed], "The conflicting ID cannot identify our attempt")
     }
 
     func testMacReportedOutcomesNeedTheOwnersCheckOnTheMac() async throws {
@@ -609,7 +711,7 @@ import XCTest
         XCTAssertFalse(link.remotePrintReadiness.isReady, "No client: not connected")
         XCTAssertEqual(FakeMacLink(lan: nil).remotePrintReadiness.reason, "Polyform Slicer Companion on your computer can't print over its network link yet.")
         XCTAssertEqual(FakeMacLink(lan: .unreadableSection).remotePrintReadiness.reason, "Your computer's print status couldn't be read.")
-        for (helper, reason) in [("credential_unavailable", "On your computer, open Studio Mac Print Sender and enter the printer's access code."),
+        for (helper, reason) in [("credential_unavailable", "On your computer, open Polyform Slicer Companion and enter the printer's access code."),
                                  ("starting", "Your computer's printer link is starting."),
                                  ("unavailable", "Your computer's printer link isn't running."),
                                  ("something_new", "Your computer's printer link isn't running.")] {
@@ -1095,7 +1197,7 @@ import XCTest
         XCTAssertEqual(StudioRemotePrintText.jobReason("printer_refused"), "The printer refused the print.")
         XCTAssertEqual(StudioRemotePrintText.jobReason("helper_stopped"), "The printer link on your computer stopped.")
         XCTAssertEqual(StudioRemotePrintText.jobReason("printer_link_unavailable"), "The printer link on your computer isn't running.")
-        XCTAssertTrue(StudioRemotePrintText.jobReason("upload_remote_rejected_partial_file_possible")?.contains("USB stick") == true)
+        XCTAssertTrue(StudioRemotePrintText.jobReason("upload_remote_rejected_partial_file_possible")?.contains("printer storage") == true)
         XCTAssertFalse(StudioRemotePrintText.jobReason("upload_cancelled")?.contains("Part of the file") == true)
         XCTAssertEqual(StudioRemotePrintText.jobReason("something_new"), "Your computer reported: something new.", "Generic fallback kept")
         XCTAssertNil(StudioRemotePrintText.jobReason(nil))
@@ -1131,7 +1233,9 @@ import XCTest
     private func request(_ package: StudioPrintPackage) -> StudioLANPrinter.Request {
         StudioLANPrinter.Request(package: package, taskName: "Benchy", plateIndex: 1, amsMapping: [0, -1],
             amsMapping2: [["ams_id": 0, "slot_id": 0], ["ams_id": 255, "slot_id": 255]], nozzleMapping: nil, useAMS: true,
-            bedLeveling: 2, flowCalibration: 2, nozzleOffsetCalibration: 0, timelapse: false, printerSerialSHA256: printerSHA, printerModel: "Bambu Lab H2C")
+            bedLeveling: 2, flowCalibration: 2, nozzleOffsetCalibration: 0, timelapse: false, printerSerialSHA256: printerSHA, printerModel: "Bambu Lab H2C",
+            feedEvidence: .init(feeds: [.init(index: 0, ams_id: 0, slot_id: 0, physical: 0, material: "PLA", color: "#C0FFEE")],
+                                tools: [.init(id: 0, diameter_um: 400)]))
     }
 
     private func saved(_ root: URL) throws -> [StudioLANPrintJob] {
@@ -1208,7 +1312,7 @@ private let printerSHA = StudioRemotePrintPolicy.printerSerialSHA256("01P00C4701
     var remotePrintAPI: (any StudioControllerAPI)? { connected ? fake : nil }
 
     init(lan: StudioControllerLanPrintStatus? = StudioControllerLanPrintStatus(enabled: true, helper: "ready",
-            blocking_job_id: nil, blocking_state: nil, active: nil, printer_serial_sha256: printerSHA)) {
+            blocking_job_id: nil, blocking_state: nil, active: nil, printer_serial_sha256: printerSHA, feed_review: 1)) {
         remotePrintStatus = StudioControllerStatus(api_version: 1, controller_id: controllerID, session_id: sessionID,
             worker: .init(connected: true, heartbeat_age_seconds: 0), capabilities: [:], printer: nil, lan_print: lan)
     }
@@ -1222,6 +1326,7 @@ private let printerSHA = StudioRemotePrintPolicy.printerSerialSHA256("01P00C4701
 }
 
 @MainActor final class FakeMacAPI: StudioControllerAPI {
+    var printSubmissionRoute: StudioUsageSharing.Route = .unknown
     var onUpload: (URL, UUID, String, Int64) throws -> Void = { _, _, _, _ in }
     var onSubmit: (StudioLanPrintSubmission) throws -> StudioLanPrintReceipt = { _ in throw URLError(.timedOut) }
     var onLookup: (UUID) throws -> StudioLanPrintJob = { _ in throw StudioControllerError.notFound }

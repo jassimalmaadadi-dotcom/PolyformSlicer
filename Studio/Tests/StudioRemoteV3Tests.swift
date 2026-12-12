@@ -23,6 +23,25 @@ final class StudioRemoteV3Tests: XCTestCase {
         XCTAssertFalse(route.requiresPairingUpgrade)
         XCTAssertEqual(try StudioRemoteAccess.decode(JSONEncoder().encode(route)), route)
     }
+    @MainActor func testPrintRouteComesFromBoundTransportWithoutSendingRequests() async throws {
+        let route = try decode(object())
+        let configuration = try route.gatewayTLSConfiguration()
+        // Both clients target the same synthetic computer. Only the second
+        // installs the loopback WSS proxy. No health, camera or print request.
+        let local = try StudioControllerClient(configuration: configuration, token: "synthetic-local-token")
+        defer { local.invalidate() }
+        let relay = try await StudioControllerClient.paired(configuration: configuration, token: "synthetic-relay-token",
+                                                            remoteAccess: route)
+        defer { relay.invalidate() }
+        XCTAssertEqual(local.printSubmissionRoute, .local)
+        XCTAssertEqual(relay.printSubmissionRoute, .relay)
+        XCTAssertEqual(StudioLANConnection().storedPrintRoute, .direct)
+        XCTAssertEqual(StudioLANConnection(remoteAccess: route).storedPrintRoute, .relay)
+
+        var old = object(); old["schema_version"] = 2
+        for key in ["relay_username", "relay_secret", "gateway_certificate_pem"] { old.removeValue(forKey: key) }
+        XCTAssertEqual(StudioLANConnection(remoteAccess: try decode(old)).storedPrintRoute, .unknown)
+    }
     func testSharedRelayAndGatewaySecretRefused() throws {
         var value = object(); value["relay_secret"] = value["secret"]
         XCTAssertThrowsError(try decode(value))

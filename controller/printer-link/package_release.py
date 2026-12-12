@@ -3,7 +3,6 @@ import argparse
 import json
 from pathlib import Path
 import plistlib
-import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from controller.fresh_install import Runtime
+from controller.release_version import mac_distribution_name
 from controller.stage_fresh_companion import seal_runtime, stage
 
 MACHO_HEADERS = {bytes.fromhex(value) for value in (
@@ -42,15 +42,16 @@ def main():
     if "Applications" in output.parts:
         parser.error("Select an inactive build directory outside Applications")
     info = plistlib.loads((args.app / "Contents/Info.plist").read_bytes())
-    bundle_id = "org.polyform.Studio.ControllerPrinterLink"
-    if (info.get("CFBundleIdentifier") != bundle_id or "StudioSetupContextPath" in info
-            or not re.fullmatch(r"[0-9]+", info.get("CFBundleVersion", ""))):
-        parser.error("Expected a fresh Companion Release bundle")
+    try:
+        filename = mac_distribution_name(info)
+    except ValueError as error:
+        parser.error(str(error))
+    bundle_id = info["CFBundleIdentifier"]
     output.mkdir(mode=0o700, exist_ok=False)
     built = stage(args.app.resolve(), args.python_payload.resolve(), ROOT, output / "staged",
                   python_relative="bin/python3.13", team=args.team)
     original = Path(built["app"])
-    app = original.with_name("Polyform Slicer Companion.app")
+    app = original.with_name(filename)
     original.rename(app)
     notices = app / "Contents/Resources/Distribution"
     notices.mkdir()

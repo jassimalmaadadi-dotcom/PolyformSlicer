@@ -1,21 +1,24 @@
 import Foundation
 import SwiftUI
 
-/// One consent window. Only the aggregate flags and its random deletion
-/// receipt are eligible for the staged ingestion contract.
+/// Local consent only. A simulator sharing trial must create a separate window.
 struct StudioUsageWindow: Codable, Equatable {
     enum Platform: String, Codable { case iPad = "ipad", iPhone = "iphone" }
-    enum Milestone { case slice, localConnection, companionConnection, printStarted }
+    enum Milestone { case sliceAttempt, slice, localConnection, computerConnection, companionConnection, printAttempt, printStarted }
     static let lifetimeDays = 90
 
     let consentedAt: Date
     private(set) var summary: Summary
 
     struct Summary: Codable, Equatable {
-        let schema: Int
+        var schema: Int
         let receipt: UUID
         let platform: Platform
         let cohortDay: Int
+        // Absent on old, local-only consent. These stay absent until a new opt-in.
+        var sliceAttempt: Bool?
+        var computerConnection: Bool?
+        var printAttempt: Bool?
         var slice = false
         var localConnection = false
         var companionConnection = false
@@ -27,7 +30,8 @@ struct StudioUsageWindow: Codable, Equatable {
 
     init(platform: Platform, at now: Date) {
         consentedAt = now
-        summary = .init(schema: 1, receipt: UUID(), platform: platform, cohortDay: Self.day(now))
+        summary = .init(schema: 2, receipt: UUID(), platform: platform, cohortDay: Self.day(now),
+                        sliceAttempt: false, computerConnection: false, printAttempt: false)
     }
 
     private static func day(_ date: Date) -> Int { Int(floor(date.timeIntervalSince1970 / 86_400)) }
@@ -46,10 +50,22 @@ struct StudioUsageWindow: Codable, Equatable {
         guard now >= consentedAt, (0..<Self.lifetimeDays).contains(ageInDays(at: now)),
               startedAt.map({ $0 >= consentedAt && $0 <= now }) ?? true else { return }
         switch event {
-        case .slice: if summary.platform == .iPad { summary.slice = true }
+        case .sliceAttempt:
+            if summary.schema == 2, summary.platform == .iPad { summary.sliceAttempt = true }
+        case .slice:
+            if summary.platform == .iPad {
+                summary.slice = true
+                if summary.schema == 2 { summary.sliceAttempt = true }
+            }
+        case .computerConnection:
+            if summary.schema == 2 { summary.computerConnection = true }
+        case .printAttempt:
+            if summary.schema == 2 { summary.printAttempt = true }
         case .localConnection: summary.localConnection = true
         case .companionConnection: summary.companionConnection = true
-        case .printStarted: summary.printStarted = true
+        case .printStarted:
+            summary.printStarted = true
+            if summary.schema == 2 { summary.printAttempt = true }
         }
     }
 }
@@ -70,7 +86,7 @@ struct StudioUsageWindow: Codable, Equatable {
 
     @Published private(set) var enabled = false
     @Published private(set) var storageIssue: String?
-    private var window: StudioUsageWindow?
+    @Published private var window: StudioUsageWindow?
     private let directory: URL
     private let defaults: UserDefaults
     private let now: () -> Date
@@ -89,7 +105,7 @@ struct StudioUsageWindow: Codable, Equatable {
         self.platform = platform
         if defaults.bool(forKey: consentKey), let data = try? Data(contentsOf: file),
            let saved = try? JSONDecoder().decode(StudioUsageWindow.self, from: data),
-           saved.summary.schema == 1 {
+           [1, 2].contains(saved.summary.schema) {
             window = saved
             enabled = true
         }
@@ -156,18 +172,81 @@ struct StudioUsageWindow: Codable, Equatable {
 struct StudioUsageSettingsSection: View {
     @ObservedObject private var usage = StudioUsageMilestones.shared
 
+    private func milestone(_ label: String, _ reached: Bool) -> some View {
+        LabeledContent(label, value: reached ? "Yes" : "Not recorded")
+    }
+
     var body: some View {
         Section {
-            Toggle("Measure app usage", isOn: Binding(get: { usage.enabled }, set: { usage.setEnabled($0) }))
+            Toggle("Measure usage on this device", isOn: Binding(get: { usage.enabled }, set: { usage.setEnabled($0) }))
                 .accessibilityIdentifier("app.settings.usage-consent")
+            if let report = usage.report {
+                DisclosureGroup("On this device") {
+                    if report.platform == .iPad {
+                        if let attempt = report.sliceAttempt { milestone("Slice requested", attempt) }
+                        milestone("Slice completed", report.slice)
+                    }
+                    milestone("Local printer connected", report.localConnection)
+                    if let connected = report.computerConnection {
+                        milestone("Computer connected", connected)
+                        milestone("Away printer connected", report.companionConnection)
+                    } else {
+                        milestone("Companion connected", report.companionConnection)
+                    }
+                    if let attempt = report.printAttempt { milestone("Print submitted", attempt) }
+                    milestone("Print running confirmed", report.printStarted)
+                    milestone("Returned on another day", report.repeatUse)
+                    milestone("Returned on day 7", report.active7)
+                    milestone("Returned on day 30", report.active30)
+                }.accessibilityIdentifier("app.settings.usage-report")
+            }
             if usage.enabled || usage.storageIssue != nil {
-                Button("Delete usage data", role: .destructive) { usage.setEnabled(false) }
+                Button("Delete on-device record", role: .destructive) { usage.setEnabled(false) }
                     .accessibilityIdentifier("app.settings.usage-delete")
             }
         } header: {
-            StudioFormHeader("Usage measurement")
+            StudioFormHeader("On-device measurement")
         } footer: {
-            Text(usage.storageIssue ?? "Optional. Records the first successful slice, printer connections and confirmed print start, plus return visits. Data stays on this device and expires after 90 days. Turning this off deletes it.")
+            Text(usage.storageIssue ?? "Optional. Records whether you try and complete a slice on iPad, connect, submit a print, confirm it running or return another day. No files, printer details or uploads. This record stays on this device for 90 days. Turning this off deletes it.")
         }
     }
 }
+
+#if targetEnvironment(simulator)
+/// Offline contract exercise only. No HTTP client, persisted queue or production entry point.
+/// A trial can only start empty. There is no initializer accepting the device-local report.
+struct StudioUsageSharingTrial {
+    private var window: StudioUsageWindow?
+    private var deletion: UUID?
+
+    mutating func optIn(platform: StudioUsageWindow.Platform, now: Date) {
+        guard window == nil, deletion == nil else { return }
+        window = StudioUsageWindow(platform: platform, at: now)
+    }
+
+    mutating func record(_ event: StudioUsageWindow.Milestone, startedAt: Date, now: Date) {
+        window?.record(event, at: now, startedAt: startedAt)
+    }
+
+    mutating func foreground(now: Date) { window?.recordActivity(at: now) }
+
+    func payload(now: Date) throws -> Data? {
+        guard let window, now >= window.consentedAt,
+              (0..<StudioUsageWindow.lifetimeDays).contains(window.ageInDays(at: now)) else { return nil }
+        var report = window.summary
+        report.schema = 3 // Distinct from both on-device schemas.
+        return try JSONEncoder().encode(report)
+    }
+
+    mutating func optOut() {
+        if let window { deletion = window.summary.receipt }
+        window = nil
+    }
+
+    var deleteRequest: [String: String]? { deletion.map { ["receipt": $0.uuidString] } }
+
+    mutating func deleted(receipt: UUID) {
+        if deletion == receipt { deletion = nil }
+    }
+}
+#endif

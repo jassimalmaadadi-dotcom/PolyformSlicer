@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import SwiftASN1
@@ -10,9 +11,14 @@ enum CameraCertificateProfile {
         let spkiDER: Data
         let notBefore: Date
         let notAfter: Date
+        let isV1: Bool
     }
 
     static func leaf(_ der: Data, serial: String, at date: Date) throws -> Leaf {
+        try leaf(der, serial: serial, at: date, directV1IssuerVerified: false)
+    }
+
+    private static func leaf(_ der: Data, serial: String, at date: Date, directV1IssuerVerified: Bool) throws -> Leaf {
         guard der.count <= 65_536,
               let native = SecCertificateCreateWithData(nil, der as CFData) else {
             throw CameraPolicyError.malformedCertificate
@@ -20,12 +26,24 @@ enum CameraCertificateProfile {
         let certificate: Certificate
         do { certificate = try Certificate(native) }
         catch { throw CameraPolicyError.malformedCertificate }
-        guard certificate.version == .v3 else { throw CameraPolicyError.certificateConstraints }
         try common(certificate, native: native, at: date)
         do {
             try checkLeafExtensions(certificate)
-            guard try certificate.extensions.basicConstraints == .notCertificateAuthority else {
-                throw CameraPolicyError.certificateConstraints
+            if certificate.version == .v1 {
+                // Same narrow A1 mini profile as StudioPrinterCertificatePolicy.
+                // A v3 certificate still requires explicit CA:FALSE.
+                guard directV1IssuerVerified, certificate.extensions.isEmpty,
+                      certificate.signatureAlgorithm == .sha256WithRSAEncryption,
+                      let key = SecCertificateCopyKey(native),
+                      let attributes = SecKeyCopyAttributes(key) as? [String: Any],
+                      attributes[kSecAttrKeyType as String] as? String == (kSecAttrKeyTypeRSA as String),
+                      (attributes[kSecAttrKeySizeInBits as String] as? NSNumber)?.intValue == 2048 else {
+                    throw CameraPolicyError.certificateConstraints
+                }
+            } else {
+                guard certificate.version == .v3, try certificate.extensions.basicConstraints == .notCertificateAuthority else {
+                    throw CameraPolicyError.certificateConstraints
+                }
             }
             if let usage = try certificate.extensions.keyUsage {
                 guard usage.digitalSignature, !usage.keyCertSign, !usage.cRLSign else {
@@ -40,13 +58,18 @@ enum CameraCertificateProfile {
         // similarly named subjectPublicKeyInfoBytes property is key bits only.
         try serializer.serialize(certificate.publicKey)
         return Leaf(spkiDER: Data(serializer.serializedBytes),
-                    notBefore: certificate.notValidBefore, notAfter: certificate.notValidAfter)
+                    notBefore: certificate.notValidBefore, notAfter: certificate.notValidAfter,
+                    isV1: certificate.version == .v1)
     }
 
     static func evaluatedSourceChain(_ chain: [SecCertificate], serial: String,
-                                     at date: Date) throws -> (Leaf, Date) {
+                                     at date: Date, ftpsV1Issuer: String? = nil) throws -> (Leaf, Date) {
         guard !chain.isEmpty, chain.count <= 16 else { throw CameraPolicyError.sourceChainRejected }
-        let leaf = try self.leaf(SecCertificateCopyData(chain[0]) as Data, serial: serial, at: date)
+        let directV1IssuerVerified = chain.count == 2 && ftpsV1Issuer.map { pin in
+            SHA256.hash(data: SecCertificateCopyData(chain[1]) as Data).map { String(format: "%02x", $0) }.joined() == pin
+        } == true
+        let leaf = try self.leaf(SecCertificateCopyData(chain[0]) as Data, serial: serial, at: date,
+                                 directV1IssuerVerified: directV1IssuerVerified)
         var earliestExpiry = leaf.notAfter
         for native in chain.dropFirst() {
             do {

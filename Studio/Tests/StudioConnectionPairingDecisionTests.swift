@@ -244,12 +244,19 @@ import XCTest
         XCTAssertFalse(StudioMacPairingRules.offersShortcut([mac("a")]))
         XCTAssertFalse(StudioMacPairingRules.offersShortcut([mac("a", version: 2)]))
         XCTAssertTrue(StudioMacPairingRules.offersShortcut([mac("a", ready: true)]))
-        if StudioPhoneLaunch.isPhone {
-            XCTAssertEqual(StudioConnectionWay.homeAndAway.needs, "Your printer’s access code and a Mac or Windows PC on the printer’s network")
-        } else {
-            XCTAssertTrue(StudioConnectionWay.home.needs.contains("8-character"))
-            XCTAssertTrue(StudioConnectionWay.homeAndAway.needs.contains("6-digit code from Companion"))
-            XCTAssertTrue(StudioConnectionWay.homeAndAway.needs.contains("A new Companion"))
+        XCTAssertTrue(StudioConnectionWay.home.needs.contains("8-character"))
+        XCTAssertTrue(StudioConnectionWay.homeAndAway.needs.contains("6-digit code from Companion"))
+        XCTAssertTrue(StudioConnectionWay.homeAndAway.needs.contains("A new Companion"))
+    }
+
+    func testSetupGuidanceDoesNotInferModeOrAssumeH2C() {
+        for code in ["N1", "N2S", "C11", "C12", "O1C", "unknown"] {
+            let text = StudioDevicePresentation.modeHelp(code: code).map(\.text).joined(separator: " ")
+            XCTAssertTrue(text.contains("cloud"))
+            XCTAssertTrue(text.contains("if required"))
+            XCTAssertFalse(text.contains("H2C"))
+            if ["N1", "N2S"].contains(code) { XCTAssertTrue(text.contains("third page")) }
+            if ["C11", "C12"].contains(code) { XCTAssertTrue(text.contains("WLAN")) }
         }
     }
 }

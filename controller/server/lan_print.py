@@ -46,6 +46,7 @@ MAX_ARTIFACT_BYTES = 512 * 1024 * 1024
 MAX_PACKAGE_BYTES = MAX_ARTIFACT_BYTES
 LARGE_TRANSFER_HELPER_VERSION = "studio-printer-link-1.0.3-large-storage-20261025"
 RACK_REVIEW_HELPER_VERSION = "studio-printer-link-1.0.4-rack-review"
+FEED_REVIEW_HELPER_VERSION = "studio-printer-link-1.0.5-feed-review"
 RACK_MODELS = {"N10": "Bambu Lab H3C", "N10-V2": "Bambu Lab H3C",
                "N11": "Bambu Lab P3C", "N11-V2": "Bambu Lab P3C"}
 RACK_TRAYS = {"Bambu Lab H3C": (28, 9), "Bambu Lab P3C": (37, 7)}
@@ -73,10 +74,12 @@ HELPER_LINE_BYTES = 64 * 1024
 MAPPING_ERROR_STATUS = {"mapping_busy": 409, "print_job_in_progress": 409, "credential_unavailable": 409,
                         "mapping_timeout": 504}
 
-STATES = ("uploading", "sending", "sent", "printing", "attention", "unconfirmed", "failed", "uncertain")
+STATES = ("uploading", "sending", "sent", "printing", "completed", "attention", "unconfirmed", "failed", "uncertain")
 ACTIVE_STATES = ("uploading", "sending", "sent")
 UNRESOLVED_STATES = ("uncertain", "attention", "unconfirmed")
-ACKNOWLEDGEABLE_STATES = ("uncertain", "attention", "unconfirmed", "failed")
+# Earlier mobile clients map the new completed state to uncertain. Let
+# them dismiss that checked record without changing the host's verdict.
+ACKNOWLEDGEABLE_STATES = ("uncertain", "attention", "unconfirmed", "failed", "completed")
 VOIDED = "voided"   # tombstone for a lost POST reply; never a job
 
 REQUEST_KEYS = frozenset({"job_id", "controller_id", "session_id", "artifact_id", "artifact_sha256",
@@ -88,7 +91,7 @@ RACK_FEED_KEYS = frozenset({"ams_id", "slot_id", "material", "color", "filament_
                            "nozzle_diameter_um", "nozzle_flow"})
 NOT_SENT_STAGES = ("preflight", "upload", "command")
 RESULT_OUTCOMES = ("sent", "refused", "unknown")
-WATCH_STATES = ("preparing", "printing", "attention", "unconfirmed")
+WATCH_STATES = ("preparing", "printing", "completed", "attention", "unconfirmed")
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -131,7 +134,7 @@ def _ints(value, low, high, *, minimum, maximum=64):
 
 def validate_request(value):
     """Exact request shape (types and ranges as StudioLANPrinter.Request)."""
-    if type(value) is not dict or set(value) not in (REQUEST_KEYS, REQUEST_KEYS | {"rack_review"}):
+    if type(value) is not dict or set(value) not in (REQUEST_KEYS, REQUEST_KEYS | {"rack_review"}, REQUEST_KEYS | {"feed_review"}):
         raise _invalid()
     for key in ("job_id", "controller_id", "session_id", "artifact_id"):
         _uuid(value[key])
@@ -164,9 +167,65 @@ def validate_request(value):
         _int(slot["slot_id"], 0, 255)
     if mapping.get("nozzle_mapping") is not None:
         _ints(mapping["nozzle_mapping"], -1, 255, minimum=0)
+    if "feed_review" in value:
+        _validate_feed_review(value["feed_review"], value)
     if "rack_review" in value:
         _validate_rack_review(value["rack_review"], options, mapping, trays, slots)
     return value
+
+
+def _validate_feed_review(review, request):
+    """The proof belongs to this exact archive, plate, subscription and mapping."""
+    keys = {"schema_version", "printer_serial_sha256", "printer_type", "subscription_id",
+            "artifact_sha256", "plate_index", "feeds", "tools", "nozzle_mapping"}
+    if type(review) is not dict or set(review) != keys:
+        raise _invalid()
+    _uuid(review["subscription_id"])
+    _int(review["schema_version"], 1, 1)
+    _int(review["plate_index"], request["plate_index"], request["plate_index"])
+    if (type(review["printer_serial_sha256"]) is not str or not SHA256.fullmatch(review["printer_serial_sha256"])
+            or type(review["printer_type"]) is not str or not re.fullmatch(r"[A-Z0-9-]{2,16}", review["printer_type"])
+            or review["artifact_sha256"] != request["artifact_sha256"]):
+        raise _invalid()
+    slots = request["mapping"]["ams_mapping2"]
+    trays = request["mapping"]["ams_mapping"]
+    nozzle_map = _ints(review["nozzle_mapping"], -1, 255, minimum=0)
+    if nozzle_map != (request["mapping"].get("nozzle_mapping") or []):
+        raise _invalid()
+    if (type(review["tools"]) is not list or not 1 <= len(review["tools"]) <= 32 or
+            type(review["feeds"]) is not list or not 1 <= len(review["feeds"]) <= len(slots)):
+        raise _invalid()
+    tools = set()
+    for tool in review["tools"]:
+        if type(tool) is not dict or set(tool) != {"id", "diameter_um"}:
+            raise _invalid()
+        tools.add(_int(tool["id"], 0, 255))
+        _int(tool["diameter_um"], 100, 1000)
+    if len(tools) != len(review["tools"]) or set(nozzle_map) - {-1} - tools:
+        raise _invalid()
+    seen, uses_ams = set(), False
+    for feed in review["feeds"]:
+        if type(feed) is not dict or set(feed) != {"index", "ams_id", "slot_id", "physical", "material", "color"}:
+            raise _invalid()
+        index = _int(feed["index"], 0, len(slots)-1)
+        ams, slot = _int(feed["ams_id"], 0, 255), _int(feed["slot_id"], 0, 3)
+        physical = _int(feed["physical"], 0, 1)
+        external = ams in (254, 255)
+        legacy = -1 if external else (ams if ams >= 128 else ams * 4) + slot
+        color, material = feed["color"], feed["material"]
+        if (index in seen or slots[index] != {"ams_id": ams, "slot_id": slot} or trays[index] != legacy
+                or not nozzle_map and physical not in tools
+                or external and (slot != 0 or len(review["feeds"]) != 1)
+                or type(material) is not str or not material.strip() or not re.fullmatch(r"[ -~]{1,100}", material)
+                or type(color) is not str or (color != "" or not external)
+                and not re.fullmatch(r"#[0-9A-F]{6}(?:[0-9A-F]{2})?", color)):
+            raise _invalid()
+        seen.add(index)
+        uses_ams |= not external
+    if uses_ams != request["options"]["use_ams"] or any(
+            idx not in seen and (trays[idx] != -1 or slot != {"ams_id": 255, "slot_id": 255})
+            for idx, slot in enumerate(slots)):
+        raise _invalid()
 
 
 def _validate_rack_review(review, options, mapping, trays, slots):
@@ -258,7 +317,8 @@ class LanPrintJobs:
 
     def __init__(self, path, link, *, enabled, artifact_lookup, controller_id, session_id, fence=None,
                  max_package_bytes=MAX_PACKAGE_BYTES, wall=time.time, clock=time.monotonic, printer_serial_sha256=None,
-                 mutation_fence=None, rack_printer_model=None, rack_fence=None, a1_version_printer_type=None):
+                 mutation_fence=None, rack_printer_model=None, rack_fence=None, a1_version_printer_type=None, feed_identity=None):
+        self.feed_identity = feed_identity
         self.mutation_fence = mutation_fence
         self.rack_printer_model = rack_printer_model
         self.rack_fence = rack_fence
@@ -407,15 +467,29 @@ class LanPrintJobs:
         return self.link.helper_state()
 
     def maximum_package_bytes(self):
-        try: large = self.link.snapshot().get("version") in (LARGE_TRANSFER_HELPER_VERSION, RACK_REVIEW_HELPER_VERSION)
+        try: large = self.link.snapshot().get("version") in (LARGE_TRANSFER_HELPER_VERSION, RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION)
         except (AttributeError, TypeError, ValueError): large = False
         return min(self.max_package_bytes, MAX_PACKAGE_BYTES if large else LEGACY_PACKAGE_BYTES)
+
+    def _feed_review_available(self):
+        try:
+            return (self.enabled and self.feed_identity is not None
+                    and self.link.snapshot().get("version") == FEED_REVIEW_HELPER_VERSION)
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+    def _feed_blocked(self, review):
+        if review is None:
+            return False  # Existing clients retain their original admission checks.
+        return (not self._feed_review_available()
+                or review["printer_serial_sha256"] != self.printer_serial_sha256
+                or self.feed_identity() != (review["subscription_id"], review["printer_type"]))
 
     def _rack_review_available(self):
         if not self.enabled or self.rack_printer_model is None or self.rack_fence is None:
             return False
         try:
-            return self.link.snapshot().get("version") == RACK_REVIEW_HELPER_VERSION
+            return self.link.snapshot().get("version") in (RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION)
         except (AttributeError, TypeError, ValueError):
             return False
 
@@ -443,6 +517,8 @@ class LanPrintJobs:
                   "active": None if active is None else self._public(active, events=False)}
         if self.enabled and self.printer_serial_sha256 is not None:
             result["printer_serial_sha256"] = self.printer_serial_sha256
+            if self._feed_review_available():
+                result["feed_review"] = 1
             if self._rack_review_available():
                 result["rack_print_review"] = 1
                 rack_model = self.rack_printer_model()
@@ -472,6 +548,9 @@ class LanPrintJobs:
             raise LanPrintError("lan_print_disabled")
         if request["controller_id"] != self.controller_id or request["session_id"] != self.session_id:
             raise LanPrintError("controller_changed")
+        feed_review = request.get("feed_review")
+        if self._feed_blocked(feed_review):
+            raise LanPrintError("feed_review_changed")
         rack_review = request.get("rack_review")
         if rack_review is not None and self._rack_review_blocked(rack_review):
             raise LanPrintError("rack_review_unavailable")
@@ -523,11 +602,13 @@ class LanPrintJobs:
                    "artifact_sha256": request["artifact_sha256"], "artifact_byte_count": request["artifact_byte_count"],
                    "plate_index": request["plate_index"],
                    "project": {"task_name": request["task_name"], "options": dict(request["options"]), "mapping": mapping}}
+        if feed_review is not None:
+            command["project"]["feed_review"] = feed_review
         if rack_review is not None:
             command["project"]["rack_review"] = rack_review
         if a1_model is not None:
             command["project"]["a1_version_printer_type"] = a1_model
-        if self._mutation_blocked(rack_review, a1_model):
+        if self._feed_blocked(feed_review) or self._mutation_blocked(rack_review, a1_model):
             with self.lock:
                 self._transition(request["job_id"], "failed", error="printer_identity_unavailable",
                                  event={"event": "start_not_delivered"}, only_from="uploading")
@@ -649,7 +730,9 @@ class LanPrintJobs:
             if type(age) is not int or not 0 <= age < REPORT_FRESH_MS:
                 self._fail_before_go(job_id, "printer_status_stale", {"event": "ready"})
                 return
-            rack_review = json.loads(row["request_json"]).get("rack_review")
+            stored_request = json.loads(row["request_json"])
+            rack_review = stored_request.get("rack_review")
+            feed_review = stored_request.get("feed_review")
         fence = self.rack_fence if rack_review is not None else self.fence
         fenced = fence() if fence is not None else None
         with self.lock:
@@ -667,7 +750,7 @@ class LanPrintJobs:
             self.go_sent.add(job_id)
             self.deadlines[job_id] = ("sending", self.clock() + RESULT_DEADLINE_SECONDS)
             self._append(job_id, {"event": "ready", "state": "sending"})
-        if self._mutation_blocked(rack_review, a1_model):
+        if self._feed_blocked(feed_review) or self._mutation_blocked(rack_review, a1_model):
             with self.lock:
                 self._transition(job_id, "failed", error="printer_identity_unavailable",
                                  event={"event": "go_not_delivered"}, only_from="sending")

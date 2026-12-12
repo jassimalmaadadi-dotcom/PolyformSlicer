@@ -176,6 +176,13 @@ struct StudioPrinterJobReport: Equatable, Sendable {
     /// unusable reported value must remain distinguishable to future tracing.
     let presentFields: Set<Field>
     let values: [Field: String]
+    // Only a fresh local print may use this normalized ID. Other commands
+    // retain their existing, stricter text-only task identity policy.
+    var localSubtaskID: String? = nil
+    static func localID(_ value: PrinterJSON?) -> String? {
+        guard let raw = value?.integerTokenText, let n = Int32(raw), n > 0, String(n) == raw else { return nil }
+        return raw
+    }
     subscript(_ field: Field) -> String? { values[field] }
 }
 
@@ -835,7 +842,8 @@ struct StudioPrinterTelemetryReducer {
                 }
             }
         }
-        return .init(messageKind: kind == 0 ? .full : .delta, presentFields: present, values: values)
+        return .init(messageKind: kind == 0 ? .full : .delta, presentFields: present, values: values,
+                     localSubtaskID: report["result"] == nil ? StudioPrinterJobReport.localID(report["subtask_id"]) : nil)
     }
 
     private static func snapshot(_ report: [String: PrinterJSON], versions: [String: StudioPrinterFirmwareModule],

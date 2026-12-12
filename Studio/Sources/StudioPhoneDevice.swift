@@ -13,7 +13,7 @@ extension StudioDeviceView {
             phoneHeader(connection, alertCount: StudioPhonePrinterIssue.count(
                 noticeCount: noticeCodes.count, printError: device.snapshot?.printError,
                 dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial,
-                                                           model: device.snapshot?.printerModel),
+                                                           model: device.snapshot?.printerModel, product: device.snapshot?.productName),
                 isCurrent: device.statusIsFresh))
             if !nothingSetUp { phonePinnedCamera.padding(.bottom, StudioSpace.x4) }
             phonePrinterCards
@@ -111,7 +111,17 @@ extension StudioDeviceView {
     }
 
     private func phoneConnectionChip(_ connection: StudioPrinterConnectionAction.Presentation) -> some View {
-        connectionStatus(connection)
+        // A transport can still be connected for a moment after the job
+        // report expires. Never keep its green route badge beside stale data.
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            if connection.level == .connected, device.displaySnapshot?.state != nil,
+               StudioPhoneJobStatus.read(device, controller).source == .unavailable {
+                connectionStatus(.init(connected: false, recovering: true, mismatched: false,
+                                       summary: "Connecting…", detail: nil, level: .connecting))
+            } else {
+                connectionStatus(connection)
+            }
+        }
             .padding(.horizontal, StudioSpace.x12)
             .background {
                 Capsule().fill(StudioColor.surface)
@@ -171,11 +181,13 @@ extension StudioDeviceView {
     // MARK: Print and Status
 
     private func phonePrintCard(_ snapshot: StudioPrinterSnapshot) -> AnyView {
-        let active = StudioDevicePresentation.isActiveJob(snapshot) && !confirmedStoppedTask
-        return StudioPhoneCard(section: .print, title: StudioPhoneSection.print.title(printing: active)) {
-            TimelineView(.periodic(from: .now, by: 5)) { _ in
-                let status = StudioPhoneJobStatus.read(device, controller)
-                if status.source == .companion {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let status = StudioPhoneJobStatus.read(device, controller)
+            let active = status.source == .telemetry && StudioDevicePresentation.isActiveJob(snapshot) && !confirmedStoppedTask
+            StudioPhoneCard(section: .print, title: StudioPhoneSection.print.title(printing: active)) {
+                if status.source != .telemetry {
+                    // Never mix a retained progress bar, controls or thumbnail
+                    // with another route’s status or an expired report.
                     phoneReportedStatus(status)
                 } else if active {
                     phoneJob(snapshot, status: status)
@@ -192,6 +204,9 @@ extension StudioDeviceView {
         let pictureJob = printPictureJob(snapshot)
         let paused = snapshot.state == "PAUSE"
         var details: [String] = []
+        if let date = device.displayLastReportDate {
+            details.append("Updated " + date.formatted(date: .omitted, time: .standard))
+        }
         if let plate = device.skipObjectsContext?.plate, plate > 0 { details.append("Plate \(plate)") }
         if let extruder = StudioPrintControlReport(snapshot).currentExtruderID,
            let slot = snapshot.loadedSlot(extruderID: extruder), let tray = snapshot.tray(for: slot) {
@@ -218,14 +233,57 @@ extension StudioDeviceView {
     }
 
     private func phoneReportedStatus(_ status: StudioPhoneJobStatus) -> some View {
-        VStack(alignment: .leading, spacing: StudioSpace.x4) {
-            Text(status.title).studioFont(.sectionTitle)
-                .accessibilityIdentifier("phone.job.status")
+        VStack(alignment: .leading, spacing: StudioSpace.x8) {
+            HStack(spacing: StudioSpace.x8) {
+                if status.source == .unavailable {
+                    Image(systemName: device.phase == .failed ? "wifi.exclamationmark" : "clock")
+                        .foregroundStyle(StudioColor.textSecondary).accessibilityHidden(true)
+                }
+                Text(status.title).studioFont(.sectionTitle)
+                    .accessibilityIdentifier("phone.job.status")
+            }
             if status.source == .companion {
                 Text("Reported by Companion").studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                if let date = controller.status?.printer?.observed_at { reportTime(date) }
+            } else if status.source == .unavailable {
+                if let date = device.displayLastReportDate { reportTime(date) }
+                if device.phase == .failed {
+                    Text("Check the printer’s network and access code. You can edit the saved connection here.")
+                        .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if [.connecting, .authenticating, .awaitingStatus, .reconnecting].contains(device.phase) {
+                    Text("Waiting for a current report from the printer.")
+                        .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                }
+                if device.displaySnapshot.map(StudioDevicePresentation.isActiveJob) == true {
+                    Text("Stop is unavailable until the printer confirms the current job. Check the printer’s screen.")
+                        .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                        .accessibilityIdentifier("device.job.controlsUnavailable")
+                }
+                if device.phase == .connected || device.phase == .stale {
+                    Button { device.refreshInventoryForSync() } label: {
+                        Label("Refresh status", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity, minHeight: StudioSize.minimumTarget)
+                    }
+                    .buttonStyle(.studioSecondary)
+                    .accessibilityIdentifier("phone.job.refresh")
+                } else if device.phase == .failed {
+                    Button { device.showsConnection = true } label: {
+                        Label("Check connection", systemImage: "network")
+                            .frame(maxWidth: .infinity, minHeight: StudioSize.minimumTarget)
+                    }
+                    .buttonStyle(.studioSecondary)
+                    .accessibilityIdentifier("phone.job.reviewConnection")
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func reportTime(_ date: Date) -> some View {
+        Text("Last report " + date.formatted(date: .abbreviated, time: .standard))
+            .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+            .accessibilityIdentifier("phone.job.lastReport")
     }
 
     private func phoneIdle(_ snapshot: StudioPrinterSnapshot, status: StudioPhoneJobStatus) -> some View {
@@ -247,7 +305,10 @@ extension StudioDeviceView {
         StudioPhoneCard(section: .print, title: "Status") {
             TimelineView(.periodic(from: .now, by: 5)) { _ in
                 phoneReportedStatus(.read(device, controller))
-            }.accessibilityIdentifier("device.firstReport.waiting").studioErased()
+            }
+            // Contain, rather than rename, the recovery button and status.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("device.firstReport.waiting").studioErased()
         }
         .studioErased()
     }
@@ -262,7 +323,7 @@ extension StudioDeviceView {
             VStack(spacing: StudioSpace.x8) {
                 Text("Set up your printer").studioPhoneFont(22, relativeTo: .title2, weight: .semibold).foregroundStyle(StudioColor.textPrimary)
                     .accessibilityAddTraits(.isHeader)
-                Text("Connect directly to your printer on Wi-Fi, or pair with Companion on your computer.")
+                Text("See print progress, watch the camera and check filament. Start on the same network as your printer.")
                     .studioFont(.body).foregroundStyle(StudioColor.textSecondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -294,7 +355,7 @@ private enum StudioPhonePrinterPage: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .print: "Print"
+        case .print: "Status"
         case .controls: "Controls"
         case .filament: "Filament"
         }
@@ -311,14 +372,16 @@ private struct StudioPhonePrinterDeck: View {
     var body: some View {
         ScrollViewReader { reader in
             VStack(spacing: 0) {
-                GeometryReader { geometry in
-                    pages(width: max(1, geometry.size.width - 2 * edgeInset),
-                          height: max(1, geometry.size.height))
-                }
-                StudioPhonePrinterDots(selection: selection) { page in
+                // Keep page navigation clear of the transient bottom notice
+                // strip. A notice must not reflow the camera or printer cards.
+                StudioPhonePrinterTabs(selection: selection) { page in
                     withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
                         reader.scrollTo(page, anchor: .center)
                     }
+                }
+                GeometryReader { geometry in
+                    pages(width: max(1, geometry.size.width - 2 * edgeInset),
+                          height: max(1, geometry.size.height))
                 }
             }
         }
@@ -354,28 +417,48 @@ private struct StudioPhonePrinterDeck: View {
     }
 }
 
-private struct StudioPhonePrinterDots: View {
+private struct StudioPhonePrinterTabs: View {
     let selection: StudioPhonePrinterPage
     let open: (StudioPhonePrinterPage) -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: StudioSpace.x4) {
             ForEach(StudioPhonePrinterPage.allCases, id: \.self) { page in
                 let selected = page == selection
                 Button { open(page) } label: {
-                    Circle()
-                        .fill(selected ? StudioColor.accentText : StudioColor.textTertiary)
-                        .frame(width: 7, height: 7)
-                        .frame(width: StudioSize.minimumTarget, height: StudioSize.minimumTarget)
-                        .contentShape(Rectangle())
+                    ViewThatFits(in: .horizontal) {
+                        Label(page.title, systemImage: page.symbol)
+                            .font(.subheadline.weight(.semibold)).fixedSize()
+                        Text(page.title).font(.subheadline.weight(.semibold)).fixedSize()
+                        Image(systemName: page.symbol).font(.title3)
+                    }
+                    .foregroundStyle(selected ? StudioColor.onAccent : StudioColor.textPrimary)
+                    .frame(maxWidth: .infinity, minHeight: StudioSize.minimumTarget)
+                    .background(selected ? StudioColor.accentFill : Color.clear, in: Capsule())
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                // Keep the label, selection trait and identifier on the native
+                // button. A second accessibility group steals its identity.
                 .accessibilityLabel(page.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("phone.printer.page." + page.rawValue)
             }
         }
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, StudioSpace.x4)
+        .background(StudioColor.surface, in: Capsule())
+        .padding(.horizontal, 14)
+        .padding(.bottom, StudioSpace.x4)
+    }
+}
+
+private extension StudioPhonePrinterPage {
+    var symbol: String {
+        switch self {
+        case .print: "chart.bar.fill"
+        case .controls: "slider.horizontal.3"
+        case .filament: "circle.circle"
+        }
     }
 }
 
@@ -506,7 +589,11 @@ private struct StudioPhoneCameraCard: View {
     private var state: StudioPhoneSummaries.Camera {
         let refreshing = usesDirect ? direct.capturingAwayStill : companion.capturingAwayStill
         if available && !(isAway && refreshing) {
+            if usesDirect && StudioLANCameraRecoveryText.note(direct.recovery) != nil { return .waiting }
             if usesDirect ? direct.phase == .live : companion.phase == .live { return .live }
+            if usesDirect ? direct.phase == .unavailable : companion.phase == .unavailable {
+                return usesDirect && direct.message == StudioLANCameraFailureText.unsupportedVideo ? .unsupported : .failed
+            }
             if usesDirect ? direct.phase == .connecting : companion.phase == .connecting { return .connecting }
         }
         if waiting { return .waiting }

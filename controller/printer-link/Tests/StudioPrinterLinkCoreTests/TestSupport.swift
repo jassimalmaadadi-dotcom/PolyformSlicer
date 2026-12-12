@@ -117,7 +117,7 @@ final class Harness {
     let artifactBytes: Data
     var engine: PrintLinkEngine!
 
-    init(file: StaticString = #filePath, line: UInt = #line) throws {
+    init(serial: String = Fixture.serial, file: StaticString = #filePath, line: UInt = #line) throws {
         root = studioTestTemporaryDirectory.appendingPathComponent("printer-link-tests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -128,7 +128,7 @@ final class Harness {
         guard let resolved = LinkConfiguration.trustedDirectory(root.path) else {
             throw XCTSkip("temporary directory is not a trusted directory")
         }
-        let configuration = LinkConfiguration(printerHost: "192.168.1.20", serial: Fixture.serial,
+        let configuration = LinkConfiguration(printerHost: "192.168.1.20", serial: serial,
             keychainService: LinkConfiguration.keychainServiceBase, artifactsRoot: resolved)
         engine = PrintLinkEngine(configuration: configuration, credentials: credentials,
             makeChannel: { [unowned self] in

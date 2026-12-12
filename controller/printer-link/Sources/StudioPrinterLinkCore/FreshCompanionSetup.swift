@@ -46,7 +46,7 @@ enum FreshCompanionSetup {
         return result
     }
     /// The bundled Python with exact arguments; one small redacted JSON reply.
-    static func runInstaller(_ arguments: [String], request: Data, seconds: TimeInterval = 180) async throws -> (Int32, Data) {
+    static func runInstaller(_ arguments: [String], request: Data, seconds: TimeInterval? = 180) async throws -> (Int32, Data) {
         guard available, let resources = Bundle.main.resourceURL else { throw CompanionSetupError.invalidContext }
         let runtime = resources.appendingPathComponent("FreshRuntime")
         let raw = try Data(contentsOf: runtime.appendingPathComponent("manifest.json"))
@@ -63,7 +63,9 @@ enum FreshCompanionSetup {
             process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
             try process.run()
             let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds, execute: deadline)
+            if let seconds {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds, execute: deadline)
+            }
             defer { deadline.cancel(); if process.isRunning { process.terminate() } }
             try input.fileHandleForWriting.write(contentsOf: request); try input.fileHandleForWriting.close()
             // The installer emits one small redacted reply, never source files

@@ -235,12 +235,67 @@ extension StudioControllerStoreTests {
         let transport = OneButtonLANTransport()
         return (StudioDeviceStore(credentials: credentials, endpoints: endpoint, makeTransport: { transport }, modelHistory: .fixture(session: UUID())), transport, credentials)
     }
+    func testUsagePairCommitAndRacingReconnectHaveOneOutcomeEach() throws {
+        let start = Date(timeIntervalSince1970: 2_000_000_000)
+        var events: [StudioUsageSharing.Event] = []
+        let record: StudioUsageSharing.ActivityRecorder = { event, startedAt in
+            XCTAssertEqual(startedAt, start)
+            events.append(event)
+        }
+        let pairing = StudioPairingUsage(startedAt: start, record: record)
+        pairing.finish(true)
+        pairing.finish(false) // Lost acknowledgement after committing the setup.
+        StudioPairingUsage(startedAt: start, record: record).finish(false)
+        XCTAssertEqual(events, [.pairAttempt, .pairSuccess, .pairAttempt, .pairFailure])
+        events = []
+        let reconnect = try XCTUnwrap(StudioReconnectUsage(printer: true, companion: true, startedAt: start, record: record))
+        reconnect.finish(.companion, fresh: false)
+        reconnect.finish(.companion, fresh: false)
+        XCTAssertEqual(events, [.reconnectAttempt])
+        reconnect.finish(.printer, fresh: true)
+        reconnect.finish(.printer, fresh: true)
+        XCTAssertEqual(events, [.reconnectAttempt, .reconnectSuccess])
+        XCTAssertNil(StudioReconnectUsage(printer: true, companion: true, record: nil))
+        XCTAssertNil(StudioReconnectUsage(printer: false, companion: false, record: record))
+    }
+
+    func testUsageReconnectNeedsFreshPrinterAndExcludesAutomaticRetries() async throws {
+        let f = try ControllerStoreFixture()
+        await f.store.connect(configuration: f.configuration, token: "synthetic-controller-token", remember: true)
+        f.store.disconnect()
+        f.api.report = f.report(printer: false)
+        let (device, transport, _) = try oneButtonDevice()
+        var usage: [StudioUsageSharing.Event] = []
+        let record: StudioUsageSharing.ActivityRecorder = { event, _ in usage.append(event) }
+        _ = await StudioPrinterConnectionAction.reconnect(device: device, controller: f.store, recordUsage: record)
+        XCTAssertTrue(f.store.transportIsFresh)
+        XCTAssertFalse(f.store.statusIsFresh)
+        XCTAssertEqual(usage, [.reconnectAttempt])
+        let emit = try XCTUnwrap(transport.event)
+        emit(.subscribed)
+        emit(.interrupted("Fixture connection lost"))
+        for _ in 0..<3 { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
+        XCTAssertEqual(usage, [.reconnectAttempt, .reconnectFailure])
+        device.disconnect()
+        f.store.disconnect()
+        XCTAssertTrue(device.reconnectSavedConnection(recordUsage: nil))
+        emit(.failed("Retired fixture callback"))
+        let automatic = try XCTUnwrap(transport.event)
+        automatic(.failed("Synthetic automatic attempt"))
+        for _ in 0..<3 { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
+        XCTAssertEqual(usage, [.reconnectAttempt, .reconnectFailure])
+        XCTAssertTrue(f.api.submissions.isEmpty)
+        XCTAssertTrue(f.api.uploads.isEmpty)
+    }
+
     func testOneButtonRestoresBothSavedTransportsAndRepeatedPressDoesNotDuplicateThem() async throws {
         let f = try ControllerStoreFixture()
         await f.store.connect(configuration: f.configuration, token: "synthetic-controller-token", remember: true)
         f.store.disconnect()
         let (device, transport, credentials) = try oneButtonDevice()
-        let first = await StudioPrinterConnectionAction.reconnect(device: device, controller: f.store)
+        var usage: [StudioUsageSharing.Event] = []
+        let record: StudioUsageSharing.ActivityRecorder = { event, _ in usage.append(event) }
+        let first = await StudioPrinterConnectionAction.reconnect(device: device, controller: f.store, recordUsage: record)
         XCTAssertEqual(first, .started); XCTAssertEqual(transport.connections.count, 1)
         XCTAssertEqual(transport.connections.first?.0, "192.168.1.10")
         XCTAssertEqual(transport.connections.first?.1, "SYNTHETIC12345")
@@ -249,7 +304,8 @@ extension StudioControllerStoreTests {
         XCTAssertEqual(f.persistence.state.reconnectAutomatically, true)
         XCTAssertEqual(try credentials.read(serial: "SYNTHETIC12345"), "synthetic-code")
         let reads = f.api.healthCallCount
-        let second = await StudioPrinterConnectionAction.reconnect(device: device, controller: f.store)
+        let second = await StudioPrinterConnectionAction.reconnect(device: device, controller: f.store, recordUsage: record)
+        XCTAssertEqual(usage, [.reconnectAttempt, .reconnectSuccess])
         XCTAssertEqual(second, .started); XCTAssertEqual(transport.connections.count, 1)
         XCTAssertEqual(f.api.healthCallCount, reads)
         XCTAssertTrue(f.api.submissions.isEmpty); XCTAssertTrue(f.api.uploads.isEmpty)
@@ -564,15 +620,19 @@ extension StudioControllerStoreTests {
     func testHomeNetworkConnectionWithoutMacReadsConnected() async throws {
         let f = try ControllerStoreFixture()
         let (device, transport, _) = try oneButtonDevice()
-        let outcome = await StudioPrinterConnectionAction.reconnect(device: device, controller: f.store)
+        var usage: [StudioUsageSharing.Event] = []
+        let outcome = await StudioPrinterConnectionAction.reconnect(device: device, controller: f.store,
+                                                                     recordUsage: { event, _ in usage.append(event) })
         XCTAssertEqual(outcome, .started)
         let before = StudioPrinterConnectionAction.presentation(device: device, controller: f.store)
         XCTAssertFalse(before.connected)
         let emit = try XCTUnwrap(transport.event)
         emit(.subscribed)
+        XCTAssertEqual(usage, [.reconnectAttempt])
         emit(.message(Data(#"{"print":{"command":"push_status","msg":0,"printer_type":"O1C2","gcode_state":"IDLE","mc_percent":0,"bed_temper":25}}"#.utf8)))
         for _ in 0..<3 { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
         XCTAssertEqual(device.phase, .connected)
+        XCTAssertEqual(usage, [.reconnectAttempt, .reconnectSuccess])
         let view = StudioPrinterConnectionAction.presentation(device: device, controller: f.store)
         XCTAssertTrue(view.connected); XCTAssertFalse(view.mismatched)
         XCTAssertEqual(view.summary, "Connected")
@@ -2482,9 +2542,14 @@ extension StudioControllerStoreTests {
         let original = supervisedPrintJob(f,request:request,proof:proof,state:.uncertain)
         let reported = try printTrackingFixture(original)
         XCTAssertTrue(try XCTUnwrap(reported.print_observation).matches(reported))
+        XCTAssertTrue(f.printUsage.events.isEmpty, "Staging, dispatch and missing replies cannot establish a start")
         f.api.lookupJob = reported;await f.store.reconcile()
         XCTAssertEqual(f.store.lastJob?.state,.uncertain);XCTAssertNotNil(f.store.attempt)
         XCTAssertEqual(f.store.printState,.taskStarted);XCTAssertEqual(f.api.submissions.count,2)
+        await f.store.reconcile()
+        XCTAssertEqual(f.printUsage.events, [.printStarted])
+        XCTAssertEqual(f.printUsage.keys, [request.id.uuidString])
+        XCTAssertEqual(f.printUsage.routes, [.unknown])
         let data = try StudioControllerCoding.encoder().encode(reported)
         var wire = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
         var receipt = try XCTUnwrap(wire["print_observation"] as? [String:Any])
@@ -3499,6 +3564,7 @@ extension StudioControllerStoreTests {
     let clock = ControllerTestClock(), credentials = StudioControllerMemoryCredentials(), persistence = ControllerTestPersistence()
     let api: ControllerTestAPI
     let modelHistory = StudioModelRestrictionHistory.fixture(session: UUID())
+    let printUsage = StudioPrintUsageSpy()
     var store: StudioControllerStore!
     private var knownModelObservation: (subscription: UUID, observedAt: Date)?
     init(connect: Bool = true, identity: StudioControllerLocalClientIdentity? = nil,
@@ -3510,7 +3576,7 @@ extension StudioControllerStoreTests {
          }) throws {
         configuration = try StudioControllerTestFixture.configuration(); api = ControllerTestAPI()
         api.report = report()
-        store = StudioControllerStore(credentials: credentials, persistence: persistence, modelHistory: modelHistory, makeClient: { [api] _, _ in api }, now: { [clock] in clock.date }, uptime: { [clock] in clock.uptime }, clientIdentity: identity, jobPollSleep: jobPollSleep, preparationPollSleep: preparationPollSleep, connectionPollSleep: connectionPollSleep)
+        store = StudioControllerStore(credentials: credentials, persistence: persistence, modelHistory: modelHistory, makeClient: { [api] _, _ in api }, now: { [clock] in clock.date }, uptime: { [clock] in clock.uptime }, clientIdentity: identity, jobPollSleep: jobPollSleep, preparationPollSleep: preparationPollSleep, connectionPollSleep: connectionPollSleep, printUsage: printUsage)
     }
     func warmKnownModelHistory() async {
         let serial = StudioControllerConfiguration.sha256(Data("SYNTHETIC12345".utf8))

@@ -977,6 +977,60 @@ import UIKit
         #endif
     }
 
+    func testA1MiniProjectIdentifiersWithoutProductSupportAMSLiteSync() throws {
+        #if targetEnvironment(simulator)
+        let app = launchSyncFixture("sync-a1-mini-projects")
+        let preset = waitEnabled(app.inspectorButton("profiles.printer.open"))
+        if !(preset.value as? String ?? "").contains("A1 mini") {
+            // Identity is valid, but a different project preset must still block Apply.
+            waitEnabled(app.buttons["workspace.device"]).tap()
+            waitEnabled(app.buttons["device.filaments.syncToProject"]).tap()
+            XCTAssertTrue(app.buttons["sync.slot.0:0"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Sync printer information first"))
+                .firstMatch.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.buttons["sync.apply"].isEnabled)
+            waitEnabled(app.buttons["sync.cancel"]).tap()
+            waitEnabled(app.buttons["workspace.prepare"]).tap()
+            waitEnabled(app.inspectorButton("profiles.printer.sync")).tap()
+            let adapted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "A1 mini"), object: preset)
+            XCTAssertEqual(XCTWaiter.wait(for: [adapted], timeout: 40), .completed)
+        }
+        openSync(in: app)
+        for slot in 0..<4 {
+            XCTAssertTrue(app.buttons["sync.slot.0:\(slot)"].waitForExistence(timeout: 10))
+        }
+        XCTAssertFalse(app.staticTexts["sync.identity.conflict"].exists)
+        capture("a1-mini-two-projects-sync", in: app)
+        waitEnabled(app.buttons["sync.apply"]).tap()
+        XCTAssertTrue(app.buttons["sync.apply"].waitForNonExistence(timeout: 30))
+        #else
+        throw XCTSkip("Synthetic report is simulator-only.")
+        #endif
+    }
+
+    func testA1MiniConflictingIdentityKeepsSyncBlockedWithRefresh() throws {
+        #if targetEnvironment(simulator)
+        let app = launchSyncFixture("sync-a1-mini-conflict")
+        waitEnabled(app.buttons["workspace.device"]).tap()
+        waitEnabled(app.buttons["device.filaments.syncToProject"]).tap()
+        let issue = app.descendants(matching: .any)["sync.identity.conflict"].firstMatch
+        XCTAssertTrue(issue.waitForExistence(timeout: 20))
+        XCTAssertTrue(issue.label.contains("conflicting model information"))
+        XCTAssertFalse(app.buttons["sync.apply"].isEnabled)
+        XCTAssertFalse(app.buttons["sync.slot.0:0"].exists)
+        capture("a1-mini-conflict-sync", in: app)
+        waitEnabled(app.buttons["sync.identity.refresh"]).tap()
+        XCTAssertFalse(app.buttons["sync.apply"].isEnabled)
+        waitEnabled(app.buttons["sync.cancel"]).tap()
+        #else
+        throw XCTSkip("Synthetic report is simulator-only.")
+        #endif
+    }
+
+    func testA1MiniPrintReviewWithCorroboratedProjectIdentifiers() throws {
+        try verifyA1MiniPrintReview(fixture: "sync-a1-mini-projects")
+    }
+
     func testA1MiniPrintReviewEnablesDirectPrintAfterMatchingTheProfile() throws {
         try verifyA1MiniPrintReview(fixture: "sync-a1-mini")
     }
@@ -1096,6 +1150,18 @@ import UIKit
             XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", blockedBy)).firstMatch
                 .waitForExistence(timeout: 60))
             XCTAssertFalse(send.isEnabled)
+            if fixture == "sync-a1-mini-conflict" {
+                XCTAssertTrue(app.descendants(matching: .any)["print.sheet.identity.conflict"].firstMatch.exists)
+                XCTAssertFalse(app.staticTexts["Ready"].exists)
+                XCTAssertFalse(app.staticTexts["Ready to print"].exists)
+                XCTAssertFalse(app.staticTexts["print.sheet.slots.waiting"].exists)
+                XCTAssertFalse(app.staticTexts["print.report-refresh-notice"].exists)
+                XCTAssertFalse(app.staticTexts["Waiting for the printer's report to match filaments to AMS slots."].exists)
+                XCTAssertTrue(app.buttons["print.sheet.saveSlicedFile"].isEnabled)
+                capture("a1-mini-conflict-review", in: app)
+                waitEnabled(app.buttons["print.sheet.identity.refresh"]).tap()
+                XCTAssertFalse(send.isEnabled)
+            }
         } else {
             if externalSpool {
                 XCTAssertFalse(send.isEnabled)

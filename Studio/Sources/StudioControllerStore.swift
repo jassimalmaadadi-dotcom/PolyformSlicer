@@ -179,6 +179,8 @@ import Foundation
     /// Uncertain Home/move commands the owner checked and cleared here (newest last).
     @Published private(set) var ownerCheckedMotionHistory: [StudioControllerOwnerCheckedMotion] = []
     @Published private(set) var attempt: StudioControllerAttempt?
+    private let printUsage: any StudioPrintUsageRecording
+    private var pendingSupervisedUsage: (id: UUID, startedAt: Date, route: StudioUsageSharing.Route)?
     @Published private(set) var taskControlAttempt: StudioControllerTaskControlAttempt?
     @Published private(set) var taskControlMessage: String?
     private var taskControlReceipt: (observation: StudioControllerTaskObservation, receivedAt: Date, uptime: TimeInterval, expiry: TimeInterval)?
@@ -606,7 +608,9 @@ import Foundation
              try await Task.sleep(for: .seconds(seconds))
          }, connectionPollSleep: @escaping @MainActor (TimeInterval) async throws -> Void = { seconds in
              try await Task.sleep(for: .seconds(seconds))
-         }, setupRecovery: (any StudioSetupRecoveryPersistence)? = nil, routeRace: StudioRouteRace? = nil) {
+         }, setupRecovery: (any StudioSetupRecoveryPersistence)? = nil, routeRace: StudioRouteRace? = nil,
+         printUsage: any StudioPrintUsageRecording = StudioUsageSharing.shared) {
+        self.printUsage = printUsage
         self.credentials = credentials; self.persistence = persistence; self.makeClient = makeClient
         self.setupRecovery = setupRecovery ?? StudioSetupMemoryRecovery()
         self.modelHistory = modelHistory
@@ -1054,6 +1058,7 @@ import Foundation
 
     private func handshake(selected: StudioControllerConfiguration, secret: String, generation g: UUID,
                            automatic: Bool, observationLease: UUID? = nil) async throws {
+        let handshakeStartedAt = Date()
         let expectedController = automatic && configuration == selected ? controllerID : nil
         let expectedPrinter = automatic && configuration == selected ? selectedPrinterID : nil
         var api: any StudioControllerAPI
@@ -1142,7 +1147,7 @@ import Foundation
         suspendedCompletedPreparation = nil
         homeSubnetWasLikely = routeRace?.localRouteLikely(selected.baseURL.host ?? "")
         setPhase(.connected); lastConnectionError = nil
-        StudioUsageMilestones.shared.record(.companionConnection)
+        StudioUsageMilestones.shared.record(.computerConnection, startedAt: handshakeStartedAt)
         acceptMotionStatus(report, arrival: motionArrival)
         await observeTaskControl(using: api, generation: g)
         setMessage(attempt != nil ? StudioControllerError.unresolvedAttempt.localizedDescription
@@ -2563,6 +2568,7 @@ import Foundation
         defer { finishMotionActivitySubmission(request) }
         if request.kind == .print {
             printOperationState = .submitting; printExplanation = nil
+            pendingSupervisedUsage = printUsage.enabled ? (request.id, Date(), api.printSubmissionRoute) : nil
             // This connection may consume its preparation only once. The
             // durable attempt preserves reconciliation across restart.
             preparedPrintBinding = nil
@@ -2578,7 +2584,10 @@ import Foundation
                 attempt = nil
                 if motionActivityReceipt?.activity.attempt.request == request { motionActivityReceipt = nil }
                 do { try persist() } catch { persistenceBroken = true }
-                if request.kind == .print { printOperationState = .notSent; printExplanation = "Your computer rejected this request. Nothing was sent." }
+                if request.kind == .print {
+                    printOperationState = .notSent; printExplanation = "Your computer rejected this request. Nothing was sent."
+                    finishSupervisedUsage(request.id, .printFailed)
+                }
                 throw error
             }
             message = "Command outcome unknown. Check this job before another action; it will not be resent."
@@ -2887,6 +2896,7 @@ import Foundation
                 printReview = oldReview; preparedPrintBinding = oldBinding; persistenceBroken = true; throw error
             }
             printOperationState = nil; message = receipt.title + ". Review a new print when ready."
+            recordSupervisedUsage(job)
             return
         }
         lastJob = job; attempt?.job = job
@@ -2909,8 +2919,33 @@ import Foundation
             persistenceBroken = true; throw error
         }
         acceptMotionActivity(job, for: request)
+        if request.kind == .print { recordSupervisedUsage(job) }
         message = job.outcomeTitle
     }
+
+    /// Only called after accept() has validated the exact request and
+    /// receipt. Connect dispatch and worker execution are not printer starts.
+    private func recordSupervisedUsage(_ job: StudioControllerJob) {
+        guard pendingSupervisedUsage?.id == job.id else { return }
+        if job.print_observation?.phase == "printing" ||
+            job.print_observation?.fields["initial_start"] != nil ||
+            job.print_resolution?.fields["kind"] == .string("connect_terminal_after_start") {
+            finishSupervisedUsage(job.id, .printStarted)
+        } else if job.state == .failed || job.print_observation?.phase == "failed" {
+            finishSupervisedUsage(job.id, .printFailed)
+        } else if job.print_resolution != nil || ["cancelled", "finished"].contains(job.print_observation?.phase ?? "") {
+            finishSupervisedUsage(job.id, .printUnconfirmed)
+        }
+    }
+
+    private func finishSupervisedUsage(_ id: UUID, _ event: StudioUsageSharing.Event) {
+        guard let pending = pendingSupervisedUsage, pending.id == id else { return }
+        pendingSupervisedUsage = nil
+        if printUsage.enabled {
+            printUsage.printOutcome(event, route: pending.route, jobKey: id.uuidString, startedAt: pending.startedAt)
+        }
+    }
+
     private func safeMessage(_ error: Error) -> String {
         if error is StudioControllerPeerError { return StudioControllerError.invalidCertificate.localizedDescription }
         if let error = error as? StudioRemoteAccessError { return error.localizedDescription }

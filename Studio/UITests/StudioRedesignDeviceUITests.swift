@@ -108,7 +108,7 @@ final class StudioRedesignDeviceUITests: XCTestCase {
         let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@", "Hide help"), object: help)
         XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed, "The help state must toggle before scrolling")
         let helpCard = element(app, "device.mode.helpCard")
-        let helpHeading = app.staticTexts["How to switch modes on your H2C"]
+        let helpHeading = app.staticTexts["Printer connection modes"]
         // Form rows are lazy. Bring the expanded card into the Details viewport
         // before requiring its accessibility element and recording the screenshot.
         for _ in 0..<8 {

@@ -655,7 +655,7 @@ struct StudioViewport: UIViewRepresentable {
         /// A finger stroke's start, held back until it is clearly one finger
         /// painting (120 ms or 10 pt), so a pinch or two-finger turn leaves no stray paint.
         private var heldFingerStroke: (start: CGPoint, time: CFTimeInterval)?
-        private let rotateKnob = StudioViewportKnob(symbol: "arrow.trianglehead.clockwise.rotate.90", label: "Rotate", compact: true)
+        private let rotateKnob = StudioViewportKnob(symbol: "arrow.trianglehead.clockwise.rotate.90", label: "Spin Z", compact: true)
         private let rotationKnobs = [
             StudioViewportKnob(symbol: "x.circle.fill", label: "Rotate X", compact: true, color: .systemRed),
             StudioViewportKnob(symbol: "y.circle.fill", label: "Rotate Y", compact: true, color: .systemGreen),
@@ -4031,7 +4031,8 @@ struct StudioViewport: UIViewRepresentable {
                 let y = (m.instance.offset.count > 1 ? m.instance.offset[1] : 0) + Double(m.delta.y)
                 return "X \(mm(x))   Y \(mm(y)) mm" + warning
             case .rotate:
-                return "\(["X", "Y", "Z"][m.rotationAxis])  \(Int((m.angle * 180 / .pi).rounded()))°" + warning
+                let axis = mode == .select ? "Spin Z" : ["X", "Y", "Z"][m.rotationAxis]
+                return "\(axis)  \(Int((m.angle * 180 / .pi).rounded()))°" + warning
             case .scale:
                 let percent = Int(((m.instance.scale.first ?? 1) * Double(m.factor) * 100).rounded())
                 let size = m.dimensions.map { mm($0 * Double(m.factor)) }.joined(separator: " × ")

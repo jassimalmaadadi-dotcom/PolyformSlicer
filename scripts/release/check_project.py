@@ -129,6 +129,11 @@ def main():
                             "--check-app", args.app_bundle], check=True)
         except (OSError, subprocess.CalledProcessError):
             errors.append("Cannot verify the staged P3C profile overlay")
+        try:
+            subprocess.run([sys.executable, "-B", root / "scripts/release/stage_usage_privacy.py",
+                            "--check-app", args.app_bundle], check=True)
+        except (OSError, subprocess.CalledProcessError):
+            errors.append("Cannot verify sharing mode and bundled privacy declarations")
     for error in errors:
         print(error)
     if not errors:

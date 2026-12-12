@@ -222,10 +222,18 @@ import UIKit
         try launch(fixture: "monitoring-expiring")
         wait(item("device.connection.route"), "label == 'Direct to printer'")
         wait(item("device.connection.status"), "label == 'Connecting…'", timeout: 40)
+        wait(item("device.job.progress"), "exists == false")
+        XCTAssertFalse(item("device.job.stop").exists && item("device.job.stop").isEnabled)
         XCTAssertFalse(item("device.connection.route").exists)
         try launch(fixture: "phone-printer-rejected")
         wait(item("device.connection.status"), "label == 'Not connected'")
         XCTAssertFalse(item("device.connection.route").exists)
+        let review = app.buttons["phone.job.reviewConnection"]
+        XCTAssertTrue(review.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(review.frame.height, 44)
+        shot("phone-access-rejected")
+        review.tap()
+        XCTAssertTrue(item("connection.scroll").waitForExistence(timeout: 10))
     }
 
     func testPhoneShowsTheWorkingRouteWhenAnotherConnectionNeedsAttention() throws {
@@ -358,7 +366,7 @@ import UIKit
         shot("phone-away-h264-inline")
 
         let cameraFrame = item("phone.card.camera").frame
-        for (page, heading) in [("controls", app.staticTexts["Controls"]), ("filament", section("filament"))] {
+        for (page, heading) in [("controls", app.scrollViews["phone.printer.pageScroll.controls"].staticTexts["Controls"]), ("filament", section("filament"))] {
             showPrinterPage(page)
             let viewport = app.scrollViews["phone.printer.pageScroll." + page].frame
             XCTAssertGreaterThanOrEqual(viewport.minY, cameraFrame.maxY - 0.5)
@@ -403,6 +411,15 @@ import UIKit
         XCTAssertGreaterThan(window.frame.height, window.frame.width)
         XCTAssertFalse(fit.isEnabled)
         assertDecodedPixels(on: picture)
+        let quickZoom = app.buttons["device.camera.fullScreen.zoom"]
+        XCTAssertTrue(quickZoom.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(quickZoom.frame.height, 44)
+        quickZoom.tap()
+        wait(fit, "enabled == true")
+        XCTAssertEqual(picture.value as? String, "200%")
+        XCTAssertTrue(item("device.camera.fullScreen.scale").exists)
+        fit.tap()
+        wait(fit, "enabled == false")
         picture.pinch(withScale: 2.5, velocity: 2)
         wait(fit, "enabled == true")
         let zoom = try XCTUnwrap(picture.value as? String)
@@ -756,11 +773,20 @@ import UIKit
         XCTAssertTrue(deck.waitForExistence(timeout: 10))
         let pinnedFrame = camera.frame
         let indicatorFrame = printerDot("controls").frame
+        for (key, label) in [("print", "Status"), ("controls", "Controls"), ("filament", "Filament")] {
+            let button = printerDot(key)
+            XCTAssertEqual(button.label, label)
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
         XCTAssertTrue(printerDot("print").isSelected)
         reveal(section("print"))
         let status = app.scrollViews["phone.printer.pageScroll.print"]
-        XCTAssertLessThan(status.frame.maxY + 40, indicatorFrame.minY,
-                          "The short idle card ends well above the dots")
+        XCTAssertGreaterThanOrEqual(indicatorFrame.minY, pinnedFrame.maxY)
+        XCTAssertLessThanOrEqual(indicatorFrame.maxY, status.frame.minY,
+                                 "Page controls are pinned between camera and scrollable content")
+        XCTAssertLessThan(status.frame.maxY + 40, deck.frame.maxY,
+                          "The short idle card still ends well above the bottom notice strip")
         shot("phone-peek-print")
 
         func swipeForward() {
@@ -771,10 +797,11 @@ import UIKit
 
         swipeForward()
         wait(printerDot("controls"), "selected == true")
-        reveal(app.staticTexts["Controls"])
+        let controls = app.scrollViews["phone.printer.pageScroll.controls"]
+        reveal(controls.staticTexts["Controls"])
         XCTAssertFalse(printerDot("filament").isSelected)
         assertSame(camera.frame, pinnedFrame, "A horizontal swipe never moves the camera")
-        assertSame(printerDot("controls").frame, indicatorFrame, "Page dots stay at the same height")
+        assertSame(printerDot("controls").frame, indicatorFrame, "Page controls stay at the same height")
         XCTAssertTrue(section("temperatures").isSelected)
         XCTAssertTrue(app.sliders["controls.heater.scale"].exists)
         shot("phone-peek-controls")
@@ -958,14 +985,16 @@ import UIKit
         wait(resume, "exists == true AND enabled == false")
         XCTAssertFalse(item("phone.alert.stop").isEnabled)
         item("phone.printer.issue.close").tap()
-        wait(evidence, "value ENDSWITH 'commands=1'")
+        wait(item("phone.printer.issue.sheet"), "exists == false")
+        wait(item("phone.connection.evidence"), "value ENDSWITH 'commands=1'")
 
         // The mock still reports the same paused job and warning after it replies.
         review.tap()
         wait(resume, "exists == true AND enabled == false")
         XCTAssertTrue(app.staticTexts["A response was already submitted. Check the printer’s screen."].exists)
         item("phone.printer.issue.close").tap()
-        wait(evidence, "value ENDSWITH 'commands=1'")
+        wait(item("phone.printer.issue.sheet"), "exists == false")
+        wait(item("phone.connection.evidence"), "value ENDSWITH 'commands=1'")
     }
 
     func testFilamentRecoveryQuestionIsAvailableFromAnotherCard() throws {
@@ -1593,7 +1622,7 @@ import UIKit
         app.buttons["storage.selection.delete"].tap()
         let confirmation = app.alerts.firstMatch
         XCTAssertTrue(confirmation.waitForExistence(timeout: 10))
-        XCTAssertTrue(confirmation.staticTexts["Delete 1 file from the USB stick?"].exists)
+        XCTAssertTrue(confirmation.staticTexts["Delete 1 file from printer storage?"].exists)
         XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.exists)
         confirmation.buttons["Cancel"].tap()
         app.buttons["Timelapse"].tap()
@@ -2271,8 +2300,8 @@ import UIKit
             let window = app.windows.firstMatch.frame
             XCTAssertGreaterThan(window.height, window.width, "The iPhone setup stays in portrait when the phone rotates")
             XCTAssertLessThanOrEqual(home.frame.maxY, away.frame.minY + 1, "One above the other on an iPhone")
-            XCTAssertTrue(home.label.hasPrefix("Local connection"))
-            XCTAssertTrue(away.label.hasPrefix("Non-local connection"))
+            XCTAssertTrue(home.label.hasPrefix("Same network"))
+            XCTAssertTrue(away.label.hasPrefix("Away from home"))
             XCTAssertLessThan(away.frame.maxY, app.frame.maxY - 40, "Both choices fit before scrolling")
             XCTAssertEqual(home.frame.minX, away.frame.minX, accuracy: 1)
             XCTAssertTrue(app.buttons["setup.close"].exists, "First setup can be left for later")

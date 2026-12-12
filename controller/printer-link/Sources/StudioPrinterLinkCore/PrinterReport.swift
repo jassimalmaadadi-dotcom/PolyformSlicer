@@ -31,6 +31,7 @@ struct PrinterReportState {
     private(set) var rackIdle = false
     private var lastRackIdentity: String?
     private var rackConflict = false
+    private(set) var feedFull: (count: Int, receipt: Double, fields: [String: Any])?
 
     mutating func apply(_ report: [String: Any], at receipt: Double) {
         Self.merge(&print, report)
@@ -41,6 +42,15 @@ struct PrinterReportState {
         guard report["result"] == nil else { return }
         let kind = report["msg"] == nil ? 0 : (report["msg"] as? NSNumber).flatMap { Self.integer($0) }
         if kind == 0 || kind == 1 { observeRack(report, full: kind == 0, receipt: receipt) }
+        if kind == 0 {
+            feedFull = (reportCount, receipt, report)
+        } else if kind != 1 || ["printer_type", "ams", "vt_tray", "vir_slot", "nozzle_diameter",
+                                "nozzle_type", "flag3"].contains(where: { report[$0] != nil }) ||
+                    (report["device"] != nil && ((report["device"] as? [String: Any]).map {
+                        $0["nozzle"] != nil || $0["extruder"] != nil
+                    } ?? true)) {
+            feedFull = nil
+        }
         if kind == 0 {
             let code = report["printer_type"] as? String
             a1FullModel = code.flatMap { Self.a1Models.contains($0) ? $0 : nil }
@@ -58,6 +68,8 @@ struct PrinterReportState {
         switch (report["gcode_state"] as? String)?.uppercased() {
         case "PREPARE", "SLICING": a1StartReport = (taskID, .preparing)
         case "RUNNING": a1StartReport = (taskID, .printing)
+        case "FINISH": a1StartReport = (taskID, .completed)
+        case "PAUSE", "FAILED": a1StartReport = (taskID, .attention)
         default: break
         }
     }
@@ -88,6 +100,13 @@ struct PrinterReportState {
         let rawProjects = (ota + boards).compactMap { $0["project_name"] }
         let projects = rawProjects.compactMap { $0 as? String }
         guard rawProjects.count == projects.count else { return nil }
+        // A1 mini 01.04.00.00 (ha-bambulab #1257) omits the OTA product.
+        // Both projects must agree in this single command-session proof.
+        if product == nil, projects == ["N1", "N1"] {
+            let boardProduct = boards[0]["product_name"] as? String
+            guard boards[0]["product_name"] == nil || boardProduct == "" || boardProduct == "Bambu Lab A1 mini" else { return nil }
+            return "N1"
+        }
         if product == "Bambu Lab A1 mini", projects.allSatisfy({ $0 == "N1" }) { return "N1" }
         if projects == ["N2S", "N2S"], product == nil || product == "Bambu Lab A1" { return "N2S" }
         return nil
@@ -251,7 +270,7 @@ struct WatchFence: Equatable {
 }
 
 enum PrintWatch {
-    enum Verdict: Equatable { case none, preparing, printing, attention }
+    enum Verdict: Equatable { case none, preparing, printing, completed, attention }
 
     /// The iPad's start-watch rules (StudioLANStartWatch.observe in
     /// StudioLANPrint.swift), judged only on evidence from after the command:
@@ -262,7 +281,7 @@ enum PrintWatch {
     ///   gcode_file; then a print_error that is new since the publish is
     ///   attention, and once the state moved after the command (`stateMoved`:
     ///   a gcode_state other than the one at publish was carried after the
-    ///   fence) PAUSE/FAILED is attention, RUNNING/FINISH printing and
+    ///   fence) PAUSE/FAILED is attention, RUNNING printing, FINISH completed and
     ///   PREPARE/SLICING preparing (once);
     /// * our task name alone (no gcode_file in this session, a name other than
     ///   the previous job's, carried after the command) is only a preparing
@@ -291,7 +310,8 @@ enum PrintWatch {
         guard stateMoved else { return .none }
         switch state {
         case "PAUSE", "FAILED": return .attention
-        case "RUNNING", "FINISH": return .printing
+        case "RUNNING": return .printing
+        case "FINISH": return .completed
         case "PREPARE", "SLICING": return preparingReported ? .none : .preparing
         case "IDLE" where backToIdle: return .attention
         default: return .none
@@ -307,4 +327,72 @@ enum PrintWatch {
 
     /// StudioLANPrint.swift:212.
     static func marker(forPrinterFile file: String) -> String { String(file.prefix { $0 != "." }) }
+}
+
+extension StudioFeedReview {
+    /// Use one post-request full status. A later relevant delta revokes it.
+    func agrees(with report: [String: Any], versionModel: String?) -> Bool {
+        typealias Record = [String: Any]
+        func unique(_ raw: Any?, _ wanted: Int) -> Record? {
+            guard let items = raw as? [Record] else { return nil }
+            let matching = items.filter { PrinterReportState.integer($0["id"]) == wanted }
+            return matching.count == 1 ? matching[0] : nil
+        }
+        func bit(_ raw: Any?, _ position: Int) -> Bool {
+            guard let text = raw as? String, let mask = UInt64(text, radix: 16) else { return false }
+            return mask & (1 << position) != 0
+        }
+        let dual = ["O1C", "O1D", "O1E", "N6"].contains { printer_type.hasPrefix($0) }
+        guard (report["printer_type"] == nil ? versionModel : report["printer_type"] as? String) == printer_type,
+              let state = report["gcode_state"] as? String, PrinterReportState.idleStates.contains(state.uppercased()) else { return false }
+        for feed in feeds {
+            let amsID = feed.ams_id, slot = feed.slot_id
+            let tray: Record
+            if amsID >= 254 {
+                let source = report["vir_slot"] ?? report["vt_tray"]
+                let holders = (source as? [Record]) ?? (source as? Record).map { [$0] } ?? []
+                guard !dual, holders.count == 1, let external = unique(holders, amsID) else { return false }
+                tray = external
+            } else {
+                guard let ams = report["ams"] as? Record, let unit = unique(ams["ams"], amsID),
+                      let item = unique(unit["tray"], slot), let color = item["tray_color"] as? String,
+                      (color.hasPrefix("#") ? color : "#" + color).uppercased() == feed.color else { return false }
+                let positions: (Int, Int)
+                switch amsID {
+                case 0...3: positions = (amsID, amsID * 4 + slot)
+                case 128...135 where slot == 0: positions = (4 + amsID - 128, 16 + amsID - 128)
+                case 16...31: positions = (12, 24 + slot)
+                default: return false
+                }
+                guard bit(ams["ams_exist_bits"], positions.0), bit(ams["tray_exist_bits"], positions.1) else { return false }
+                if unit["info"] != nil {
+                    guard let info = unit["info"] as? String, let value = UInt64(info, radix: 16),
+                          Int((value >> 8) & 15) == feed.physical else { return false }
+                } else if dual { return false }
+                tray = item
+            }
+            guard tray["tray_type"] as? String == feed.material else { return false }
+        }
+        let device = report["device"] as? Record
+        guard report["device"] == nil || device != nil else { return false }
+        for tool in tools {
+            let raw: Any?
+            if let nozzle = device?["nozzle"] {
+                guard let entry = unique((nozzle as? Record)?["info"], tool.id),
+                      let status = PrinterReportState.integer(entry["stat"]), status >= 0, status & 7 == 0 else { return false }
+                raw = entry["diameter"]
+            } else {
+                guard tools.count == 1, !dual, tool.id == 0 else { return false }
+                raw = report["nozzle_diameter"]
+            }
+            let diameter: Double?
+            if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+                diameter = number.doubleValue
+            } else {
+                diameter = (raw as? String).flatMap(Double.init)
+            }
+            guard let diameter, diameter * 1000 == Double(tool.diameter_um) else { return false }
+        }
+        return true
+    }
 }

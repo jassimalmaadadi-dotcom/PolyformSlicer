@@ -13,13 +13,15 @@ final class VendorPeerVerifier: PeerVerifier {
     private let policy: VendorChainCompletionPolicy
     private var chain: [Data] = []
     init(sourceDER: [Data], selection: PrinterSelectionLease) throws {
-        policy = try VendorChainCompletionPolicy(sourceDER: sourceDER, selection: selection.selection)
+        policy = try VendorChainCompletionPolicy(ftpsSourceDER: sourceDER, selection: selection.selection)
     }
+    // Internal synthetic loopback fixtures only. Public clients choose no roots.
+    init(policy: VendorChainCompletionPolicy) { self.policy = policy }
     func admit(_ chain: [Data]) throws {
         guard self.chain.isEmpty else { throw TransferFailure(.certificateRejected) }
-        try policy.validateCameraPeer(peerDER: chain); self.chain = chain
+        try policy.validateTransferPeer(peerDER: chain); self.chain = chain
     }
-    func revalidate() throws { try policy.validateCameraPeer(peerDER: chain) }
+    func revalidate() throws { try policy.validateTransferPeer(peerDER: chain) }
 }
 final class VerifierBox {
     let verifier: PeerVerifier

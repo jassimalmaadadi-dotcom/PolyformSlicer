@@ -9,14 +9,18 @@ Prepare, slice, and preview 3D prints on **iPad**. Use **iPhone** to follow a pr
 
 ## Download Polyform Slicer Companion
 
-The current Companion downloads are Mac build 27 and Windows build 124.71.
+Polyform Slicer 1.1.3 supports direct printing on the same network and offline USB export without Companion. For access away from home, use Companion on a computer on the printer’s network. Keep your pairing when updating an older host. [Setup guide](https://polyform.qa/slicer)
 
 | Computer | Download and install |
 | --- | --- |
-| Apple silicon Mac with macOS 14 or later | [Download Mac Companion build 27](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-macOS-arm64-build27.zip). Unzip it, move **Polyform Slicer Companion** to **Applications**, then open it. Apple notarized this build. |
-| Windows 11 x64 PC | [Download Windows Companion Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-Windows-x64-Setup.exe). Open Setup, then open **Polyform Slicer Companion** from the Start menu. This beta installer is unsigned. Windows may display **Unknown publisher**. [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-Companion-Windows-x64.zip). |
+| Apple silicon Mac with macOS 14 or later | [Download Mac Companion build 29](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-macOS-arm64-build29.zip). Unzip it, move **Polyform Slicer Companion 29.app** to **Applications**, then open it. Apple notarized this build. |
+| Windows 11 x64 PC | [Download Windows Companion Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-Windows-x64-Setup.exe). Open Setup, then open **Polyform Slicer Companion** from the Start menu. This beta is unsigned and has not been run on Windows 11. Windows may display **Unknown publisher**. [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-Windows-x64.zip). |
 
-The release includes a Windows portable ZIP, the matching Mac and Windows source archives, and SHA-256 checksums. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.1-beta.12471) · [Windows installation help](controller/windows/INSTALLER.md)
+On Windows 11 ARM64 use the portable x64 ZIP under emulation. Setup is for x64 Windows. To upgrade an existing Setup installation, use the same Windows account.
+
+**Already paired on Mac?** Keep the original app in place. Cancel if Finder asks to replace it. Open the numbered app and choose **Install Update** after reviewing the builds. [Update and recovery instructions](SUPPORT.md)
+
+The release includes a Windows portable ZIP, the matching Mac and Windows source archives, and SHA-256 checksums. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.3-companion.12474) · [Windows installation help](controller/windows/INSTALLER.md)
 
 ## Try your first slice
 
@@ -27,7 +31,14 @@ The release includes a Windows portable ZIP, the matching Mac and Windows source
 
 The source build includes Prepare presets for A1 mini, A1, A2L, P1P, P1S, P2S, P3C, X1, X1 Carbon, X1E, X2D, H2S, H2D, H2D Pro, H2C and H3C. Printing and controls depend on the printer, firmware and connection.
 
-For H3C and P3C network printing, connect directly on the same network and use one nozzle diameter with matching AMS feeds. On the P3C, feed the filament into the assigned hotend on the printer, then refresh the Print sheet. Use **Save sliced file** for mixed nozzle sizes or when the printer can't be reached directly.
+For H3C and P3C, use a qualified Direct or Companion connection with one nozzle diameter and matching AMS feeds. On the P3C, feed the filament into the assigned hotend on the printer, then refresh the Print sheet. Use **Save sliced file** for mixed nozzle sizes or if a feed cannot be verified.
+
+### Choose how to print
+
+- **Save sliced file** exports a .gcode.3mf through Files. No connection or Companion is required. An X2D with directly attached AMS units can use **AMS for USB printing** in nozzle grouping. Match the attached units to the left and right hotends, apply, slice again and check the saved preview. Select the actual slot in Print Files on the printer. A zero count does not select a slot.
+- **Send file only** puts the file on supported printer storage without starting a job. Starting a file from the app’s storage browser is currently limited to H2C. On other models use the editable project’s Print screen on iPad.
+- **Print** sends a reviewed job. A successful upload is only one step. If the start is unconfirmed, check the printer before trying again. Do not resubmit just because a connection dropped.
+- **Orbit** and **Underside** change the view. In Prepare, select the part and use **Rotate** to change its orientation. A spin around Z leaves the same face on the bed.
 
 ## Connect a printer
 
@@ -36,6 +47,8 @@ On **iPad**, open **Settings**. On **iPhone**, open **Tools**. Under **Printers*
 ### Local connection
 
 Use this when your phone or tablet and printer are on the same network.
+
+LAN Only disconnects the printer from Bambu Cloud. Check the mode options on the specific model and firmware before changing them.
 
 1. On the printer, open its LAN settings. Enable LAN Only Mode and Developer Mode where the printer and firmware require them. The printer shows its **eight-character LAN access code** here.
 2. In Polyform Slicer, choose **Local connection**, select the discovered printer and enter that access code.
@@ -73,6 +86,6 @@ Printer commands can move or heat hardware. The app checks model, connection, an
 
 ## Install and contribute
 
-[Download the matching Apple 1.1.1 (124.71) source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.1-beta.12471/Polyform-Slicer-iOS-1.1.1-124.71-source.tar.gz). The archive includes the source receipt, native dependency recipes, patches, and licenses. [Build instructions](docs/release/BUILD.md) · [Windows setup](controller/windows/README.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md)
+[Download the Apple 1.1.3 (124.74) source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-beta.12474/Polyform-Slicer-iOS-1.1.3-124.74-source.tar.gz). The archive includes the source receipt, native dependency recipes, patches, and licenses. [Build instructions](docs/release/BUILD.md) · [Windows setup](controller/windows/README.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md)
 
 Polyform-authored source is licensed under GNU AGPL version 3 only. Retained third-party materials have their own terms. Project and vendor marks remain reserved. The native slicer incorporates Bambu Studio, which descends from PrusaSlicer and Slic3r. [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Release notes](docs/release/RELEASE_NOTES.md)

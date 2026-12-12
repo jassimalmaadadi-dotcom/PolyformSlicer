@@ -109,10 +109,10 @@ extension StudioH2CObservedInventory {
                     let bits = try Self.presenceBits(ams: id, tray: trayID, type: type)
                     guard try Self.hexBit(unitFlags, bits.0), try Self.hexBit(trayFlags, bits.1) else { continue }
                     guard case .known(let physical) = unit.bindingCode, [0, 1].contains(physical) else {
-                        throw StudioPrinterSyncError.incomplete("AMS nozzle binding")
+                        throw StudioPrinterSyncError.incomplete("nozzle binding for AMS unit \(id)")
                     }
                     guard case .known(let color) = tray.color, let normalizedColor = StudioPrinterSync.normalizedColor(color) else {
-                        throw StudioPrinterSyncError.incomplete("loaded filament color")
+                        throw StudioPrinterSyncError.incomplete("color for AMS unit \(id), slot \(trayID + 1)")
                     }
                     func text(_ value: StudioH2CEvidence<String>) -> String { if case .known(let value) = value { return value }; return "" }
                     result.slots.append(.init(amsID: id, trayID: trayID, physicalExtruderID: physical,
@@ -633,6 +633,25 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
     private(set) var identityReceipt: StudioH2CObservationReceipt?
     private(set) var legacyNozzle: Stamp<LegacyNozzle>?
     private(set) var modernNozzles: Stamp<[StudioPrinterNozzle]>?
+    struct ExternalHolder: Equatable, Sendable {
+        let id: Int
+        let material: String
+        static func read(_ raw: [String: PrinterJSON]) -> Self? {
+            guard let source = raw["vir_slot"] ?? raw["vt_tray"] else { return nil }
+            let entries = source.array ?? [source]
+            guard entries.count == 1, let holder = entries[0].object,
+                  let token = holder["id"]?.integerTokenText, let id = Int(token),
+                  [254, 255].contains(id), String(id) == token,
+                  let material = holder["tray_type"]?.nonemptyText,
+                  !material.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return .init(id: id, material: material)
+        }
+    }
+    private var externalHolder: Stamp<ExternalHolder>?
+    func currentExternalHolder(now: StudioH2CObservationReceipt) -> ExternalHolder? {
+        guard !modelConflict, generationsAvailable else { return nil }
+        return try? Self.fresh(externalHolder, field: "external spool", now: now)
+    }
     private var toolRack: Stamp<StudioRackInventory>?
     private(set) var extruders: Stamp<[Int]>?
     private(set) var ams: Stamp<[Unit]>?
@@ -646,7 +665,7 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
     mutating func invalidate() throws {
         try advance()
         statusModel = nil; versionModel = nil; versionProduct = nil; versionIdentityReceipt = nil
-        identityReceipt = nil; legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil; deferredAMS = nil
+        identityReceipt = nil; legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil; deferredAMS = nil; externalHolder = nil
         toolRack = nil
         // Keep the receipt watermark and generation within this binding.
     }
@@ -693,11 +712,18 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
             let previousCode = modelCode
             statusModel = value
             if previousCode != modelCode || modelConflict {
-                legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil; deferredAMS = nil
+                legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil; deferredAMS = nil; externalHolder = nil
             }
             identityReceipt = modelCode == nil ? nil : receipt
         }
         let replaceMissing = report.kind == .full && report.usableFull
+        if replaceMissing {
+            externalHolder = .init(value: ExternalHolder.read(raw), receipt: receipt)
+        } else if raw["vt_tray"] != nil || raw["vir_slot"] != nil {
+            // A patch can retire a choice. Only a complete report can prove
+            // that no second holder or conflicting source exists.
+            externalHolder = nil
+        }
         let invalidatesInferredAMS = !replaceMissing && raw["flag3"].map { $0.bits(9, 1) != 0 } == true
         let invalidatesCurrentAMS = invalidatesInferredAMS && isA1Family &&
             ams?.value?.contains(where: { !$0.explicitInfo }) == true
@@ -754,15 +780,27 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
         let ota = modules.filter { $0["name"]?.text == "ota" }
         let hardware = modules.filter { $0["name"]?.text == "esp32" }
         let product = ota.count == 1 ? ota[0]["product_name"]?.nonemptyText : nil
-        let projects = (ota + hardware).compactMap { $0["project_name"]?.nonemptyText }
+        let rawProjects = (ota + hardware).compactMap { $0["project_name"] }
+        let projects = rawProjects.compactMap(\.nonemptyText)
         let familyProject = projects.contains(where: Self.a1FamilyCodes.contains)
         // Some replies carry firmware metadata or only acknowledge the query.
         // They cannot replace model evidence from this authenticated session.
         guard product != nil || ota.count > 1 || familyProject ||
                 (verifiedVersionCode != nil && !projects.isEmpty) else { return }
         let uniqueModules = ota.count == 1 && hardware.count == 1 && info["module"]?.array?.count == modules.count
-        let ap05 = uniqueModules && hardware[0]["hw_ver"]?.text == "AP05"
-        let confirmedMini = ap05 && product == Self.a1MiniModel && projects.allSatisfy { $0 == Self.a1MiniCode }
+        let ap05 = uniqueModules && hardware[0]["hw_ver"]?.text == "AP05" &&
+            (info["result"] == nil || info["result"]?.text == "success") && rawProjects.count == projects.count
+        // A1 mini 01.04.00.00 (ha-bambulab #1257) omits product_name.
+        // The two matching N1 projects must be in this one AP05 reply.
+        // Neither the board alone nor a single project identifies a mini.
+        let miniProjects = ap05 && ota[0]["product_name"] == nil &&
+            projects == [Self.a1MiniCode, Self.a1MiniCode] &&
+            (hardware[0]["product_name"] == nil || hardware[0]["product_name"]?.text == "" ||
+             hardware[0]["product_name"]?.text == Self.a1MiniModel) &&
+            (versionProduct == nil || versionProduct == Self.a1MiniModel) &&
+            (verifiedVersionCode == nil || verifiedVersionCode == Self.a1MiniCode)
+        let confirmedMini = miniProjects ||
+            (ap05 && product == Self.a1MiniModel && projects.allSatisfy { $0 == Self.a1MiniCode })
         // The A1 capture uses N2S on both the OTA and ESP32 modules, with
         // no product_name. AP05 alone is shared by the A1 family.
         let confirmedA1 = ap05 && projects == [Self.a1Code, Self.a1Code] &&
@@ -787,7 +825,7 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
         if previousCode != modelCode || previousConflict != modelConflict {
             try advance()
             if modelConflict || previousCode != nil {
-                legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil; deferredAMS = nil
+                legacyNozzle = nil; modernNozzles = nil; extruders = nil; ams = nil; deferredAMS = nil; externalHolder = nil
             } else if usesVersionIdentity, let deferred = deferredAMS, let raw = deferred.value, let value = raw["ams"] {
                 ams = .init(value: Self.units(value, report: raw, modelCode: modelCode), receipt: deferred.receipt)
             }
@@ -846,22 +884,22 @@ struct StudioPrinterSyncObservedInventory: Equatable, Sendable {
         for unit in units where unit.present {
             let physical: Int
             if let observed = unit.binding {
-                guard topology.map.contains(observed) else { throw StudioPrinterSyncError.incomplete("AMS nozzle binding") }
+                guard topology.map.contains(observed) else { throw StudioPrinterSyncError.incomplete("nozzle binding for AMS unit \(unit.id)") }
                 physical = observed
             } else {
                 // An explicit unknown/unbound info value never uses a fallback.
-                guard topology.count == 1, !unit.explicitInfo else { throw StudioPrinterSyncError.incomplete("AMS nozzle binding") }
+                guard topology.count == 1, !unit.explicitInfo else { throw StudioPrinterSyncError.incomplete("nozzle binding for AMS unit \(unit.id)") }
                 physical = topology.map[0] // Authoritative single-tool preset topology.
             }
-            guard let logical = topology.map.firstIndex(of: physical) else { throw StudioPrinterSyncError.incomplete("AMS nozzle binding") }
+            guard let logical = topology.map.firstIndex(of: physical) else { throw StudioPrinterSyncError.incomplete("nozzle binding for AMS unit \(unit.id)") }
             for tray in unit.trays where tray.present {
                 guard let rawColor = tray.color, let color = StudioPrinterSync.normalizedColor(rawColor) else {
-                    throw StudioPrinterSyncError.incomplete("loaded filament color")
+                    throw StudioPrinterSyncError.incomplete("color for AMS unit \(unit.id), slot \(tray.id + 1)")
                 }
                 // Clearing a spool on the printer can leave the presence bit
                 // set while resetting its material, IDs and color together.
                 guard color != "#00000000" || !tray.material.isEmpty || !tray.filamentID.isEmpty || !tray.presetID.isEmpty else {
-                    throw StudioPrinterSyncError.incompatible("A loaded AMS spool needs filament settings. Set them on the printer, then refresh. Project filaments are kept.")
+                    throw StudioPrinterSyncError.incompatible("AMS unit \(unit.id), slot \(tray.id + 1) needs filament settings. Set them on the printer, then refresh. Project filaments are kept.")
                 }
                 result.slots.append(.init(amsID: unit.id, trayID: tray.id, physicalExtruderID: physical,
                     filamentID: tray.filamentID, presetID: tray.presetID, material: tray.material, color: color,

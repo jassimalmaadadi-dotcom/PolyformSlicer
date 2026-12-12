@@ -148,6 +148,34 @@ void verify_generic_3mf(const document_fs::path& resources,const document_fs::pa
                 "colour references changed the imported geometry");
         passed("generic 3MF: colour/material references and production UUIDs are ignored, geometry kept");
     }
+    {
+        auto bare = generic_cube_xml("JSCAD");
+        const std::string xmlns = " xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"";
+        bare.erase(bare.find(xmlns), xmlns.size());
+        bare.insert(bare.find("<object "), "<basematerials id=\"0\"><base name=\"mat0\" displaycolor=\"#FFA000FF\"/></basematerials>");
+        bare.insert(bare.find("<object ") + 8, "pid=\"0\" pindex=\"0\" ");
+        const auto path = output / "generic-jscad.3mf";
+        write_model_package(path, bare);
+        Studio::DocumentSession jscad;
+        jscad.configure_paths(resources.string(), (output / "generic-jscad-work").string());
+        jscad.apply_config(config, provenance.dump());
+        const auto imported = json::parse(jscad.import_file(path.string()));
+        require(imported["profile"]["kind"] == "generic_3mf" && jscad.config_json() == original_config,
+                "Namespace-free 3MF changed the project's slicing setup");
+        require(imported["source_triangle_count"] == opened["source_triangle_count"] &&
+                imported["objects"][0]["bounds"] == opened["objects"][0]["bounds"],
+                "Namespace-free 3MF lost mesh geometry or placement");
+        auto foreign = bare;
+        foreign.insert(foreign.find("<model") + 6, " xmlns=\"https://foreign.example/model\"");
+        invalid("generic-unsupported-root-namespace", foreign);
+        auto required_extension = bare;
+        required_extension.insert(required_extension.find("<model") + 6, " xmlns:p=\"https://foreign.example/extension\" requiredextensions=\"p\"");
+        invalid("generic-bare-required-extension", required_extension);
+        auto wrong_geometry = bare;
+        wrong_geometry.insert(wrong_geometry.find("<vertices") + 9, " xmlns=\"https://foreign.example/model\"");
+        invalid("generic-bare-nested-namespace", wrong_geometry);
+        passed("namespace-free JSCAD 3MF imports mesh and placement, with namespace and extension validation intact");
+    }
     bad=generic_cube_xml();bad.replace(bad.find("<vertices>"),10,"<vertices xmlns=\"https://foreign.example/model\">");invalid("generic-foreign-namespace",bad);
     bad=generic_cube_xml();bad.insert(bad.find("<triangle ")+10,"v1=\"7\" ");invalid("generic-duplicate-attribute",bad);
     bad=generic_cube_xml();bad.insert(bad.find("<resources>"),"<metadata name=\"deep\">");

@@ -149,6 +149,8 @@
 	<string>Polyform Slicer connects to your printer and your paired controller to show printer status and send print jobs on your local network.</string>
 	<key>StudioReleaseVersion</key>
 	<string>$(MARKETING_VERSION)</string>
+	<key>StudioUsageSharingMode</key>
+	<string>$(STUDIO_USAGE_SHARING_MODE)</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIFileSharingEnabled</key>

@@ -30,7 +30,7 @@ def write_new(path, text):
         handle.write(text)
 
 
-def identities(directory):
+def identities(directory, *, v1=False):
     ca_config = directory / "ca.cnf"
     write_new(ca_config, """[req]
 distinguished_name=subject
@@ -47,7 +47,10 @@ subjectKeyIdentifier=hash
     openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "1",
             "-config", ca_config, "-keyout", ca_key, "-out", ca_pem)
     openssl("x509", "-in", ca_pem, "-outform", "DER", "-out", directory / "ca.der")
-    for stem, name in (("control", "SYNTHETICTEST"), ("wrong", "DIFFERENTTEST")):
+    # For v1, issue a second certificate with the same CN from the same CA.
+    # A different printer key must fail even when both the name and chain match.
+    second = ("replacement", "SYNTHETICTEST") if v1 else ("wrong", "DIFFERENTTEST")
+    for stem, name in (("control", "SYNTHETICTEST"), second):
         request_config = directory / (stem + ".cnf")
         write_new(request_config, """[req]
 distinguished_name=subject
@@ -62,8 +65,9 @@ subjectAltName=DNS:""" + name + "\n")
         key, request, cert = (directory / (stem + suffix) for suffix in (".key", ".csr", ".pem"))
         openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-sha256", "-config", request_config,
                 "-keyout", key, "-out", request)
+        extensions = [] if v1 else ["-extfile", request_config, "-extensions", "extensions"]
         openssl("x509", "-req", "-in", request, "-CA", ca_pem, "-CAkey", ca_key, "-CAcreateserial",
-                "-days", "1", "-sha256", "-extfile", request_config, "-extensions", "extensions", "-out", cert)
+                "-days", "1", "-sha256", *extensions, "-out", cert)
         openssl("x509", "-in", cert, "-outform", "DER", "-out", directory / (stem + ".der"))
         write_new(directory / (stem + "-chain.pem"), cert.read_text(encoding="ascii") + ca_pem.read_text(encoding="ascii"))
 
