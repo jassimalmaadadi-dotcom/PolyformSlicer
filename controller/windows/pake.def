@@ -1,0 +1,12 @@
+LIBRARY studio-pake
+EXPORTS
+    sp_server_create
+    sp_server_authenticate
+    sp_server_seal
+    sp_server_acknowledge
+    sp_server_free
+    sp_client_create
+    sp_client_prove
+    sp_client_open
+    sp_client_acknowledgement
+    sp_client_free

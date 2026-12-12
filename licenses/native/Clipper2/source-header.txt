@@ -1,0 +1,8 @@
+/*******************************************************************************
+* Author    :  Angus Johnson                                                   *
+* Date      :  12 May 2024                                                     *
+* Website   :  https://www.angusj.com                                          *
+* Copyright :  Angus Johnson 2010-2024                                         *
+* Purpose   :  Core Clipper Library structures and functions                   *
+* License   :  https://www.boost.org/LICENSE_1_0.txt                           *
+*******************************************************************************/

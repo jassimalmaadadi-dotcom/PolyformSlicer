@@ -1,0 +1,7 @@
+cffi==2.1.1
+cryptography==50.0.2
+ifaddr==0.2.0
+pycparser==3.12
+pywin32==312
+websockets==17.2
+zeroconf==0.154.0

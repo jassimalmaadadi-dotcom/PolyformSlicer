@@ -1,0 +1,69 @@
+{
+  "source_revision": "47a13eeb1d9af65ef2371e361c856e21d4f6ca72",
+  "geometry_origin": "native/fixtures/painted-two-material-bridge.3mf",
+  "personal_or_printer_data": false,
+  "fixtures": [
+    {
+      "fixture": "unknown-flow.3mf",
+      "bytes": 16090,
+      "sha256": "098501341807345d5f1b2759b4e082c8f0c61b45efc12643693cdd48f68223d8",
+      "derived_from": "native/results/filament-routing-roundtrip-20261012-03/standard-high.3mf",
+      "derived_from_sha256": "d28d4d804ae1d89ad29e912abea524869e3e2a21ed8dbfec1fc72a3267f2d765",
+      "mutations": {
+        "extruder_nozzle_stats": [
+          "Future Flow#1",
+          "High Flow#6"
+        ],
+        "extruder_nozzle_stats_new": [
+          "Future Flow#1",
+          "High Flow#6"
+        ]
+      }
+    },
+    {
+      "fixture": "unsafe-inactive-hybrid.3mf",
+      "bytes": 16193,
+      "sha256": "18fd898a50d47bb27f9adee00dd71b18cc43f646ef7345e84d3ccecf76837732",
+      "derived_from": "native/results/filament-routing-roundtrip-20261012-03/mixed-right.3mf",
+      "derived_from_sha256": "84530a7d4668a26ff6e3101d507f35d365e31b46d0ef4cb79965ef4f5fa60baa",
+      "mutations": {
+        "extruder_nozzle_stats": [
+          "Standard#0",
+          "Standard#2|High Flow#4"
+        ],
+        "extruder_nozzle_stats_new": [
+          "Standard#0",
+          "Standard#2|High Flow#4"
+        ]
+      }
+    },
+    {
+      "fixture": "mismatched-flow.3mf",
+      "bytes": 16076,
+      "sha256": "f7885dcc43dfd2ea04add9c265302893ab8828cce270d732753006c4986265ff",
+      "derived_from": "native/results/filament-routing-roundtrip-20261012-05/standard-high.3mf",
+      "derived_from_sha256": "cd2044b49d9d0e1903b9531c50006a9fa75e1528b5a788e0f5445b60b88c401e",
+      "mutations": {
+        "filament_volume_map": [
+          "1",
+          "1"
+        ],
+        "filament_map_mode": "Manual"
+      },
+      "note": "Explicit Manual mismatch rejects; Auto seed disagreement alone is valid and tested separately."
+    },
+    {
+      "fixture": "invalid-purge-extent.3mf",
+      "bytes": 16071,
+      "sha256": "de856f2580a2f8292208def0a519aa639f755d110997e917b6c431e4f572f962",
+      "derived_from": "native/results/filament-routing-mode-roundtrip-02/standard-high.3mf",
+      "derived_from_sha256": "f471220791400308b9d5cb725920c1f2883351c89902f5ab440dd67417530ffc",
+      "mutations": {
+        "flush_volumes_matrix": [
+          "0"
+        ]
+      },
+      "note": "Core-only routing cardinality error used to verify durable UI gate and explicit repair when Swift mapping parsing itself succeeds."
+    }
+  ]
+}

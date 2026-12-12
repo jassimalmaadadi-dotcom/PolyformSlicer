@@ -1,0 +1,383 @@
+# Exact files for the Windows Companion 124.74 corresponding source.
+# Columns are mode, review type, path and SHA-256 when pinned.
+# reviewed-text pins synthetic test values, network masks and public attribution literals.
+# png pins rendering bytes after metadata removal. fixture and certificate pin the reviewed full bytes.
+0644	text	LICENSE
+0644	text	Packages/PrinterFileTransfer/Licenses/OpenSSL-LICENSE.txt
+0644	text	Packages/PrinterFileTransfer/Sources/CPakePairing/StudioPakePairing.c
+0644	text	Packages/PrinterFileTransfer/Sources/CPakePairing/include/StudioPakePairing.h
+0644	text	Studio/Resources/Assets.xcassets/Contents.json
+0644	text	Studio/Resources/ThirdPartyNotices/BoringSSL-LICENSE.txt
+0644	text	Studio/Resources/ThirdPartyNotices/BoringSSL-fiat-LICENSE.txt
+0644	text	Studio/Resources/ThirdPartyNotices/swift-asn1-LICENSE.txt
+0644	text	Studio/Resources/ThirdPartyNotices/swift-asn1-NOTICE.txt
+0644	text	Studio/Resources/ThirdPartyNotices/swift-certificates-LICENSE.txt
+0644	text	Studio/Resources/ThirdPartyNotices/swift-certificates-NOTICE.txt
+0644	text	Studio/Resources/ThirdPartyNotices/swift-crypto-LICENSE.txt
+0644	text	Studio/Resources/ThirdPartyNotices/swift-crypto-NOTICE.txt
+0644	text	Studio/Tests/RoutingFixtures/provenance.json
+0644	certificate	Studio/Tests/TrustFixtures/anchor-expiry-leaf.der	25f361f8a51ded029b7a2a67b058c941d1b45baf011e71d97a1599e40c4d345c
+0644	certificate	Studio/Tests/TrustFixtures/any-eku-only.der	91b5eb1b7a91ce2d816445dd40e77a11465a0ff12d176dc05bb67356c5660dc9
+0644	certificate	Studio/Tests/TrustFixtures/bad-key-usage.der	f3149da1e067e893e571dcd8e926b43673598fe7d9b6e32d0d765b694e1c9f8c
+0644	certificate	Studio/Tests/TrustFixtures/ca-leaf.der	3f4c3510317bc2a051fa8aeda5e7a8598797762f621b77a4f8bd60e9d999bb2b
+0644	certificate	Studio/Tests/TrustFixtures/client-issuer.der	6b2671be714c7dfb9fbf1ae84d9d1a3114c0b8beaf6893fd387d75e4c6162fbc
+0644	certificate	Studio/Tests/TrustFixtures/client-only.der	794ccea5159f1fe017416b8a109fc84c485d3d2fa2f3aee66358507a894b26a4
+0644	certificate	Studio/Tests/TrustFixtures/cn-conflicts-with-san.der	8d0e22946dad6f68c6a5017a585ab486280296ed7a308b8d86e87263abe2d04d
+0644	certificate	Studio/Tests/TrustFixtures/cn-duplicate.der	148b683b65a1b4f1521e2f747ef23fbc29a1465834d3f635c09dde80a3b576d8
+0644	certificate	Studio/Tests/TrustFixtures/cn-kelvin.der	fb632f3f06866a23b528f83df89b46ef300b9ce7c4067f13c7794c04d9babaa8
+0644	certificate	Studio/Tests/TrustFixtures/cn-lowercase.der	42ab609def58c94db7aef0a0f08458147f794cbf809f648fb2cdc8b5674f7795
+0644	certificate	Studio/Tests/TrustFixtures/cn-padded.der	8b0321ea4a3486eb2202cb58fb1623f34972d6510229ec18ce15732084df4c5d
+0644	certificate	Studio/Tests/TrustFixtures/cn-wildcard.der	b558e5fe5eb867761f0cabb7872263399e54d9b299099085d0da040839737571
+0644	certificate	Studio/Tests/TrustFixtures/encipher-only.der	cb449937ace16a79a4fa5eeb60f5ba6339b2875c436e34eafa641f7567f2ae9b
+0644	certificate	Studio/Tests/TrustFixtures/issuer.der	251afaa40be5bcf92d1ace9c316dd3bc96bcd22d00abe569a20c0ccc85b7e2e9
+0644	certificate	Studio/Tests/TrustFixtures/legacy-ten-year.der	aa1642672f50c475075c3b342c13de7d8ea442afac4279cafb532e38c8f72087
+0644	certificate	Studio/Tests/TrustFixtures/malformed-eku.der	b994b41ba172d700aa3612477108721a8bfe2f99d851c26ad86d0ad07c90f4df
+0644	certificate	Studio/Tests/TrustFixtures/malformed-san.der	84e01fb73f22a9c7050c2290b55356f51adbabc69489ac58a01d97708e78d994
+0644	text	Studio/Tests/TrustFixtures/manifest.json
+0644	certificate	Studio/Tests/TrustFixtures/missing-basic.der	5a07818ba1cc95a3d14a00e070ecd897d40f6900428085cbbf0edddfee73328a
+0644	certificate	Studio/Tests/TrustFixtures/missing-ku.der	59ecda284da9244cf4663c5ca8893ade4c4e16e1bbe31b88231fdb9748c2c089
+0644	certificate	Studio/Tests/TrustFixtures/other.der	f65b6b0815a9d2a025b574862a79a350af72b165037e4916eb4577b6a75ff401
+0644	certificate	Studio/Tests/TrustFixtures/root.der	9b373b903dfcd33948e12ace69a0f4dfe81d3e41f2fb9ea561f29ac77642eac7
+0644	certificate	Studio/Tests/TrustFixtures/san-ambiguous.der	6e08cf6399a1d955da4efe44dc099dd85d83a93501eb394d0eaeacc9548e7931
+0644	certificate	Studio/Tests/TrustFixtures/san-mismatch.der	3a8cf94fa32dab5c30184c5a79e354e85b89c0a45bddcf420c5690a46417edd4
+0644	certificate	Studio/Tests/TrustFixtures/san-server.der	2ed5b3c84ee7a117804eae5cdacf715f15c46b3a6d4cdc5cf100e94239f0f230
+0644	certificate	Studio/Tests/TrustFixtures/san-wildcard.der	eda427a665bfb420e2078b0a6b93bf5879b0fd83711fe267a534c33f66f832b6
+0644	certificate	Studio/Tests/TrustFixtures/scoped-allowed.der	f5a99675e348c45dcf827e508e18ff7cb278851b7f7956292ad848d87c4f584e
+0644	certificate	Studio/Tests/TrustFixtures/scoped-intermediate.der	0b3761307d1d593c1aa288dcf53151de0ebff4b029794cb1b66d88ada3cde612
+0644	certificate	Studio/Tests/TrustFixtures/scoped-other-trusted.der	b5af59334752c5720fb4653cfeb3c4980f5e19c82dcf36f623becc2a3d6d9608
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v1-direct.der	4aa351927d10443afa030623fb279a35fd946f7bad82f00df8210d69366c55cc
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v1-intermediate.der	a89f4652be53af24c885b8e466852ca2ecd7a708f3046a5391ec3d466c170ef4
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v1-other-direct.der	3c0237b4ddf49f6ee93805230dcbb4979c618b329ae234d86bdf850d471b3e73
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v1-via-intermediate.der	a35d56022956430a441acca336967043779c87a722703f6add14036c7d63345c
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v1-via-v1-intermediate.der	c6f1341e353feec5ab04d6c710a5a28ddf2599feb0ee1e0a9307a402a7852d75
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v3-missing-basic-allowed.der	da861e71fcb487e34864f0697b78d4720258b5dab50a8254a732d1a8fb4066e4
+0644	certificate	Studio/Tests/TrustFixtures/scoped-v3-normal-other.der	13e304e82ce385c4c4513ba8d50fe92a1e83d6f44ccd5f95a69751e8bbf3d4a2
+0644	certificate	Studio/Tests/TrustFixtures/sha1-issuer.der	bb2d3e5a4f997d9c4e83cbddb8f65b8ffb3107bf62a051883b77e4e00d3e5e5d
+0644	certificate	Studio/Tests/TrustFixtures/sha1-leaf.der	06cd54f6b1758ff960e2324838561e9c2db072ff29e9abf8fed5961c288ea336
+0644	certificate	Studio/Tests/TrustFixtures/tampered-signature.der	c25a682e2b62783ee221a0ba62599416703477b26802c08d9ed3278211f85c14
+0644	certificate	Studio/Tests/TrustFixtures/unknown-critical.der	1e753649d703e0fa0db910a0d96bd2e01f33642d46515aba13e09bc8d5d77085
+0644	certificate	Studio/Tests/TrustFixtures/via-client-issuer.der	c10b6eee99f843247b5ce098fbf8b385b15dedea825b46ed488194965bf06490
+0644	certificate	Studio/Tests/TrustFixtures/via-issuer.der	724904adc44e3942a45ce053b0fb3323dfaf16c9a2e4ca0cd02641ecd9d4fbe5
+0644	certificate	Studio/Tests/TrustFixtures/via-sha1-issuer.der	ddace584efce66b2d98156875d0494f1b8f552308b37f7cc2e824eb9d6b602ed
+0644	certificate	Studio/Tests/TrustFixtures/via-weak-issuer.der	bc2cc744e6e0f6fa34d398cb039674cf549db390436ff32ba77493272d957200
+0644	certificate	Studio/Tests/TrustFixtures/weak-issuer.der	221c3cbde548ab4b2c348808e45df316d94d16deda255ff751ae72cf6395708d
+0644	certificate	Studio/Tests/TrustFixtures/weak-leaf.der	86049c9efd1eb920e5ee8d0a09228d63684f01149344c93671e66668f9a08418
+0644	text	THIRD_PARTY_NOTICES.md
+0644	text	VERSION
+0644	text	controller/companion_identity.py
+0644	text	controller/companion_legacy_migration.py
+0644	text	controller/companion_release.py
+0644	text	controller/companion_supervised_update.py
+0644	text	controller/companion_update.py
+0644	text	controller/diagnostic_log.py
+0644	reviewed-text	controller/fresh_install.py	558ba71c636176bc7f0c207b6b9f1456c37e8b2941394fad4a3f91d231d23390
+0644	text	controller/fresh_transaction.py
+0644	text	controller/fresh_update.py
+0644	reviewed-text	controller/further_printers.py	e3f85c11fead50a22c565fd0d69eca0afd46ef33775b516f7908e41736f03e47
+0644	text	controller/host_launcher.py
+0644	text	controller/installation.py
+0644	reviewed-text	controller/lifecycle.py	71cdc6ff867c23c7f319af81503252b32a1555133b2f58bba9f9b12e886d96cd
+0644	reviewed-text	controller/prepare_setup_context.py	7731f862f3a54ce4b8e61c9ffaf06b6195c32b82b735d2fdb0bf5e2538c55d6c
+0644	certificate	controller/printer-link/Resources/printer.cer	36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0
+0644	text	controller/release_version.py
+0644	reviewed-text	controller/remote_access.py	ca0f5d8015b4d1bb24569163d207d40e17644e77bc1d472edd34c2f45e072cad
+0644	text	controller/remote_direct.py
+0644	text	controller/remote_gateway_tls.py
+0644	text	controller/remote_relay.py
+0644	text	controller/remote_websocket.py
+0644	text	controller/remote_websocket_connector.py
+0644	text	controller/server/__init__.py
+0644	text	controller/server/__main__.py
+0644	text	controller/server/archive.py
+0644	text	controller/server/artifact_transfers.py
+0644	text	controller/server/bambu_bridge.py
+0644	text	controller/server/bridge_print.py
+0644	text	controller/server/camera.py
+0644	text	controller/server/camera_h264.py
+0644	text	controller/server/camera_observer.py
+0644	text	controller/server/camera_video.py
+0644	text	controller/server/direct_camera.py
+0644	text	controller/server/dispatch_authorization.py
+0644	text	controller/server/drying_control.py
+0644	text	controller/server/drying_worker.py
+0644	text	controller/server/http_server.py
+0644	text	controller/server/lan_print.py
+0644	text	controller/server/loaded_filament.py
+0644	text	controller/server/model_restrictions.py
+0644	text	controller/server/motion_control.py
+0644	text	controller/server/motion_resolution.py
+0644	text	controller/server/motion_resolution_import.py
+0644	text	controller/server/motion_runtime.py
+0644	text	controller/server/motion_startup.py
+0644	text	controller/server/native_camera.py
+0644	text	controller/server/native_server.py
+0644	text	controller/server/notification_runtime.py
+0644	text	controller/server/paired_confirmation.py
+0644	text	controller/server/print_dispatch.py
+0644	text	controller/server/print_notifications.py
+0644	text	controller/server/print_review.py
+0644	text	controller/server/print_tracking.py
+0644	reviewed-text	controller/server/printer_link.py	b5464f058e5481b61995769b8745d991058d1afedfb010b66430b18c96838509
+0644	text	controller/server/printer_storage.py
+0644	text	controller/server/report_stream.py
+0644	text	controller/server/service.py
+0644	text	controller/server/storage.py
+0644	text	controller/server/supervised_server.py
+0644	text	controller/server/supervisor.py
+0644	text	controller/server/task_controls.py
+0644	text	controller/server/task_observation.py
+0644	text	controller/server/tests/fixtures/README.md
+0644	fixture-jpeg	controller/server/tests/fixtures/camera-frame.jpg	1a58ff834390ac2efe4f76bf71705f7b6751a08eca0fde9d34ffa27ab38a24ad
+0644	text	controller/server/tests/fixtures/chamber-light-observed.json
+0644	text	controller/server/tests/fixtures/chamber-light-unknown.json
+0644	text	controller/server/tests/review_fixture.py
+0644	text	controller/server/tests/test_approved_review_refresh.py
+0644	text	controller/server/tests/test_artifact_transfers.py
+0644	reviewed-text	controller/server/tests/test_bambu_bridge.py	8e90b42413b768e7adea2d1e8b397476bba9389eb1f2a74212091fd4df1bc6d8
+0644	text	controller/server/tests/test_bridge_print.py
+0644	reviewed-text	controller/server/tests/test_camera.py	50022d70a45f0756a809164eab6e04925340e215e24c89e20ccee8a38eddd9c1
+0644	reviewed-text	controller/server/tests/test_camera_h264.py	30bd401c1c925a0c4284f21e4359dd26848b97472d33fbbeb24c64e38f001815
+0644	text	controller/server/tests/test_camera_h264_http.py
+0644	text	controller/server/tests/test_camera_http.py
+0644	text	controller/server/tests/test_camera_observer.py
+0644	text	controller/server/tests/test_chamber_light.py
+0644	text	controller/server/tests/test_chamber_light_acknowledgment.py
+0644	text	controller/server/tests/test_connect_device_recovery.py
+0644	text	controller/server/tests/test_connect_preparation.py
+0644	text	controller/server/tests/test_connect_selected_device.py
+0644	text	controller/server/tests/test_connect_startup.py
+0644	text	controller/server/tests/test_controller.py
+0644	reviewed-text	controller/server/tests/test_direct_camera.py	192b2d77f7c845df417c51cc62bc4afa16368e9c81bcae3f99f8278a501ec5e3
+0644	text	controller/server/tests/test_direct_link_identity.py
+0644	text	controller/server/tests/test_dispatch_fence.py
+0644	text	controller/server/tests/test_drying_control.py
+0644	text	controller/server/tests/test_drying_worker.py
+0644	text	controller/server/tests/test_guarded_dispatch.py
+0644	text	controller/server/tests/test_guarded_worker.py
+0644	reviewed-text	controller/server/tests/test_lan_print.py	cd69f1e30d65665b63696f7b30faeca3287fc98331f2a612667f49a78e0d9b72
+0644	text	controller/server/tests/test_loaded_filament.py
+0644	text	controller/server/tests/test_model_admission.py
+0644	text	controller/server/tests/test_model_restrictions.py
+0644	text	controller/server/tests/test_motion_acknowledgment.py
+0644	text	controller/server/tests/test_motion_capabilities.py
+0644	text	controller/server/tests/test_motion_control.py
+0644	text	controller/server/tests/test_motion_no_input_resolution.py
+0644	text	controller/server/tests/test_motion_print_resolution.py
+0644	text	controller/server/tests/test_motion_runtime.py
+0644	text	controller/server/tests/test_motion_service_integration.py
+0644	reviewed-text	controller/server/tests/test_motion_startup.py	16c830cee36e12abdc8720e60d7b2c81feea44d9e6d9aae11c7ad92c50a315a6
+0644	reviewed-text	controller/server/tests/test_native_action_http.py	51a6417b58451d55ad70ca2cf7a2ec8a57fd7ada0b86dbfbcf4aaecb59af9798
+0644	reviewed-text	controller/server/tests/test_native_camera.py	b4a37abdd453f4a9eae5a5926ec04af992fb4ecd37d5e42bf7bc78cfb528865a
+0644	text	controller/server/tests/test_native_model_evidence.py
+0644	text	controller/server/tests/test_native_notifications.py
+0644	text	controller/server/tests/test_native_report_json.py
+0644	text	controller/server/tests/test_no_dispatch_proof.py
+0644	reviewed-text	controller/server/tests/test_notification_runtime.py	7ebc27461a3ba6977ce29fb2f426a993f895347d6bb3289c76813250657f8517
+0644	text	controller/server/tests/test_paired_confirmation.py
+0644	text	controller/server/tests/test_preparation.py
+0644	text	controller/server/tests/test_preparation_diagnostic.py
+0644	text	controller/server/tests/test_prepared_review_bridge.py
+0644	text	controller/server/tests/test_print_acceptance.py
+0644	text	controller/server/tests/test_print_notification_http.py
+0644	text	controller/server/tests/test_print_notifications.py
+0644	text	controller/server/tests/test_print_review.py
+0644	text	controller/server/tests/test_print_tracking.py
+0644	reviewed-text	controller/server/tests/test_printer_link.py	6a4f3904d5eda2b9b181da023a63aff49e4dca46e32f6365a84115a7f9063157
+0644	text	controller/server/tests/test_printer_storage.py
+0644	reviewed-text	controller/server/tests/test_report_camera_startup.py	0a470ae882a44ed217a8596f594d70135bc55dcd12f27e4f9f632992e9dc81e3
+0644	reviewed-text	controller/server/tests/test_report_stream.py	bf1b9ef872c2639b6db4b004388ed75295cb9e485b0ba9fba2611f2a8a2d1a84
+0644	text	controller/server/tests/test_review_budget.py
+0644	text	controller/server/tests/test_review_diagnostic.py
+0644	text	controller/server/tests/test_review_refresh.py
+0644	text	controller/server/tests/test_server_instance_lock.py
+0644	text	controller/server/tests/test_server_startup_diagnostic.py
+0644	text	controller/server/tests/test_startup_failure_diagnostic.py
+0644	text	controller/server/tests/test_startup_leaf_diagnostic.py
+0644	text	controller/server/tests/test_storage.py
+0644	text	controller/server/tests/test_supervised_print.py
+0644	text	controller/server/tests/test_supervisor.py
+0644	text	controller/server/tests/test_task_controls.py
+0644	text	controller/server/tests/test_task_observation.py
+0644	text	controller/server/tests/test_transfer_routes.py
+0644	text	controller/server/tests/test_unaccepted_motion_cancellation.py
+0644	text	controller/stage_companion_setup.py
+0644	text	controller/stage_fresh_companion.py
+0644	text	controller/stage_supervised_update.py
+0644	text	controller/tests/check_cloudflare_wire.py
+0644	text	controller/tests/log_assertions.py
+0644	text	controller/tests/test_companion_beta_metadata.py
+0644	text	controller/tests/test_companion_release.py
+0644	text	controller/tests/test_companion_update.py
+0644	text	controller/tests/test_connector_route.py
+0644	text	controller/tests/test_connector_v3.py
+0644	text	controller/tests/test_diagnostic_log.py
+0644	text	controller/tests/test_fresh_exclusion.py
+0644	reviewed-text	controller/tests/test_fresh_install.py	ea1b37a1e41321376d92c30823919b57450736336e07ecf4b4885eddb2d0cef3
+0644	text	controller/tests/test_fresh_night.py
+0644	reviewed-text	controller/tests/test_fresh_retarget.py	6d140aef9e813c2fd2400346286026d8dd4149237ead9189d632831c81542594
+0644	reviewed-text	controller/tests/test_fresh_split.py	9ce62b8d5230a6597b26380e3f6e5cce06e901a0b79003e11b2f4b4e4516345b
+0644	reviewed-text	controller/tests/test_fresh_update.py	e3440896bec9b1359635487c9cf976628662d3d0ba0d3e73a0cb17f20eefdb33
+0644	text	controller/tests/test_fresh_v3.py
+0644	reviewed-text	controller/tests/test_further_printers.py	ef8b54a9267e0907fe4f9d8db03e08e3224c14f49763194151f8143f8886bd8f
+0644	text	controller/tests/test_host_launcher.py
+0644	text	controller/tests/test_installation.py
+0644	text	controller/tests/test_legacy_packet.py
+0644	reviewed-text	controller/tests/test_lifecycle.py	fd2e25435695870092743ceaf4baf0d877973c8cf2d78d5c6b30eb605eb8d08c
+0644	text	controller/tests/test_pairing_output_guard.py
+0644	text	controller/tests/test_pending_recovery.py
+0644	reviewed-text	controller/tests/test_prepare_setup_context.py	1a051bc97014331df3955e3f3e409ea0a2e16ed0c3c42e72784a9c2c997f55df
+0644	reviewed-text	controller/tests/test_printer_fleet.py	87e890c031e9b8c9a1b2bba82f36fa1a9c00a9a228e635be1c4e7bfa15415655
+0644	text	controller/tests/test_printer_link_bundle_layout.py
+0644	reviewed-text	controller/tests/test_remote_access.py	799fbde20a3f93cf486174c68dd56ecb6602226cd76fe4e84bc58ceffd651aaf
+0644	reviewed-text	controller/tests/test_remote_connector_lifecycle.py	be19e6b56d1936f7416675a3a1e4554b88f0faeab5c6c9225c954eb10988968a
+0644	reviewed-text	controller/tests/test_remote_direct.py	2b84efdd703b970c62d7f5941da5b7b576ae93fecacfff1e8ce19b1ba90a55a9
+0644	text	controller/tests/test_remote_relay.py
+0644	text	controller/tests/test_remote_websocket.py
+0644	text	controller/tests/test_supervised_stager.py
+0644	text	controller/tests/test_supervised_update.py
+0644	text	controller/websocket_flow.py
+0644	text	controller/windows/CORRESPONDING-SOURCE.md
+0644	text	controller/windows/INSTALLER.md
+0644	text	controller/windows/README.md
+0644	text	controller/windows/RUNTIME-NOTICES.md
+0644	png	controller/windows/Resources/CompanionIcon.png	faf576a57c9f293b91a682d86994f85f26b2ea5cbfb8c01d4003165554da274b
+0644	text	controller/windows/__init__.py
+0644	reviewed-text	controller/windows/app.py	c9d9154af02594084b5028ab15c6b860ea797fc72cfd4ecd5351ddb1bbcbc91e
+0644	text	controller/windows/artifacts.py
+0644	text	controller/windows/build.py
+0644	text	controller/windows/build_installer.py
+0644	text	controller/windows/ci/build-fixture.sh
+0644	text	controller/windows/ci/lifecycle.py
+0644	reviewed-text	controller/windows/ci/upgrade_profile.py	dac7dc8ee80b68cfc11c41a17d797d722e78b3cdd92934716fa34b7b3269bbf8
+0644	text	controller/windows/ci/verify-package.ps1
+0644	text	controller/windows/destinations.py
+0644	text	controller/windows/ftps.py
+0644	text	controller/windows/host.py
+0644	text	controller/windows/installer.nsi
+0644	text	controller/windows/jobs.py
+0644	text	controller/windows/lan.py
+0644	text	controller/windows/launch.pyw
+0644	text	controller/windows/launcher.c
+0644	text	controller/windows/notices/LLVM-LICENSE.txt
+0644	reviewed-text	controller/windows/notices/NSIS-COPYING.txt	388357c1215ff403c5ebde3a5ecd273e68f8b79a579996775245d1ee65442aba
+0644	reviewed-text	controller/windows/notices/cpython/LICENSE.bzip2.txt	bd5628cc76fb0ebf9c657d1dd4d1a240a1a7b216c31663e7bbf1131c0b70a910
+0644	reviewed-text	controller/windows/notices/cpython/LICENSE.cpython.txt	8fe98bf9822926d854f56ffd8d97877d8b942617aa44eb7ea77fd99e22f2537e
+0644	text	controller/windows/notices/cpython/LICENSE.expat.txt
+0644	text	controller/windows/notices/cpython/LICENSE.libffi.txt
+0644	text	controller/windows/notices/cpython/LICENSE.liblzma.txt
+0644	text	controller/windows/notices/cpython/LICENSE.libuuid.txt
+0644	text	controller/windows/notices/cpython/LICENSE.mpdecimal.txt
+0644	text	controller/windows/notices/cpython/LICENSE.openssl-3.txt
+0644	text	controller/windows/notices/cpython/LICENSE.sqlite.txt
+0644	text	controller/windows/notices/cpython/LICENSE.tcl.txt
+0644	text	controller/windows/notices/cpython/LICENSE.tix.txt
+0644	text	controller/windows/notices/cpython/LICENSE.zlib-ng.txt
+0644	reviewed-text	controller/windows/notices/cpython/LICENSE.zlib.txt	439c75ab12b340c5362b9d4b08ff05ec3a4d0eb7667a6fff49a9b16d8795c78e
+0644	text	controller/windows/notices/cryptography-OpenSSL-LICENSE.txt
+0644	text	controller/windows/notices/cryptography-Rust-NOTICES.txt
+0644	text	controller/windows/notices/mingw-w64/COPYING
+0644	reviewed-text	controller/windows/notices/mingw-w64/COPYING.MinGW-w64-runtime.txt	1db8da07b436c68833c0673ffee3d9fcb2526047f3820b81661865dfedc79a1f
+0644	text	controller/windows/notices/mingw-w64/COPYING.MinGW-w64.txt
+0644	text	controller/windows/notices/mingw-w64/COPYING.winpthreads.txt
+0644	text	controller/windows/notices/mingw-w64/COPYING.winstorecompat.txt
+0644	text	controller/windows/pairing.py
+0644	text	controller/windows/pake.def
+0644	reviewed-text	controller/windows/printer.py	38a9145261a11c04f8e6e151b5ee5c4fc616e37447c54eef8f713b7e04a58671
+0644	text	controller/windows/relay.py
+0644	text	controller/windows/requirements-wheels.sha256
+0644	text	controller/windows/requirements.txt
+0644	reviewed-text	controller/windows/selftest.py	f53590ae515ff3fc18a7fbde89996d80b41caec4318daca58bed78a45e1e97e7
+0644	text	controller/windows/sender.py
+0644	text	controller/windows/state.py
+0644	text	controller/windows/tests/test_artifacts.py
+0644	reviewed-text	controller/windows/tests/test_companion_ux.py	82ba4acc7530ebb535ba85c61a4de05d6a2bd38fa9fa4ec4f0f24a9f510b886e
+0644	reviewed-text	controller/windows/tests/test_destinations.py	640ba8be1a6e0903ac3904265c27b2ad1e0e2a55d8d434639db964076d99b153
+0644	reviewed-text	controller/windows/tests/test_device_rows.py	e460ad834c65f833450dc4f4eda8bc138d21726e8dadd1a6641d2c2a8eeeeb07
+0644	reviewed-text	controller/windows/tests/test_ftps.py	38d591ec80e4293044f87f651ea6cf126c7cb837c5ebb04046c52b06c3ebd8d3
+0644	text	controller/windows/tests/test_installer_upgrade.py
+0644	reviewed-text	controller/windows/tests/test_jobs.py	847daeb9d5f62f25641e4f3ecaeea97291e05a43af3ba0634280ab23e5b725d6
+0644	reviewed-text	controller/windows/tests/test_loopback.py	baef8838f7e40a9ffaabe58e2d93b9aac542f5ec01f8533dc7b792b682be9c3d
+0644	reviewed-text	controller/windows/tests/test_offline.py	146cc040fcd2715ca8e1567643b428ce31abd7a79356c0061891e189b569f1c3
+0644	text	controller/windows/vault.py
+0644	text	controller/windows/verify_previous.py
+0644	text	core/generated/settings-schema.source.json
+0644	text	docs/release/BUILD.md
+0644	text	docs/release/dependencies.json
+0644	text	fixtures/generic-components.provenance.json
+0644	text	licenses/distributions/mac-companion-build20/THIRD_PARTY_NOTICES.md
+0644	text	licenses/native/Assimp/LICENSE
+0644	reviewed-text	licenses/native/Blosc/LICENSES/BITSHUFFLE.txt	ef357c2061cf67db298f9f1565572ee229ad9263582a9f9d0ebff5094f5d10ac
+0644	reviewed-text	licenses/native/Blosc/LICENSES/BLOSC.txt	05cc09a42b9ec8ba3e8b33b605f940a302d171df103753d5809791ce3cef3271
+0644	reviewed-text	licenses/native/Blosc/LICENSES/FASTLZ.txt	a453a7a272fbd24105b39959f76996d50dad80b22d1c310f6c67f74f62ae4054
+0644	text	licenses/native/Blosc/LICENSES/LZ4.txt
+0644	text	licenses/native/Blosc/LICENSES/SNAPPY.txt
+0644	text	licenses/native/Blosc/LICENSES/STDINT.txt
+0644	reviewed-text	licenses/native/Blosc/LICENSES/ZLIB.txt	fe9e40f351c2347e9550eed6839d88e565fffb3f09559af5546c7c3b4ee2e4bd
+0644	text	licenses/native/Boost/LICENSE_1_0.txt
+0644	text	licenses/native/CGAL/Installation/LICENSE.BSL
+0644	text	licenses/native/CGAL/Installation/LICENSE.GPL
+0644	text	licenses/native/CGAL/Installation/LICENSE.LGPL
+0644	text	licenses/native/CGAL/LICENSE.md
+0644	text	licenses/native/CGAL/copyright
+0644	text	licenses/native/Cereal/LICENSE
+0644	text	licenses/native/Clipper/source-header.txt
+0644	text	licenses/native/Clipper2/source-header.txt
+0644	text	licenses/native/Expat/COPYING
+0644	text	licenses/native/FREETYPE/LICENSE.TXT
+0644	reviewed-text	licenses/native/FREETYPE/docs/FTL.TXT	5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f
+0644	text	licenses/native/FREETYPE/docs/GPLv2.TXT
+0644	text	licenses/native/GMP/COPYING
+0644	text	licenses/native/GMP/COPYING.LESSERv3
+0644	text	licenses/native/GMP/COPYINGv2
+0644	text	licenses/native/GMP/COPYINGv3
+0644	text	licenses/native/MCUT/LICENSE.GPL.txt
+0644	reviewed-text	licenses/native/MCUT/LICENSE.txt	ef055bec79fd5d5c089f880f81c8957e8f4f36510b1444f93b6c184be14f83bc
+0644	text	licenses/native/MPFR/COPYING
+0644	text	licenses/native/MPFR/COPYING.LESSER
+0644	text	licenses/native/NLopt/COPYING
+0644	text	licenses/native/NLopt/COPYRIGHT
+0644	text	licenses/native/NLopt/src/algs/ags/COPYRIGHT
+0644	reviewed-text	licenses/native/NLopt/src/algs/bobyqa/COPYRIGHT	480d0603df369854ae8355f57c637c5bb875cef3339e29e1d41bfaeaaaf00ee9
+0644	reviewed-text	licenses/native/NLopt/src/algs/cobyla/COPYRIGHT	ccd27c78f0938624832ccf8fe95dc12c6b8a82e607cbd08c9b6cb54bbf1599be
+0644	reviewed-text	licenses/native/NLopt/src/algs/direct/COPYING	a7669da81aac1b0539f161cf93d6a94956d24ff476537e0b0579925997eec3f0
+0644	text	licenses/native/NLopt/src/algs/esch/COPYRIGHT
+0644	text	licenses/native/NLopt/src/algs/luksan/COPYRIGHT
+0644	reviewed-text	licenses/native/NLopt/src/algs/newuoa/COPYRIGHT	b0ba58de4b0762009b4064268e6675450c56f113d680980cfde15c1f301ca351
+0644	reviewed-text	licenses/native/NLopt/src/algs/slsqp/COPYRIGHT	f649b38c5067a3c1792f8d0e677bbf8c909d78dbe297238a6f4c4cc3225584ba
+0644	reviewed-text	licenses/native/NLopt/src/algs/stogo/COPYRIGHT	d49e3331fbd5d66b342a26b58825be10c4daba92398535763ceaabaf1ade5477
+0644	text	licenses/native/OCCT/LICENSE_LGPL_21.txt
+0644	text	licenses/native/OCCT/OCCT_LGPL_EXCEPTION.txt
+0644	text	licenses/native/OpenCV/COPYRIGHT
+0644	text	licenses/native/OpenCV/LICENSE
+0644	text	licenses/native/OpenEXR/LICENSE.md
+0644	text	licenses/native/OpenMeshCraft/LICENSE
+0644	text	licenses/native/OpenVDB/LICENSE
+0644	text	licenses/native/PNG/LICENSE
+0644	reviewed-text	licenses/native/Qhull/COPYING.txt	51a5a08d537b34febb851c761496ead461f90b6c3c46a5248780d63870124e9c
+0644	text	licenses/native/TBB/LICENSE.txt
+0644	text	licenses/native/TIFF/LICENSE.md
+0644	reviewed-text	licenses/native/ZLIB/LICENSE	845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243
+0644	reviewed-text	licenses/native/admesh/source-header.txt	7e9acbad6103715f1c85e1bcdb9bfe7a23d39e4cebc0831b7abba13804312bd7
+0644	text	licenses/native/earcut/LICENSE
+0644	text	licenses/native/glu-libtess/source-header.txt
+0644	text	licenses/native/libnest2d/LICENSE.txt
+0644	text	licenses/native/libnoise/COPYING.txt
+0644	text	licenses/native/libnoise/LICENSE
+0644	text	licenses/native/miniz/LICENSE
+0644	text	licenses/native/semver/source-header.txt
+0644	text	licenses/packages/OpenSSL/LICENSE.txt
+0644	text	licenses/packages/swift-asn1/LICENSE.txt
+0644	text	licenses/packages/swift-asn1/NOTICE.txt
+0644	text	licenses/packages/swift-certificates/LICENSE.txt
+0644	text	licenses/packages/swift-certificates/NOTICE.txt
+0644	text	licenses/packages/swift-crypto/LICENSE.txt
+0644	text	licenses/packages/swift-crypto/NOTICE.txt
+0644	text	scripts/generate-desktop-settings-layout.py
+0644	text	scripts/generate-setting-help.py
+0644	text	scripts/release/public-source-manifest.tsv
+0644	text	scripts/release/public_source.py
+0644	reviewed-text	tests/fixtures/pairing/README.md	da39a1129d50765118676595136e2403a1e7b30bb9f6d90e21702782765777de
+0644	reviewed-text	tests/fixtures/pairing/client/profile3-golden.json	9b7ff3f2558752f0b6f6291c1789a8e148c06b5f579dea21b28231b5be9b5da1
+0644	reviewed-text	tests/fixtures/pairing/code-pairing-v3/profile2-golden.json	17c3213cb006185fe7ad0dd1ea598f1d89e3cb6db31f9aa55ec4fe7c0544cbeb
+0644	reviewed-text	tests/fixtures/pairing/code-pairing-v3/profile3-golden.json	a6d2b21cd429ad82ecdbfcaca1dffea264ed7b5893450bd344c1eeb44130da3e
+0644	reviewed-text	tests/fixtures/pairing/code-pairing-v3/relay-enroll-golden.json	d7d60d6d8b5c7ac331f1e9ad088db072bb6934c2f728f3c76821c91c903eaa6b

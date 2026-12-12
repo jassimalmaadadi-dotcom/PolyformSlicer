@@ -1,0 +1,1157 @@
+{
+  "coverage": "Pinned source inputs and measured Companion runtime packages for this candidate. Reference Apple archive names are from an earlier qualified link. Audit bundled headers, candidate link provenance, redistribution rights and platform binaries separately.",
+  "dependency_recipes": {
+    "local_adaptations": "core/native-build/dependencies",
+    "name": "Bambu Studio cross-compilation recipes",
+    "revision": "47a13eeb1d9af65ef2371e361c856e21d4f6ca72",
+    "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps"
+  },
+  "development_toolchains": [
+    {
+      "lock": "controller/cloudflare/package-lock.json",
+      "lock_sha256": "7b54cd9a520c5fd1f79f5638bde458e0c5e23e0bc77ed3744537402e3a04fc93",
+      "manifest": "controller/cloudflare/package.json",
+      "name": "Miniflare local Worker tests",
+      "resolved_packages": 56,
+      "runtime_use": "Development-only local Worker tests. The deployed Worker does not embed these Node packages.",
+      "source": "https://github.com/cloudflare/workers-sdk/tree/main/packages/miniflare",
+      "version": "5.20261101.0-beta"
+    }
+  ],
+  "engine": {
+    "license": "AGPL-3.0",
+    "local_patches": [
+      "assimp-model-folder-io.patch",
+      "gcode-result-move.patch",
+      "gcodeprocessor-arc-points.patch",
+      "infill-islands.patch",
+      "package-gcode-pieces.patch",
+      "retract-wall-distance.patch",
+      "support-cooldown-overlap.patch"
+    ],
+    "name": "Bambu Studio",
+    "release": "02.09.01.70",
+    "revision": "56a57d00a591360cf41bf21383915ee5bf357be5",
+    "source": "https://github.com/bambulab/BambuStudio/tree/56a57d00a591360cf41bf21383915ee5bf357be5"
+  },
+  "native_components": [
+    {
+      "build_scope": {
+        "enabled_importers": [
+          "glTF",
+          "FBX"
+        ],
+        "exporters": false,
+        "other_importers": false,
+        "local_patches": [
+          "core/native-build/patches/dependencies/assimp-gltf-reject-recursive-references.patch",
+          "core/native-build/patches/dependencies/assimp-fbx-own-parser-nodes.patch",
+          "core/native-build/patches/dependencies/assimp-gltf-read-only-data-uris.patch",
+          "core/native-build/patches/dependencies/assimp-gltf-bound-embedded-image.patch",
+          "core/native-build/patches/dependencies/assimp-fbx-skip-unrequested-rotation-samples.patch",
+          "core/native-build/patches/dependencies/assimp-gltf-initialize-primitive-faces.patch",
+          "core/native-build/patches/dependencies/assimp-gltf2-bound-animation-samplers.patch",
+          "core/native-build/patches/dependencies/assimp-bound-string-set.patch"
+        ],
+        "upstream_patches": [
+          "0001-FBX-fix-negative-TypedIndex-OOB.patch",
+          "0002-glTF1-fix-index-accessor-type-confusion-OOB.patch"
+        ],
+        "upstream_recipe": "deps/Assimp/Assimp.cmake"
+      },
+      "input_archive": {
+        "name": "v5.4.3.tar.gz",
+        "sha256": "66dfbaee288f2bc43172440a55d0235dfc7bf885dda6435c038e8000e79582cb"
+      },
+      "name": "Assimp",
+      "notices": [
+        {
+          "path": "licenses/native/Assimp/LICENSE",
+          "sha256": "147874443d242b4e2bae97036e26ec9d6b37f706174c1bd5ecfcc8c1294cef51"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/Assimp",
+      "terms": "BSD-3-Clause and bundled third-party terms",
+      "upstream_git": {
+        "ref": "v5.4.3",
+        "url": "https://github.com/assimp/assimp.git"
+      },
+      "version": "5.4.3"
+    },
+    {
+      "input_archive": {
+        "name": "v1.17.0_tm.zip",
+        "sha256": "dcb48bf43a672fa3de6a4b1de2c4c238709dad5893d1e097b8374ad84b1fc3b3"
+      },
+      "name": "Blosc",
+      "notices": [
+        {
+          "path": "licenses/native/Blosc/LICENSES/BITSHUFFLE.txt",
+          "sha256": "ef357c2061cf67db298f9f1565572ee229ad9263582a9f9d0ebff5094f5d10ac"
+        },
+        {
+          "path": "licenses/native/Blosc/LICENSES/BLOSC.txt",
+          "sha256": "05cc09a42b9ec8ba3e8b33b605f940a302d171df103753d5809791ce3cef3271"
+        },
+        {
+          "path": "licenses/native/Blosc/LICENSES/FASTLZ.txt",
+          "sha256": "a453a7a272fbd24105b39959f76996d50dad80b22d1c310f6c67f74f62ae4054"
+        },
+        {
+          "path": "licenses/native/Blosc/LICENSES/LZ4.txt",
+          "sha256": "0dcd2b0db9e9e8371436f3cf9147c767e83777d0290958286902b31549ef0946"
+        },
+        {
+          "path": "licenses/native/Blosc/LICENSES/SNAPPY.txt",
+          "sha256": "5221a36a801b981fbdfda7b87db64cff231a3b88223a066c325411b539df796f"
+        },
+        {
+          "path": "licenses/native/Blosc/LICENSES/STDINT.txt",
+          "sha256": "f2af03db562e88539f019b1ab0881878ee82d0c80f3bce68c650064652e25d7b"
+        },
+        {
+          "path": "licenses/native/Blosc/LICENSES/ZLIB.txt",
+          "sha256": "fe9e40f351c2347e9550eed6839d88e565fffb3f09559af5546c7c3b4ee2e4bd"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/Blosc",
+      "terms": "Blosc and bundled compressor notices",
+      "upstream_git": {
+        "ref": "ab274210ddf40af659811062323cb0d6a0c64d76",
+        "url": "https://github.com/tamasmeszaros/c-blosc.git"
+      },
+      "version": "1.17.0_tm"
+    },
+    {
+      "input_archive": {
+        "name": "boost-1.84.0.tar.gz",
+        "sha256": "4d27e9efed0f6f152dc28db6430b9d3dfb40c0345da7342eaa5a987dde57bd95"
+      },
+      "name": "Boost",
+      "notices": [
+        {
+          "path": "licenses/native/Boost/LICENSE_1_0.txt",
+          "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/Boost",
+      "terms": "BSL-1.0",
+      "upstream_git": {
+        "ref": "boost-1.84.0",
+        "url": "https://github.com/boostorg/boost.git"
+      },
+      "version": "1.84.0"
+    },
+    {
+      "input_archive": {
+        "name": "v5.4.zip",
+        "sha256": "d7605e0a5a5ca17da7547592f6f6e4a59430a0bc861948974254d0de43eab4c0"
+      },
+      "name": "CGAL",
+      "notices": [
+        {
+          "path": "licenses/native/CGAL/LICENSE.md",
+          "sha256": "9bbaaf367bf9009d7784b624fb6b2325ab64b1f43035d389142c59ba7df25f23"
+        },
+        {
+          "path": "licenses/native/CGAL/copyright",
+          "sha256": "6d912b5a11de0b89cfaba299de34e97b30f5407f12e2256702fab46bd7529526"
+        },
+        {
+          "path": "licenses/native/CGAL/Installation/LICENSE.GPL",
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        },
+        {
+          "path": "licenses/native/CGAL/Installation/LICENSE.LGPL",
+          "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"
+        },
+        {
+          "path": "licenses/native/CGAL/Installation/LICENSE.BSL",
+          "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/CGAL",
+      "terms": "Package-specific GPL/LGPL and additional terms",
+      "upstream_git": {
+        "ref": "v5.4",
+        "url": "https://github.com/CGAL/cgal.git"
+      },
+      "version": "5.4"
+    },
+    {
+      "input_archive": {
+        "name": "v1.3.0.zip",
+        "sha256": "71642cb54658e98c8f07a0f0d08bf9766f1c3771496936f6014169d3726d9657"
+      },
+      "name": "Cereal",
+      "notices": [
+        {
+          "path": "licenses/native/Cereal/LICENSE",
+          "sha256": "18fd7618c44c9fe28b5f54cd19747df3c0472ed33e8507fea571e2acf6e72f34"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/Cereal",
+      "terms": "BSD-3-Clause",
+      "upstream_git": {
+        "ref": "v1.3.0",
+        "url": "https://github.com/USCiLab/cereal.git"
+      },
+      "version": "1.3.0"
+    },
+    {
+      "input_archive": {
+        "name": "VER-2-15-0.tar.gz",
+        "sha256": "87c7f1f8699b91e89f773f7dcfa505b044e1dae67f62a55d4e29c3afdcac4fb8"
+      },
+      "name": "FREETYPE",
+      "notices": [
+        {
+          "path": "licenses/native/FREETYPE/LICENSE.TXT",
+          "sha256": "bd36c8b474855fa294c2ec5c184544478ef3720aad37d65a6296a4f264fd2d3b"
+        },
+        {
+          "path": "licenses/native/FREETYPE/docs/FTL.TXT",
+          "sha256": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f"
+        },
+        {
+          "path": "licenses/native/FREETYPE/docs/GPLv2.TXT",
+          "sha256": "c4120c6752c910c299e3bd9cb3a46ff262c268303ca2069b61f92f10a5656c18"
+        }
+      ],
+      "source": "https://github.com/freetype/freetype/releases/tag/VER-2-15-0",
+      "terms": "FTL or GPL-2.0-or-later",
+      "upstream_git": {
+        "commit": "37515cf56ba3349656049edbed89ffc6f6466f2d",
+        "ref": "VER-2-15-0",
+        "url": "https://github.com/freetype/freetype.git"
+      },
+      "version": "2.15.0"
+    },
+    {
+      "input_archive": {
+        "name": "6.2.1.tar.gz",
+        "sha256": "705ae57ee2014b2c6fc0f572c85ee43276b99b6b256ee16c1a9d3a8c4e3609d5"
+      },
+      "name": "GMP",
+      "notices": [
+        {
+          "path": "licenses/native/GMP/COPYING",
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        },
+        {
+          "path": "licenses/native/GMP/COPYING.LESSERv3",
+          "sha256": "a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c"
+        },
+        {
+          "path": "licenses/native/GMP/COPYINGv2",
+          "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+        },
+        {
+          "path": "licenses/native/GMP/COPYINGv3",
+          "sha256": "e6037104443f9a7829b2aa7c5370d0789a7bda3ca65a0b904cdc0c2e285d9195"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/GMP",
+      "terms": "LGPLv3+ or GPLv2+ per upstream",
+      "version": "6.2.1"
+    },
+    {
+      "input_archive": {
+        "name": "mpfr-3.1.6.tar.bz2",
+        "sha256": "cf4f4b2d80abb79e820e78c8077b6725bbbb4e8f41896783c899087be0e94068"
+      },
+      "name": "MPFR",
+      "notices": [
+        {
+          "path": "licenses/native/MPFR/COPYING",
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        },
+        {
+          "path": "licenses/native/MPFR/COPYING.LESSER",
+          "sha256": "a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/MPFR",
+      "terms": "LGPL-3.0-or-later",
+      "version": "3.1.6"
+    },
+    {
+      "input_archive": {
+        "name": "v2.5.0.tar.gz",
+        "sha256": "c6dd7a5701fff8ad5ebb45a3dc8e757e61d52658de3918e38bab233e7fd3b4ae"
+      },
+      "name": "NLopt",
+      "notices": [
+        {
+          "path": "licenses/native/NLopt/COPYING",
+          "sha256": "1411b38f3d871ecfa8da40d8f1de09d8f94bacf178d92a7dada9c6355bd9d79a"
+        },
+        {
+          "path": "licenses/native/NLopt/COPYRIGHT",
+          "sha256": "ef37d0c5c2c391fb4f5d7d6017387d513d32a6c081578b1ac708f3c13c2891a3"
+        },
+        {
+          "path": "licenses/native/NLopt/src/algs/ags/COPYRIGHT",
+          "sha256": "af4307d3bff907fec1fb88870ee980b7152f67e8b5e711e1a77a1c877aeaba8a"
+        },
+        {
+          "path": "licenses/native/NLopt/src/algs/bobyqa/COPYRIGHT",
+          "sha256": "480d0603df369854ae8355f57c637c5bb875cef3339e29e1d41bfaeaaaf00ee9"
+        },
+        {
+          "path": "licenses/native/NLopt/src/algs/cobyla/COPYRIGHT",
+          "sha256": "ccd27c78f0938624832ccf8fe95dc12c6b8a82e607cbd08c9b6cb54bbf1599be"
+        },
+        {
+          "path": "licenses/native/NLopt/src/algs/direct/COPYING",
+          "sha256": "a7669da81aac1b0539f161cf93d6a94956d24ff476537e0b0579925997eec3f0"
+        },
+        {
+          "path": "licenses/native/NLopt/src/algs/esch/COPYRIGHT",
+          "sha256": "e8bb47ca430b518c4349b87057ad3bb4310af0066fafe56dfff8281d45a89662"
+        },
+        {
+          "path": "licenses/native/NLopt/src/algs/luksan/COPYRIGHT",
+          "sha256": "2fb07d0119e2bbd572559137a0acb5d824217707c36d4044518c8a43fdd279fc"
+        },
+        {
+          "path": "licenses/native/NLopt/src/algs/newuoa/COPYRIGHT",
+          "sha256": "b0ba58de4b0762009b4064268e6675450c56f113d680980cfde15c1f301ca351"
+        },
+        {
+          "path": "licenses/native/NLopt/src/algs/slsqp/COPYRIGHT",
+          "sha256": "f649b38c5067a3c1792f8d0e677bbf8c909d78dbe297238a6f4c4cc3225584ba"
+        },
+        {
+          "path": "licenses/native/NLopt/src/algs/stogo/COPYRIGHT",
+          "sha256": "d49e3331fbd5d66b342a26b58825be10c4daba92398535763ceaabaf1ade5477"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/NLopt",
+      "terms": "Combined algorithm-specific terms, including LGPL",
+      "upstream_git": {
+        "ref": "v2.5.0",
+        "url": "https://github.com/stevengj/nlopt.git"
+      },
+      "version": "2.5.0"
+    },
+    {
+      "input_archive": {
+        "name": "V7_6_0.zip",
+        "sha256": "28334f0e98f1b1629799783e9b4d21e05349d89e695809d7e6dfa45ea43e1dbc"
+      },
+      "name": "OCCT",
+      "notices": [
+        {
+          "path": "licenses/native/OCCT/LICENSE_LGPL_21.txt",
+          "sha256": "e237fa56668030e928551ddd60f05df5fe957f75eab874bbd017e085ed722e7c"
+        },
+        {
+          "path": "licenses/native/OCCT/OCCT_LGPL_EXCEPTION.txt",
+          "sha256": "04580a884ea6cea294402649ff7b5cbb167d47462d1340a4ed33e550db10a81b"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/OCCT",
+      "terms": "LGPL-2.1 with OCCT exception",
+      "upstream_git": {
+        "ref": "V7_6_0",
+        "url": "https://github.com/Open-Cascade-SAS/OCCT.git",
+        "commit": "80ffc5f84dae96de6ed093d3e5d2466a9e368b27"
+      },
+      "version": "7.6.0",
+      "local_patches": [
+        "core/native-build/patches/dependencies/occt-validate-step-geometry.patch"
+      ]
+    },
+    {
+      "input_archive": {
+        "name": "4.6.0.tar.gz",
+        "sha256": "1ec1cba65f9f20fe5a41fda1586e01c70ea0c9a6d7b67c9e13edf0cfe2239277"
+      },
+      "local_patches": [
+        "core/native-build/patches/dependencies/opencv-portable-release-paths.patch",
+        "core/native-build/patches/dependencies/opencv-use-pinned-image-codecs.patch"
+      ],
+      "name": "OpenCV",
+      "notices": [
+        {
+          "path": "licenses/native/OpenCV/LICENSE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "licenses/native/OpenCV/COPYRIGHT",
+          "sha256": "3bb21ec3bb2b36e2e6b1dc3b658ecd08acda7de9c042994f655ab6b4ed128644"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/OpenCV",
+      "terms": "Apache-2.0 and bundled third-party terms",
+      "upstream_git": {
+        "ref": "4.6.0",
+        "url": "https://github.com/opencv/opencv.git"
+      },
+      "version": "4.6.0"
+    },
+    {
+      "input_archive": {
+        "name": "v2.5.5.zip",
+        "sha256": "0307a3d7e1fa1e77e9d84d7e9a8694583fbbbfd50bdc6884e2c96b8ef6b902de"
+      },
+      "name": "OpenEXR",
+      "notices": [
+        {
+          "path": "licenses/native/OpenEXR/LICENSE.md",
+          "sha256": "c20236d3b39fd20eba8e3d1fb3b892a5483df2e7d8d61bf43f165d3fac22f601"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/OpenEXR",
+      "terms": "BSD-3-Clause and bundled third-party terms",
+      "upstream_git": {
+        "ref": "v2.5.5",
+        "url": "https://github.com/AcademySoftwareFoundation/openexr.git"
+      },
+      "version": "2.5.5"
+    },
+    {
+      "input_archive": {
+        "name": "0e8d12c3df54804393593ab5d86c05caa340cbee.zip",
+        "sha256": "632cd806ce932d6a1d76df0e86ecf8bfc22480e76f80a638a28474f5262e2b9e"
+      },
+      "name": "OpenMeshCraft",
+      "notices": [
+        {
+          "path": "licenses/native/OpenMeshCraft/LICENSE",
+          "sha256": "40482498a6667de6b392c1f697f454a3d2bc303502ce2e5c522085c0bb109d93"
+        }
+      ],
+      "release_configuration": "The Release recipe disables OMC_CMAKE_ENABLE_DEBUG_INFO to omit development paths from static libraries.",
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/OpenMeshCraft",
+      "terms": "GPLv3 and component-specific notices",
+      "upstream_git": {
+        "ref": "0e8d12c3df54804393593ab5d86c05caa340cbee",
+        "url": "https://github.com/bambulab/OpenMeshCraft.git"
+      },
+      "version": "0e8d12c3df54804393593ab5d86c05caa340cbee"
+    },
+    {
+      "input_archive": {
+        "name": "a68fd58d0e2b85f01adeb8b13d7555183ab10aa5.zip",
+        "sha256": "f353e7b99bd0cbfc27ac9082de51acf32a8bc0b3e21ff9661ecca6f205ec1d81"
+      },
+      "name": "OpenVDB",
+      "notices": [
+        {
+          "path": "licenses/native/OpenVDB/LICENSE",
+          "sha256": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/OpenVDB",
+      "terms": "MPL-2.0",
+      "upstream_git": {
+        "ref": "a68fd58d0e2b85f01adeb8b13d7555183ab10aa5",
+        "url": "https://github.com/tamasmeszaros/openvdb.git"
+      },
+      "version": "a68fd58d0e2b85f01adeb8b13d7555183ab10aa5"
+    },
+    {
+      "input_archive": {
+        "name": "v1.6.59.tar.gz",
+        "sha256": "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5"
+      },
+      "local_patches": [
+        "core/native-build/patches/dependencies/png-keep-adler32.patch"
+      ],
+      "name": "PNG",
+      "notices": [
+        {
+          "path": "licenses/native/PNG/LICENSE",
+          "sha256": "bdb0a645ea18c60507d0368379b1ac5474b92255fcc2d115e07486a7672ba526"
+        }
+      ],
+      "source": "https://github.com/pnggroup/libpng/releases/tag/v1.6.59",
+      "terms": "PNG Reference Library License version 2",
+      "upstream_git": {
+        "commit": "cd952f49f95bb27154ae77dbb103032d95f6e580",
+        "ref": "v1.6.59",
+        "url": "https://github.com/pnggroup/libpng.git"
+      },
+      "version": "1.6.59"
+    },
+    {
+      "input_archive": {
+        "name": "v2021.5.0.zip",
+        "sha256": "83ea786c964a384dd72534f9854b419716f412f9d43c0be88d41874763e7bb47"
+      },
+      "name": "TBB",
+      "notices": [
+        {
+          "path": "licenses/native/TBB/LICENSE.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/TBB",
+      "terms": "Apache-2.0",
+      "upstream_git": {
+        "ref": "v2021.5.0",
+        "url": "https://github.com/uxlfoundation/oneTBB.git"
+      },
+      "version": "2021.5.0"
+    },
+    {
+      "input_archive": {
+        "name": "tiff-4.7.2.tar.gz",
+        "sha256": "672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a"
+      },
+      "name": "TIFF",
+      "notices": [
+        {
+          "path": "licenses/native/TIFF/LICENSE.md",
+          "sha256": "0e27c2382d7b8147972bbb746e04059a1152c8d0fda9d03ef1399d1a433c4ade"
+        }
+      ],
+      "source": "https://libtiff.gitlab.io/libtiff/releases/v4.7.2.html",
+      "terms": "LibTIFF license and bundled codec notices",
+      "upstream_git": {
+        "commit": "d01a94be176f5f6a87f7ee1c0b32e65416aa2b4d",
+        "ref": "v4.7.2",
+        "url": "https://gitlab.com/libtiff/libtiff.git"
+      },
+      "version": "4.7.2"
+    },
+    {
+      "input_archive": {
+        "name": "v1.2.13.zip",
+        "sha256": "c2856951bbf30e30861ace3765595d86ba13f2cf01279d901f6c62258c57f4ff"
+      },
+      "name": "ZLIB",
+      "notices": [
+        {
+          "path": "licenses/native/ZLIB/LICENSE",
+          "sha256": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/ZLIB",
+      "terms": "Zlib",
+      "upstream_git": {
+        "ref": "v1.2.13",
+        "url": "https://github.com/madler/zlib.git"
+      },
+      "version": "1.2.13"
+    },
+    {
+      "input_archive": {
+        "name": "v1.0.0.zip",
+        "sha256": "7aae3433e4c841a1b15ddf40dc995b3d32efb154b92b6796888002e275bff859"
+      },
+      "name": "libnoise",
+      "notices": [
+        {
+          "path": "licenses/native/libnoise/LICENSE",
+          "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+        },
+        {
+          "path": "licenses/native/libnoise/COPYING.txt",
+          "sha256": "a190dc9c8043755d90f8b0a75fa66b9e42d4af4c980bf5ddc633f0124db3cee7"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/libnoise",
+      "terms": "Mixed upstream GPL/LGPL files; apply terms per source",
+      "upstream_git": {
+        "ref": "v1.0.0",
+        "url": "https://github.com/bambulab/libnoise.git"
+      },
+      "version": "1.0.0"
+    },
+    {
+      "name": "Expat",
+      "notices": [
+        {
+          "path": "licenses/native/Expat/COPYING",
+          "sha256": "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/EXPAT/expat",
+      "terms": "MIT",
+      "upstream_marker_source": "https://github.com/bambulab/BambuStudio/blob/47a13eeb1d9af65ef2371e361c856e21d4f6ca72/deps/EXPAT/expat/expat.h",
+      "upstream_version_marker": "2.5.0 in expat.h",
+      "version": "Bambu Studio 56a57d00a5"
+    },
+    {
+      "name": "MCUT",
+      "notices": [
+        {
+          "path": "licenses/native/MCUT/LICENSE.txt",
+          "sha256": "ef055bec79fd5d5c089f880f81c8957e8f4f36510b1444f93b6c184be14f83bc"
+        },
+        {
+          "path": "licenses/native/MCUT/LICENSE.GPL.txt",
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/56a57d00a591360cf41bf21383915ee5bf357be5/src/mcut",
+      "terms": "GPL or commercial, plus additional notices",
+      "version": "Bambu Studio 56a57d00a5"
+    },
+    {
+      "name": "libnest2d",
+      "notices": [
+        {
+          "path": "licenses/native/libnest2d/LICENSE.txt",
+          "sha256": "f361bfaa2b63576ba829b3fb608f3f8baf5c25df51ebaba8c3554a7f3108e87d"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/56a57d00a591360cf41bf21383915ee5bf357be5/src/libnest2d",
+      "terms": "LGPL-3.0",
+      "version": "Bambu Studio 56a57d00a5"
+    },
+    {
+      "name": "miniz",
+      "notices": [
+        {
+          "path": "licenses/native/miniz/LICENSE",
+          "sha256": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/56a57d00a591360cf41bf21383915ee5bf357be5/src/miniz",
+      "terms": "MIT and listed component notices",
+      "upstream_version_marker": "MZ_VERSION 10.1.0; this is the miniz-compatible API marker, not a release tag",
+      "version": "Bambu Studio 56a57d00a5"
+    },
+    {
+      "name": "Qhull",
+      "notices": [
+        {
+          "path": "licenses/native/Qhull/COPYING.txt",
+          "sha256": "51a5a08d537b34febb851c761496ead461f90b6c3c46a5248780d63870124e9c"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/56a57d00a591360cf41bf21383915ee5bf357be5/src/qhull",
+      "terms": "Qhull license",
+      "upstream_version_marker": "2015.2 / 2015.2.r from global sources",
+      "version": "Bambu Studio 56a57d00a5"
+    },
+    {
+      "name": "earcut",
+      "notices": [
+        {
+          "path": "licenses/native/earcut/LICENSE",
+          "sha256": "828f2aed51b6526881a236758ec9b08cd69928fbfc70346d9d44a0b3a3444fe1"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/tree/56a57d00a591360cf41bf21383915ee5bf357be5/src/earcut",
+      "terms": "ISC",
+      "version": "Bambu Studio 56a57d00a5"
+    },
+    {
+      "name": "admesh",
+      "notices": [
+        {
+          "path": "licenses/native/admesh/source-header.txt",
+          "sha256": "7e9acbad6103715f1c85e1bcdb9bfe7a23d39e4cebc0831b7abba13804312bd7"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/blob/56a57d00a591360cf41bf21383915ee5bf357be5/src/admesh/util.cpp",
+      "terms": "GPL-2.0-or-later",
+      "version": "56a57d00a591360cf41bf21383915ee5bf357be5"
+    },
+    {
+      "name": "Clipper",
+      "notices": [
+        {
+          "path": "licenses/native/Clipper/source-header.txt",
+          "sha256": "e621b4a4e5e6a7d9a495ba066babed4cb79be8aa8d0a27ec061a2db61555f40d"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/blob/56a57d00a591360cf41bf21383915ee5bf357be5/src/clipper/clipper.hpp",
+      "terms": "BSL-1.0",
+      "version": "56a57d00a591360cf41bf21383915ee5bf357be5"
+    },
+    {
+      "name": "Clipper2",
+      "notices": [
+        {
+          "path": "licenses/native/Clipper2/source-header.txt",
+          "sha256": "78ec7a257d4d461f988bb605624b88fc69cdb7743019fbc696191fbacce10d87"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/blob/56a57d00a591360cf41bf21383915ee5bf357be5/src/clipper2/Clipper2Lib/include/clipper2/clipper.core.h",
+      "terms": "BSL-1.0",
+      "version": "56a57d00a591360cf41bf21383915ee5bf357be5"
+    },
+    {
+      "name": "glu-libtess",
+      "notices": [
+        {
+          "path": "licenses/native/glu-libtess/source-header.txt",
+          "sha256": "4a1a95564aca1c1bcca5338b2c3cf6437778f795c2731a60e904552dfbb96a96"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/blob/56a57d00a591360cf41bf21383915ee5bf357be5/src/glu-libtess/include/glu-libtess.h",
+      "terms": "SGI Free Software License B v2",
+      "version": "56a57d00a591360cf41bf21383915ee5bf357be5"
+    },
+    {
+      "name": "semver",
+      "notices": [
+        {
+          "path": "licenses/native/semver/source-header.txt",
+          "sha256": "48169ed871a2265a7dd0513b695068ce65b3a8f49cdc1a48e4c87acd7145127f"
+        }
+      ],
+      "source": "https://github.com/bambulab/BambuStudio/blob/56a57d00a591360cf41bf21383915ee5bf357be5/src/semver/semver.c",
+      "terms": "MIT",
+      "version": "56a57d00a591360cf41bf21383915ee5bf357be5"
+    }
+  ],
+  "openssl": [
+    {
+      "platform": "Apple FTPS and pairing",
+      "source": "https://github.com/openssl/openssl",
+      "version": "3.5.9"
+    },
+    {
+      "platform": "Windows pairing C library",
+      "source": "https://github.com/openssl/openssl",
+      "version": "3.5.9"
+    },
+    {
+      "platform": "Mac and Windows CPython ssl module",
+      "source": "https://github.com/openssl/openssl",
+      "version": "3.5.9"
+    },
+    {
+      "platform": "Mac and Windows cryptography wheels",
+      "source": "https://github.com/openssl/openssl",
+      "version": "4.0.3"
+    },
+    {
+      "archive_sha256": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a",
+      "mobile_link": "The Apple app link replaces the base archive with the separately qualified PrinterOpenSSL framework. The standalone host uses the base library.",
+      "platform": "Native host and base link qualification",
+      "source": "https://github.com/openssl/openssl",
+      "version": "3.5.9"
+    }
+  ],
+  "package_notices": [
+    {
+      "name": "swift-asn1",
+      "notices": [
+        {
+          "path": "licenses/packages/swift-asn1/LICENSE.txt",
+          "sha256": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac"
+        },
+        {
+          "path": "licenses/packages/swift-asn1/NOTICE.txt",
+          "sha256": "11dd3b3b783e6ec26098dd38ebc962986ea109b85447e28e62867b83bd0f8c5b"
+        }
+      ],
+      "revision": "3b6410f7dee09eb33cdd26260c5fd47fda19b0e2",
+      "source": "https://github.com/apple/swift-asn1.git"
+    },
+    {
+      "name": "swift-certificates",
+      "notices": [
+        {
+          "path": "licenses/packages/swift-certificates/LICENSE.txt",
+          "sha256": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac"
+        },
+        {
+          "path": "licenses/packages/swift-certificates/NOTICE.txt",
+          "sha256": "57d7797703d906b63c2be50d891cf70bdec307ae6f77a881638c33343f3dd195"
+        }
+      ],
+      "revision": "ff86b924ead66f853b8baf91f3c41926a8f36177",
+      "source": "https://github.com/apple/swift-certificates.git"
+    },
+    {
+      "name": "swift-crypto",
+      "notices": [
+        {
+          "path": "licenses/packages/swift-crypto/LICENSE.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "licenses/packages/swift-crypto/NOTICE.txt",
+          "sha256": "b3ddc2ae068e76b3beb71be03c0400f90090f9469aa491bf7b1ac42320af37b8"
+        }
+      ],
+      "revision": "c2cbadd7263439d8015189668f96ff5b5be565ce",
+      "source": "https://github.com/apple/swift-crypto.git"
+    },
+    {
+      "name": "OpenSSL 3.5.9",
+      "notices": [
+        {
+          "path": "licenses/packages/OpenSSL/LICENSE.txt",
+          "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+        }
+      ],
+      "source": "https://github.com/openssl/openssl/releases/tag/openssl-3.5.9"
+    }
+  ],
+  "python_runtime_packages": [
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "8d7e3143cf6e8baf4e7f0ee5fc0ac5927c9e0bcdc4e8c8329fc3dfe74e3d1cf5"
+        }
+      ],
+      "metadata_license": "BSD-3-Clause",
+      "name": "aioquic",
+      "platforms": [
+        "macOS"
+      ],
+      "source": "https://pypi.org/project/aioquic/1.7.2/",
+      "version": "1.7.2"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "882115c95dfc2af1eeb6714f8ec6d5cbcabf667caff8729f42420da63f714e9f"
+        }
+      ],
+      "metadata_license": "MIT",
+      "name": "attrs",
+      "platforms": [
+        "macOS"
+      ],
+      "source": "https://pypi.org/project/attrs/26.1.0/",
+      "version": "26.1.0"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "e93716da6b9c0d5a4a1df60fe695b370f0695603d21f6f83f053e42cfc10caf7"
+        }
+      ],
+      "metadata_license": "MPL-2.0",
+      "name": "certifi",
+      "platforms": [
+        "macOS"
+      ],
+      "source": "https://pypi.org/project/certifi/2026.10.23/",
+      "version": "2026.10.23"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "5ba24ddc57067f9249add644c3afc41a5d6dc37e23433ef759d95df370b0af63"
+        }
+      ],
+      "metadata_license": "MIT-0",
+      "name": "cffi",
+      "platforms": [
+        "macOS",
+        "Windows"
+      ],
+      "source": "https://pypi.org/project/cffi/2.1.1/",
+      "version": "2.1.1"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "3e0c7c091a948b82533ba98fd7cbb40432d6f1a9acbf85f5922d2f99a93ae6bb"
+        },
+        {
+          "name": "licenses/LICENSE.APACHE",
+          "sha256": "aac73b3148f6d1d7111dbca32099f68d26c644c6813ae1e4f05f6579aa2663fe"
+        },
+        {
+          "name": "licenses/LICENSE.BSD",
+          "sha256": "602c4c7482de6479dd2e9793cda275e5e63d773dacd1eca689232ab7008fb4fb"
+        }
+      ],
+      "metadata_license": "Apache-2.0 OR BSD-3-Clause",
+      "name": "cryptography",
+      "platforms": [
+        "macOS",
+        "Windows"
+      ],
+      "source": "https://pypi.org/project/cryptography/50.0.2/",
+      "version": "50.0.2"
+    },
+    {
+      "license_files": [
+        {
+          "name": "LICENSE.txt",
+          "sha256": "8700856576ae2bc80c63bc970250510d9213fb02fed006d5f22742c9ddde24d7"
+        }
+      ],
+      "metadata_license": "MIT",
+      "name": "ifaddr",
+      "platforms": [
+        "Windows"
+      ],
+      "source": "https://pypi.org/project/ifaddr/0.2.0/",
+      "version": "0.2.0"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "0a9e78156ae8b96caf1b4f11ac2df424b83de29736f9e757630548a6272fdf90"
+        }
+      ],
+      "metadata_license": "BSD-3-Clause",
+      "name": "pycparser",
+      "platforms": [
+        "macOS",
+        "Windows"
+      ],
+      "source": "https://pypi.org/project/pycparser/3.12/",
+      "version": "3.12"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "5aacb36c92823d3b995ae1b32d7c42c93f079d7bec9c085bf3187df6fbdc392b"
+        }
+      ],
+      "metadata_license": "BSD-3-Clause",
+      "name": "pylsqpack",
+      "platforms": [
+        "macOS"
+      ],
+      "source": "https://pypi.org/project/pylsqpack/1.0.0/",
+      "version": "1.0.0"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "metadata_license": "Apache License, Version 2.0",
+      "name": "pyOpenSSL",
+      "platforms": [
+        "macOS"
+      ],
+      "source": "https://pypi.org/project/pyOpenSSL/26.4.0/",
+      "version": "26.4.0"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/adodbapi/license.txt",
+          "sha256": "5ea2f23c7f00c3006bacf267183e816d8d4b6dc95ea57a4ddb0ff81de6d8719e"
+        },
+        {
+          "name": "licenses/com/License.txt",
+          "sha256": "fad39c18fc3825fa278db1c86fd52cf88d7c525b3c2fbf7817fa383cbae4d423"
+        },
+        {
+          "name": "licenses/com/win32comext/mapi/src/MAPIStubLibrary/LICENSE",
+          "sha256": "1c4cf44d2fb8bf2d10214d6da80cc9e05502824cc4460f35be4c7bcb4cde53da"
+        },
+        {
+          "name": "licenses/pythonwin/License.txt",
+          "sha256": "a74d826efb242db087b850348e20abbfd591b51e2081f2048735290913872924"
+        },
+        {
+          "name": "licenses/pythonwin/Scintilla/License.txt",
+          "sha256": "57ec79bbeab4fd1cf7460a7ad450d2ab01471810459aeae9e75e4c66b472095f"
+        },
+        {
+          "name": "licenses/pythonwin/pywin/idle/LICENSE.txt",
+          "sha256": "a0fa1e7b8a4230055685e796548ac084a6c0eea395294574093bba72efd9191b"
+        },
+        {
+          "name": "licenses/win32/License.txt",
+          "sha256": "a74d826efb242db087b850348e20abbfd591b51e2081f2048735290913872924"
+        }
+      ],
+      "metadata_license": "PSF",
+      "name": "pywin32",
+      "platforms": [
+        "Windows"
+      ],
+      "source": "https://pypi.org/project/pywin32/312/",
+      "version": "312"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "24bd0a9ba7d0eae08a3a6e32a1b09f8e6871fa0325520a2fcb00e1539eaa602a"
+        }
+      ],
+      "metadata_license": "MIT",
+      "name": "service-identity",
+      "platforms": [
+        "macOS"
+      ],
+      "source": "https://pypi.org/project/service-identity/26.1.0/",
+      "version": "26.1.0"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf"
+        }
+      ],
+      "metadata_license": "PSF-2.0",
+      "name": "typing_extensions",
+      "platforms": [
+        "macOS"
+      ],
+      "source": "https://pypi.org/project/typing_extensions/4.16.0/",
+      "version": "4.16.0"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "3d6a0c050d8bec52fabad502e45fb25bd02bcadbd70dea34d447b6a0ff4e6da8"
+        },
+        {
+          "name": "licenses/LICENSE",
+          "sha256": "0f44514998aca209d3482d10204a8adf2aa4296ff157a36a5c0922f2280632d3"
+        }
+      ],
+      "metadata_license": "BSD-3-Clause",
+      "name": "websockets",
+      "platforms": [
+        "macOS",
+        "Windows"
+      ],
+      "source": "https://pypi.org/project/websockets/17.2/",
+      "version": "17.2"
+    },
+    {
+      "license_files": [
+        {
+          "name": "licenses/COPYING",
+          "sha256": "8198ac074cd4ecb33592d915682dd9da60eaaf39f3f8f327dfdf1696f1ca247e"
+        }
+      ],
+      "metadata_license": "LGPL-2.1-or-later",
+      "name": "zeroconf",
+      "platforms": [
+        "Windows"
+      ],
+      "source": "https://pypi.org/project/zeroconf/0.154.0/",
+      "version": "0.154.0"
+    }
+  ],
+  "reference_device_archive_names": [
+    "libClipper2.a",
+    "libE0CoreHarness.a",
+    "libHalf-2_5.a",
+    "libOpenMeshCraft.a",
+    "libOpenMeshCraftBoolean.a",
+    "libStudioCore.a",
+    "libTKBO.a",
+    "libTKBRep.a",
+    "libTKCAF.a",
+    "libTKCDF.a",
+    "libTKG2d.a",
+    "libTKG3d.a",
+    "libTKGeomAlgo.a",
+    "libTKGeomBase.a",
+    "libTKHLR.a",
+    "libTKLCAF.a",
+    "libTKMath.a",
+    "libTKMesh.a",
+    "libTKPrim.a",
+    "libTKSTEP.a",
+    "libTKSTEP209.a",
+    "libTKSTEPAttr.a",
+    "libTKSTEPBase.a",
+    "libTKService.a",
+    "libTKShHealing.a",
+    "libTKTopAlgo.a",
+    "libTKV3d.a",
+    "libTKVCAF.a",
+    "libTKXCAF.a",
+    "libTKXDESTEP.a",
+    "libTKXSBase.a",
+    "libTKernel.a",
+    "libadmesh.a",
+    "libassimp.a",
+    "libblosc.a",
+    "libboost_atomic.a",
+    "libboost_chrono.a",
+    "libboost_container.a",
+    "libboost_context.a",
+    "libboost_coroutine.a",
+    "libboost_date_time.a",
+    "libboost_exception.a",
+    "libboost_filesystem.a",
+    "libboost_iostreams.a",
+    "libboost_locale.a",
+    "libboost_log.a",
+    "libboost_random.a",
+    "libboost_thread.a",
+    "libclipper.a",
+    "libexpat.a",
+    "libfreetype.a",
+    "libglu-libtess.a",
+    "libgmp.a",
+    "libgmpxx.a",
+    "liblibnest2d.a",
+    "liblibnoise_static.a",
+    "liblibpng.a",
+    "liblibslic3r.a",
+    "liblibslic3r_cgal.a",
+    "libmcut.a",
+    "libminiz_static.a",
+    "libmpfr.a",
+    "libnlopt.a",
+    "libnowide.a",
+    "libopencv_world.a",
+    "libopenvdb.a",
+    "libpng16.a",
+    "libqhullstatic.a",
+    "libsemver.a",
+    "libshewchuk_predicates.a",
+    "libtbb.a",
+    "libtbbmalloc.a",
+    "libz.a"
+  ],
+  "runtimes": [
+    {
+      "name": "CPython for Mac",
+      "upstream_git": {
+        "ref": "v3.13.18",
+        "url": "https://github.com/python/cpython.git"
+      },
+      "version": "3.13.18"
+    },
+    {
+      "name": "CPython for Windows",
+      "upstream_git": {
+        "ref": "v3.13.18",
+        "url": "https://github.com/python/cpython.git"
+      },
+      "version": "3.13.18"
+    }
+  ],
+  "schema": 1,
+  "swift_packages": [
+    {
+      "name": "swift-asn1",
+      "revision": "3b6410f7dee09eb33cdd26260c5fd47fda19b0e2",
+      "source": "https://github.com/apple/swift-asn1.git",
+      "version": "1.7.3"
+    },
+    {
+      "name": "swift-certificates",
+      "revision": "ff86b924ead66f853b8baf91f3c41926a8f36177",
+      "source": "https://github.com/apple/swift-certificates.git",
+      "version": "1.21.0"
+    },
+    {
+      "name": "swift-crypto",
+      "revision": "c2cbadd7263439d8015189668f96ff5b5be565ce",
+      "source": "https://github.com/apple/swift-crypto.git",
+      "version": "5.0.3"
+    }
+  ]
+}
