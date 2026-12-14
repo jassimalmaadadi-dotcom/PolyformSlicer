@@ -102,6 +102,7 @@ struct StudioBridgePrintSlot: Identifiable, Equatable {
     /// 1 = left nozzle, 2 = right nozzle (slicer numbering).
     let extruder: Int
     var legacyTrayID: Int? = nil
+    var settingID = ""
     var id: String { "\(amsID):\(slotID)" }
     var isExternal: Bool { amsID == 254 || amsID == 255 }
     /// Bambu's ams_mapping number for a tray (DevMapping / AmsMappingPopup:
@@ -129,7 +130,7 @@ extension StudioBridgePrintSlot {
         self.init(amsID: syncSlot.amsID, slotID: syncSlot.trayID,
                   material: StudioPrinterSync.trayType(of: syncSlot, catalog: catalog),
                   color: syncSlot.color, filamentID: syncSlot.filamentID, extruder: syncSlot.logicalExtruder,
-                  legacyTrayID: syncSlot.legacyTrayID)
+                  legacyTrayID: syncSlot.legacyTrayID, settingID: syncSlot.presetID)
     }
 }
 
@@ -142,6 +143,7 @@ struct StudioBridgePrintFilament: Identifiable, Equatable {
     let color: String         // #RRGGBB
     let extruder: Int         // 1 left, 2 right (from the completed slice)
     var slot: StudioBridgePrintSlot?
+    var settingID = ""
     var id: Int { index }
 }
 
@@ -251,49 +253,211 @@ enum StudioFilamentRemainCheck {
     }
 }
 
+/// Project sync and Print use the same Bambu-style global pair ordering.
+/// Callers own material, physical feeder and nozzle eligibility. Inputs are
+/// ordered by project index and physical tray so ties are stable.
+enum StudioAMSPairing {
+    struct Material {
+        let settingID: String
+        let filamentID: String
+        let color: String
+        var remaining: Int? = nil
+
+        // A display name or placeholder from an old package isn't evidence
+        // of a class. Live preset IDs and vendor class IDs carry priority.
+        var hasIdentity: Bool {
+            if !settingID.isEmpty { return true }
+            let id = Array(filamentID.utf8)
+            if id.count == 8, filamentID.hasPrefix("P") {
+                return id.dropFirst().allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
+            }
+            return id.count == 5 && filamentID.hasPrefix("GF") && (65...90).contains(id[2]) &&
+                id.suffix(2).allSatisfy { (48...57).contains($0) }
+        }
+    }
+    /// An optional tie-break only. Use the parser's validated percentage,
+    /// never a placeholder, stale display snapshot or mutable spool estimate
+    /// in the fingerprint that decides whether to reapply project settings.
+    @MainActor static func remainingBySlotID(device: StudioDeviceStore, slots: [StudioPrinterSyncSlot]) -> [String: Int] {
+        guard device.statusIsFresh, let snapshot = device.printReviewSnapshot else { return [:] }
+        return remainingBySlotID(snapshot: snapshot, slots: slots)
+    }
+
+    static func remainingBySlotID(snapshot: StudioPrinterSnapshot, slots: [StudioPrinterSyncSlot]) -> [String: Int] {
+        guard snapshot.remainingDetectionEnabled == true else { return [:] }
+        var result: [String: Int] = [:]
+        for slot in slots {
+            guard let unit = snapshot.ams.first(where: { $0.id == String(slot.amsID) }),
+                  let tray = unit.trays.first(where: { $0.id == String(slot.trayID) }),
+                  tray.isPresent == true, tray.isReading != true, !slot.filamentID.isEmpty,
+                  tray.filamentID == slot.filamentID, (tray.presetID ?? "") == slot.presetID,
+                  tray.material?.caseInsensitiveCompare(slot.material) == .orderedSame,
+                  let color = tray.color, StudioBridgePrintPlan.rgba(color) == StudioBridgePrintPlan.rgba(slot.color),
+                  let percent = tray.remainingPercent, let amount = Int(exactly: percent), (0...100).contains(amount) else { continue }
+            result[slot.id] = amount
+        }
+        return result
+    }
+
+    enum Reuse { case none, fallback, exactThenFallback, independent }
+
+    private struct Pair {
+        let source: Int
+        let target: Int
+        let distance: Double
+        let sameClass: Bool
+        let exact: Bool
+    }
+
+    static func assign(sources: [Material], targets: [Material], colorFirst: Bool, reuse: Reuse = .none,
+                       alreadyUsed: Set<Int> = [], eligible: (Int, Int) -> Bool) -> [Int: Int] {
+        var pairs: [Pair] = []
+        let materialFirst = !colorFirst && sources.contains(where: \.hasIdentity)
+        for (i, source) in sources.enumerated() {
+            for (j, target) in targets.enumerated() where eligible(i, j) {
+                let color = StudioBridgePrintPlan.colorDistance(source.color, target.color)
+                guard color.isFinite else { continue }
+                let samePreset = !source.settingID.isEmpty && source.settingID == target.settingID
+                let sameClass = !source.filamentID.isEmpty && source.filamentID == target.filamentID
+                let classMatch = sameClass && (!materialFirst || source.hasIdentity)
+                let rank = samePreset ? 0.0 : (classMatch ? 1.0 : 2.0)
+                // DevMapping: subtype > class > type. Color-priority mode
+                // uses a sub-DeltaE tie term. Incomplete legacy identities
+                // can also break a tie but cannot trump an observed color.
+                let step = materialFirst ? 10_000.0 : 0.25
+                pairs.append(Pair(source: i, target: j, distance: color + rank * step,
+                                  sameClass: sameClass, exact: color < 0.0001 && (samePreset || (!materialFirst && sameClass))))
+            }
+        }
+        pairs.sort { lhs, rhs in
+            if lhs.distance != rhs.distance { return lhs.distance < rhs.distance }
+            if lhs.sameClass != rhs.sameClass { return lhs.sameClass }
+            if lhs.source != rhs.source { return lhs.source < rhs.source }
+            return lhs.target < rhs.target
+        }
+        // Like DevMapping, finish the less-full matching spool first.
+        // Unknown estimates keep their physical positions. Sorting only the
+        // known entries avoids a non-transitive comparator for mixed data.
+        if targets.contains(where: { $0.remaining != nil }) {
+            var start = 0
+            while start < pairs.count {
+                let first = pairs[start]
+                var end = start + 1
+                while end < pairs.count && pairs[end].source == first.source &&
+                    pairs[end].distance == first.distance && pairs[end].sameClass == first.sameClass { end += 1 }
+                if first.sameClass && end - start > 1 {
+                    let known = (start..<end).filter { index in
+                        targets[pairs[index].target].remaining.map { (0...100).contains($0) } ?? false
+                    }
+                    let ordered = known.map { pairs[$0] }.sorted { a, b in
+                        let x = targets[a.target].remaining ?? 0, y = targets[b.target].remaining ?? 0
+                        if x == y { return a.target < b.target }
+                        return x > 0 && (y == 0 || x < y)
+                    }
+                    for (i, pair) in zip(known, ordered) { pairs[i] = pair }
+                }
+                start = end
+            }
+        }
+        var used = alreadyUsed
+        var result: [Int: Int] = [:]
+        for pair in pairs where result[pair.source] == nil {
+            guard !used.contains(pair.target) || reuse == .independent ||
+                    (reuse == .exactThenFallback && pair.exact) else { continue }
+            result[pair.source] = pair.target
+            used.insert(pair.target)
+        }
+        if reuse == .exactThenFallback || reuse == .fallback {
+            for pair in pairs where result[pair.source] == nil {
+                result[pair.source] = pair.target
+            }
+        }
+        return result
+    }
+}
+
 enum StudioBridgePrintPlan {
-    /// Compatible material and slice side first; exact project RGB colour
-    /// beats filament ID and tray reuse. Fallback colours remain reviewable.
+    /// Reserve still-valid manual and synced choices before ranking every
+    /// remaining compatible filament/tray pair together. Preserve slice order.
     static func autoMap(_ filaments: [StudioBridgePrintFilament], slots: [StudioBridgePrintSlot],
                         syncedSlots: [Int: StudioBridgePrintSlot] = [:],
                         manualChoices: [Int: StudioBridgePrintFilament] = [:],
                         uniqueSlots: Bool = false,
+                        remainingBySlotID: [String: Int] = [:],
                         acceptsSlot: (StudioBridgePrintFilament, StudioBridgePrintSlot) -> Bool = { _, _ in true })
         -> [StudioBridgePrintFilament] {
+        // An external spool requires its own explicit confirmation. A
+        // conflicting duplicate tray address cannot verify a saved choice.
+        let byID = Dictionary(grouping: slots, by: \.id)
+        let targets = slots.filter { !$0.isExternal && byID[$0.id]?.count == 1 }.sorted {
+            ($0.amsID, $0.slotID) < ($1.amsID, $1.slotID)
+        }
         let reviewed = Dictionary(filaments.compactMap { filament -> (Int, StudioBridgePrintFilament)? in
             guard let manual = manualChoices[filament.index] else { return nil }
             var current = filament
             current.slot = manual.slot
             guard current == manual else { return nil }
             if let slot = manual.slot {
-                guard slots.contains(slot), acceptsSlot(filament, slot),
+                guard targets.contains(slot), acceptsSlot(filament, slot),
                       slot.extruder == filament.extruder, !slot.material.isEmpty,
                       slot.material.caseInsensitiveCompare(filament.material) == .orderedSame else { return nil }
             } else if !uniqueSlots { return nil }
             return (filament.index, manual)
         }, uniquingKeysWith: { first, _ in first })
-        let reserved = uniqueSlots ? Dictionary(filaments.compactMap { filament in
-            reviewed[filament.index].flatMap(\.slot).map { ($0.id, filament.index) }
-        }, uniquingKeysWith: { first, _ in first }) : [:]
-        var used = Set<String>()
-        return filaments.map { filament in
-            if let manual = reviewed[filament.index],
-               manual.slot.map({ !uniqueSlots || reserved[$0.id] == filament.index }) ?? true {
-                if let slot = manual.slot { used.insert(slot.id) }
-                return manual
-            }
-            var result = filament
-            let compatible = slots.filter {
-                (!uniqueSlots || (!used.contains($0.id) && reserved[$0.id] == nil)) && acceptsSlot(filament, $0)
-            }
-            result.slot = StudioProjectSpoolMatcher.match(filament, slots: compatible, used: used,
-                syncedSlot: syncedSlots[filament.index]).slot
-            if let slot = result.slot { used.insert(slot.id) }
-            return result
+        var result = filaments
+        var used = Set<String>(), assigned = Set<Int>()
+        for i in filaments.indices {
+            result[i].slot = nil
+            guard let choice = reviewed[filaments[i].index],
+                  choice.slot.map({ !uniqueSlots || !used.contains($0.id) }) ?? true else { continue }
+            if let slot = choice.slot { used.insert(slot.id) }
+            result[i] = choice
+            assigned.insert(i)
         }
+        func accepts(_ filament: StudioBridgePrintFilament, _ slot: StudioBridgePrintSlot) -> Bool {
+            let material = filament.material.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !material.isEmpty && slot.extruder == filament.extruder &&
+                slot.material.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(material) == .orderedSame &&
+                acceptsSlot(filament, slot)
+        }
+        for i in filaments.indices where !assigned.contains(i) {
+            let filament = filaments[i]
+            guard let slot = syncedSlots[filament.index], targets.contains(slot), accepts(filament, slot),
+                  StudioProjectSpoolMatcher.coloursMatch(filament.color, slot.color),
+                  !uniqueSlots || !used.contains(slot.id) else { continue }
+            result[i].slot = slot
+            used.insert(slot.id)
+            assigned.insert(i)
+        }
+        let rows = filaments.indices.filter { !assigned.contains($0) }.sorted { filaments[$0].index < filaments[$1].index }
+        let choices = StudioAMSPairing.assign(sources: rows.map { i in
+            let f = filaments[i]
+            return .init(settingID: f.settingID, filamentID: f.filamentID, color: f.color)
+        }, targets: targets.map {
+            .init(settingID: $0.settingID, filamentID: $0.filamentID, color: $0.color, remaining: remainingBySlotID[$0.id])
+        }, colorFirst: false, reuse: uniqueSlots ? .none : .exactThenFallback,
+           alreadyUsed: Set(targets.indices.filter { used.contains(targets[$0].id) })) { row, slot in
+            accepts(filaments[rows[row]], targets[slot])
+        }
+        for (row, slot) in choices { result[rows[row]].slot = targets[slot] }
+        return result
     }
 
-    /// Squared CIELAB distance from the reported sRGB swatches (D65).
+    /// A stored H2C plate can explicitly describe a second feed alongside
+    /// its AMS routes. This is never a candidate for project auto-mapping.
+    static func reportedStorageHolder(for filament: StudioBridgePrintFilament,
+                                      options: [StudioBridgePrintSlot]) -> StudioBridgePrintSlot? {
+        guard options.count == 1, let slot = options.first, slot.isExternal, slot.slotID == 0,
+              slot.extruder == filament.extruder, !filament.material.isEmpty,
+              slot.material.caseInsensitiveCompare(filament.material) == .orderedSame,
+              !filament.filamentID.isEmpty, slot.filamentID == filament.filamentID,
+              StudioPrinterSync.normalizedColor(filament.color) != nil,
+              rgba(slot.color) == rgba(filament.color) else { return nil }
+        return slot
+    }
+
+    /// DeltaE76 from the reported sRGB swatches (D65), with opacity on
+    /// the same 0…100 scale as lightness, as in Bambu Studio GuiColor.cpp.
     /// This ranks suggestions; the physical spool is still reviewed before print.
     static func colorDistance(_ a: String, _ b: String) -> Double {
         func lab(_ text: String) -> (Double, Double, Double)? {
@@ -314,7 +478,13 @@ enum StudioBridgePrintPlan {
             return (116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
         }
         guard let x = lab(a), let y = lab(b) else { return .infinity }
-        return pow(x.0 - y.0, 2) + pow(x.1 - y.1, 2) + pow(x.2 - y.2, 2)
+        func alpha(_ text: String) -> Double {
+            guard let value = StudioPrinterSync.normalizedColor(text), value.count == 9,
+                  let byte = UInt8(value.suffix(2), radix: 16) else { return 1 }
+            return Double(byte) / 255
+        }
+        let opacity = (alpha(a) - alpha(b)) * 100
+        return sqrt(pow(x.0 - y.0, 2) + pow(x.1 - y.1, 2) + pow(x.2 - y.2, 2) + opacity * opacity)
     }
 
     /// The exact strings Bambu Studio's SelectMachineDialog builds
@@ -522,7 +692,7 @@ enum StudioProjectSpoolMatcher {
                       syncedSlot: StudioBridgePrintSlot? = nil) -> Match {
         let sides = allowedExtruders ?? [filament.extruder]
         let material = filament.material.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let colour = rgb(filament.color) else { return Match(index: filament.index, slot: nil, exactColour: false) }
+        guard rgb(filament.color) != nil else { return Match(index: filament.index, slot: nil, exactColour: false) }
         func exact(_ slot: StudioBridgePrintSlot) -> Bool { coloursMatch(filament.color, slot.color) }
         let candidates = material.isEmpty ? [] : slots.filter {
             sides.contains($0.extruder) && rgb($0.color) != nil && $0.material.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -534,8 +704,8 @@ enum StudioProjectSpoolMatcher {
         let selected = candidates.sorted { a, b in
             let aExact = exact(a), bExact = exact(b)
             if aExact != bExact { return aExact }
-            let aDistance = StudioBridgePrintPlan.colorDistance(colour, a.color)
-            let bDistance = StudioBridgePrintPlan.colorDistance(colour, b.color)
+            let aDistance = StudioBridgePrintPlan.colorDistance(filament.color, a.color)
+            let bDistance = StudioBridgePrintPlan.colorDistance(filament.color, b.color)
             if aDistance != bDistance { return aDistance < bDistance }
             let aID = !filament.filamentID.isEmpty && a.filamentID == filament.filamentID
             let bID = !filament.filamentID.isEmpty && b.filamentID == filament.filamentID

@@ -5,7 +5,15 @@ import Network
 /// In-memory policy shared by connection instances. Unknown models are conservative.
 final class StudioStatusRequestLimiter: @unchecked Sendable {
     enum Decision: Equatable, Sendable { case sent, deferred(age: TimeInterval, delay: TimeInterval) }
-    private struct Record { var last: TimeInterval?; var h2c = false }
+    enum PrintRead: Sendable {
+        case review, afterUpload
+        var cooldown: TimeInterval { self == .review ? 10 : 3 }
+    }
+    private struct Record {
+        var last: TimeInterval?
+        var h2c = false
+        var printReads: [PrintRead: TimeInterval] = [:]
+    }
     private var records: [String: Record] = [:]
     private let lock = NSLock()
     private let clock: () -> TimeInterval
@@ -17,6 +25,23 @@ final class StudioStatusRequestLimiter: @unchecked Sendable {
         record.h2c = ["O1C", "O1C2", "O1C2-V2"].contains(model)
         records[serial] = record
     }
+    /// A review may need a new report within the monitor's five-minute window.
+    /// The post-transfer read must be distinct, even for a very small upload.
+    /// Neither path schedules a future request or speeds up monitoring.
+    func requestForPrint(_ read: PrintRead, serial: String) -> Decision {
+        lock.lock(); defer { lock.unlock() }
+        let now = clock()
+        var record = records[serial] ?? Record()
+        if let last = record.printReads[read] {
+            let age = max(0, now - last)
+            if age < read.cooldown { return .deferred(age: age, delay: read.cooldown - age) }
+        }
+        record.printReads[read] = now
+        record.last = now
+        records[serial] = record
+        return .sent
+    }
+
     func request(serial: String, authenticatedH2CHint: Bool = false) -> Decision {
         lock.lock(); defer { lock.unlock() }
         let now = clock()
@@ -161,6 +186,62 @@ enum StudioLANReadGroup {
     }
 }
 
+/// One connection generation. Callback receipt begins before parsing and
+/// ends after the entire batch has been applied on the main actor. The lock
+/// is never held across parsing, a queue hop, or an asynchronous network wait.
+final class StudioStopPublicationFence: @unchecked Sendable {
+    fileprivate let lock = NSLock()
+    fileprivate var pending = 0
+    func received() { lock.withLock { pending += 1 } }
+    func applied(_ count: Int) { lock.withLock { pending -= count } }
+}
+
+/// Valid for one exact, confirmed Stop. Only the transport's serial queue
+/// can spend it, immediately around the synchronous enqueue, with no pending
+/// input that could replace the task. A denied attempt is never rescheduled.
+final class StudioStopPublicationPermit: @unchecked Sendable {
+    typealias Receipt = StudioDeviceStore.TransportReceipt
+    private let fence: StudioStopPublicationFence
+    private let task: StudioPrinterTaskIdentity
+    private let serial: String
+    private let clock: @Sendable () -> Receipt
+    let requested: Receipt
+    let timeout: TimeInterval
+    let sequence: String
+    private var available = true
+    private var publication: Receipt?
+
+    init(fence: StudioStopPublicationFence, task: StudioPrinterTaskIdentity, serial: String, sequence: String,
+         requested: Receipt, timeout: TimeInterval, clock: @escaping @Sendable () -> Receipt) {
+        self.fence = fence; self.task = task; self.serial = serial; self.sequence = sequence
+        self.requested = requested; self.timeout = timeout; self.clock = clock
+    }
+
+    var publishedAt: Receipt? { fence.lock.withLock { publication } }
+    func revoke() { fence.lock.withLock { available = false } }
+
+    /// Run on the MQTT queue, which also owns the decoder. An incomplete
+    /// PUBLISH may already identify a replacement, before any callback exists.
+    func publish(serial: String, codec: StudioMQTTCodec, _ enqueue: () -> Void) -> Bool {
+        guard codec.buffered.isEmpty else { revoke(); return false }
+        return publish(serial: serial, enqueue)
+    }
+
+    func publish(serial: String, _ enqueue: () -> Void) -> Bool {
+        fence.lock.withLock {
+            guard available else { return false }
+            available = false
+            let now = clock()
+            guard serial == self.serial, fence.pending == 0, now.receivedAt >= requested.receivedAt,
+                  (0..<timeout).contains(now.receivedUptime - requested.receivedUptime),
+                  task.isFresh(at: now.receivedAt, uptime: now.receivedUptime) else { return false }
+            publication = now
+            enqueue()
+            return true
+        }
+    }
+}
+
 protocol StudioLANTransport: AnyObject {
     var usesRemoteAccess: Bool { get }
     @MainActor var storedPrintRoute: StudioUsageSharing.Route { get }
@@ -173,12 +254,14 @@ protocol StudioLANTransport: AnyObject {
     func disconnect()
     func requestFullStatus()
     func requestFullStatus(completion: @escaping @Sendable (StudioStatusRequestLimiter.Decision?) -> Void)
+    func requestPrintStatus(_ read: StudioStatusRequestLimiter.PrintRead, serial: String) -> StudioStatusRequestLimiter.Decision
     func observeFullPrinterModel(_ model: String?, serial: String, receivedUptime: TimeInterval)
     func observeVersionReply(_ data: Data)
     /// Publish one allowed printer command (see StudioMQTTCodec.printerCommands)
     /// on the subscribed session. `completion` reports whether it was handed to
     /// the network; the printer's answer arrives as a normal report message.
     func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void)
+    func sendConfirmedStop(_ json: Data, permit: StudioStopPublicationPermit, completion: @escaping @Sendable (Bool) -> Void)
     /// The network just changed: find out now whether this session still answers, instead of
     /// waiting for its next keep-alive (owner, 13 Nov 2026: switching in and out of the home
     /// network took too long). No answer ends the session as an ordinary interruption.
@@ -187,6 +270,10 @@ protocol StudioLANTransport: AnyObject {
 
 extension StudioLANTransport {
     func requestFullStatus(completion: @escaping @Sendable (StudioStatusRequestLimiter.Decision?) -> Void) { requestFullStatus(); completion(.sent) }
+    func requestPrintStatus(_ read: StudioStatusRequestLimiter.PrintRead, serial: String) -> StudioStatusRequestLimiter.Decision {
+        requestFullStatus()
+        return .sent
+    }
     func observeFullPrinterModel(_ model: String?, serial: String, receivedUptime: TimeInterval) {}
     func observeVersionReply(_ data: Data) {}
     var usesRemoteAccess: Bool { false }
@@ -194,6 +281,10 @@ extension StudioLANTransport {
     var directLinkReady: Bool { false }
     var verifiedCertificateChain: [Data]? { nil }
     func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) { completion(false) }
+    // Never fall back to an unguarded or asynchronously queued command.
+    func sendConfirmedStop(_ json: Data, permit: StudioStopPublicationPermit, completion: @escaping @Sendable (Bool) -> Void) {
+        completion(false)
+    }
     func probe() {}
 }
 
@@ -424,6 +515,19 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
     func requestFullStatus(completion: @escaping @Sendable (StudioStatusRequestLimiter.Decision?) -> Void) {
         queue.async { [weak self] in completion(self?.sendReadQueries()) }
     }
+    func requestPrintStatus(_ read: StudioStatusRequestLimiter.PrintRead, serial: String) -> StudioStatusRequestLimiter.Decision {
+        let token = currentNotificationGeneration()
+        let decision = Self.fullRequestLimiter.requestForPrint(read, serial: serial)
+        if decision == .sent {
+            queue.async { [weak self] in
+                guard let self, self.generation == token, self.remoteAccess == nil,
+                      self.session?.phase == .subscribed, self.session?.serial == serial else { return }
+                self.publishReadQueries(serial: serial, skipBundledVersion: true)
+            }
+        }
+        return decision
+    }
+
     private func currentNotificationGeneration() -> UInt64 {
         chainLock.lock(); defer { chainLock.unlock() }; return notificationGeneration
     }
@@ -448,6 +552,15 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
     static let acknowledgedCommandsKey = "studio.mqtt.qos1"
 
     func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) {
+        enqueueCommand(json, permit: nil, completion: completion)
+    }
+
+    func sendConfirmedStop(_ json: Data, permit: StudioStopPublicationPermit, completion: @escaping @Sendable (Bool) -> Void) {
+        enqueueCommand(json, permit: permit, completion: completion)
+    }
+
+    private func enqueueCommand(_ json: Data, permit: StudioStopPublicationPermit?, completion: @escaping @Sendable (Bool) -> Void) {
+        let token = currentNotificationGeneration()
         queue.async { [weak self] in
             guard let self, self.session?.phase == .subscribed, let serial = self.session?.serial else {
                 completion(false); return
@@ -463,9 +576,22 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
             guard let packet = try? StudioMQTTCodec.appPrinterCommand(serial: serial, json: json, packetID: packetID) else {
                 completion(false); return
             }
-            if let packetID, let identity { self.unacknowledged[packetID] = (identity.sequence, Self.now) }
-            self.send(packet, generation: self.generation)
-            completion(self.connection != nil)
+            func publish() {
+                if let packetID, let identity { self.unacknowledged[packetID] = (identity.sequence, Self.now) }
+                self.send(packet, generation: self.generation)
+            }
+            if let permit {
+                // Check capacity outside the permit. A synchronous connection
+                // failure calls the event handler, which takes the same fence.
+                guard token == self.generation, self.connection != nil, identity?.route == "print.stop",
+                      identity?.sequence == permit.sequence, packet.count <= 64 * 1024 - self.pendingSendBytes else {
+                    completion(false); return
+                }
+                completion(permit.publish(serial: serial, codec: self.codec, publish))
+            } else {
+                publish()
+                completion(self.connection != nil)
+            }
         }
     }
 
@@ -595,16 +721,20 @@ final class StudioLANConnection: StudioLANTransport, @unchecked Sendable {
                 } catch { fail("Could not prepare a printer status request.") }
             }
         case .sent:
-            do {
-                let packets = try StudioMQTTCodec.readQueries(serial: serial, sequence: sequence)
-                sequence = sequence <= UInt64.max - 2 ? sequence + 2 : 0
-                for (index, packet) in packets.enumerated() {
-                    if skipBundledVersion && index == 1 { continue }
-                    send(packet, generation: generation)
-                }
-            } catch { fail("Could not prepare a printer status request.") }
+            publishReadQueries(serial: serial, skipBundledVersion: skipBundledVersion)
         }
         return decision
+    }
+
+    private func publishReadQueries(serial: String, skipBundledVersion: Bool) {
+        do {
+            let packets = try StudioMQTTCodec.readQueries(serial: serial, sequence: sequence)
+            sequence = sequence <= UInt64.max - 2 ? sequence + 2 : 0
+            for (index, packet) in packets.enumerated() {
+                if skipBundledVersion && index == 1 { continue }
+                send(packet, generation: generation)
+            }
+        } catch { fail("Could not prepare a printer status request.") }
     }
 
     private func send(_ bytes: Data, generation token: UInt64) {

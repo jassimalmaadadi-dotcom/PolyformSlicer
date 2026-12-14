@@ -17,6 +17,9 @@ SetCompressor /SOLID lzma
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\PolyformSlicerCompanion"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define RUN_VALUE "PolyformSlicerCompanion"
+!define SETUP_KEY "Software\PolyformSlicerCompanion\Setup"
+!define PENDING "ReplacingWith${CANDIDATE_BUILD}"
+!define BACKUP "$LOCALAPPDATA\Programs\.PolyformSlicerCompanion-rollback-$PreviousBuild.tmp"
 ; The prior build owns these historical paths. Its vault, uninstall key and
 ; login value remain compatible across the product-label correction.
 !define PREVIOUS_DESTINATION "$LOCALAPPDATA\Programs\PolyformSlicer Companion"
@@ -49,15 +52,19 @@ Var SetupFailure
 
 Var StageDir
 Var CompanionMutex
+Var RuntimeMutex
 Var PreviousInstall
 Var PreviousLauncher
 Var PreviousBuild
 Var RestoreStartup
+Var BackupDir
+Var ResumeBuild
 
-; The app holds this exact SID-scoped mutex from process startup. Holding it
-; blocks another launcher for this user session until Setup or uninstall exits.
+; Match the app's account-wide runtime lock, then its historical local
+; session mutex. This macro covers both Setup and uninstall.
 !macro CompanionLock Prefix
 Function ${Prefix}LockCompanion
+    IfFileExists "$LOCALAPPDATA\PolyformSlicer Companion\updates\transaction.json" running
     StrCpy $1 0
     StrCpy $3 0
     StrCpy $6 0
@@ -84,6 +91,15 @@ cleanup:
     StrCmp $1 0 +2
     System::Call 'kernel32::CloseHandle(p r1)'
     StrCmp $8 "" unavailable
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\PolyformSlicerCompanionRuntime-$8") p .r9'
+    StrCmp $9 0 unavailable
+    System::Call 'kernel32::WaitForSingleObject(p r9, i 0) i .r0'
+    StrCmp $0 0 runtimeAcquired
+    StrCmp $0 128 runtimeAcquired
+    System::Call 'kernel32::CloseHandle(p r9)'
+    StrCmp $0 258 running unavailable
+runtimeAcquired:
+    StrCpy $RuntimeMutex "$9"
     System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\PolyformSlicerCompanion-$8") p .r9'
     StrCmp $9 0 unavailable
     System::Call 'kernel32::WaitForSingleObject(p r9, i 0) i .r0'
@@ -93,6 +109,7 @@ cleanup:
     StrCmp $0 258 running unavailable
 acquired:
     StrCpy $CompanionMutex "$9"
+    IfFileExists "$LOCALAPPDATA\PolyformSlicer Companion\updates\transaction.json" running
     Return
 running:
     MessageBox MB_OK|MB_ICONINFORMATION "Companion is still running. Open it from the taskbar, choose Stop Companion and wait until it stops. Close its window, then try again." /SD IDOK
@@ -111,6 +128,15 @@ Function RequireEmptyDestination
     ClearErrors
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
     StrCpy $PreviousInstall ""
+    ; A repair needs the verifier shipped in this exact candidate. It runs
+    ; from a separate, freshly extracted stage before touching either tree.
+    ReadRegStr $ResumeBuild HKCU "${SETUP_KEY}" "${PENDING}"
+    StrCmp $ResumeBuild "" noResume
+    StrCmp $0 "$INSTDIR" 0 occupied
+    StrCpy $PreviousBuild "$ResumeBuild"
+    StrCpy $PreviousInstall "$INSTDIR"
+    Goto clear
+noResume:
     StrCmp $0 "" checkDestination
     StrCmp $0 "$INSTDIR" currentLocation
     StrCmp $0 "${PREVIOUS_DESTINATION}" 0 occupied
@@ -128,11 +154,19 @@ currentLocation:
     StrCmp $1 "v0.1 Beta (124.70)" supportedCurrentLocation
     StrCpy $PreviousBuild "124.71"
     StrCmp $1 "v0.1 Beta (124.71)" supportedCurrentLocation
-    ; Admit the published .73 payload only to a later build. The staged
+    ; Admit each published payload only to a later build. The staged
     ; verifier still checks both pinned hashes and every installed path.
 !if ${CANDIDATE_BUILD} > 12473
     StrCpy $PreviousBuild "124.73"
     StrCmp $1 "v0.1 Beta (124.73)" supportedCurrentLocation
+!endif
+!if ${CANDIDATE_BUILD} > 12474
+    StrCpy $PreviousBuild "124.74"
+    StrCmp $1 "v0.1 Beta (124.74)" supportedCurrentLocation
+!endif
+!if ${CANDIDATE_BUILD} > 12475
+    StrCpy $PreviousBuild "124.75"
+    StrCmp $1 "v0.1 Beta (124.75)" supportedCurrentLocation
 !endif
     Goto occupied
 supportedCurrentLocation:
@@ -192,8 +226,35 @@ Section "Install"
     WriteUninstaller "$StageDir\Uninstall.exe"
     IfErrors extractFailed
     SetOutPath "$LOCALAPPDATA\Programs"
-    ; Keep the staged app separate until the authenticated predecessor exits.
-    ; A restart after removal can resume from a clean install and keeps the vault.
+    ; Resume only authenticated leftovers from a previously committed Setup.
+    ReadRegStr $4 HKCU "${SETUP_KEY}" "CleanupBuild"
+    StrCmp $4 "" cleanupDone
+    StrCmp $4 "$ResumeBuild" cleanupDone
+    nsExec::ExecToStack '"$StageDir\runtime\python.exe" -I -B "$StageDir\controller\windows\verify_previous.py" --discard "$4" "$INSTDIR"'
+    Pop $0
+    Pop $1
+    StrCmp $0 0 0 cleanupDone
+    DeleteRegValue HKCU "${SETUP_KEY}" "CleanupBuild"
+cleanupDone:
+    StrCpy $BackupDir "${BACKUP}"
+    StrCmp $ResumeBuild "" noRecovery
+    nsExec::ExecToStack '"$StageDir\runtime\python.exe" -I -B "$StageDir\controller\windows\verify_previous.py" --resume "$ResumeBuild" "$INSTDIR"'
+    Pop $0
+    Pop $1
+    StrCmp $0 2 finishRecovery
+    StrCmp $0 0 0 previousFailed
+    DeleteRegValue HKCU "${SETUP_KEY}" "${PENDING}"
+    Call RequireEmptyDestination
+    Goto noRecovery
+finishRecovery:
+    ; This exact candidate was already moved into place. Discard only the
+    ; newly extracted duplicate stage, then complete the original transaction.
+    !insertmacro RemovePayload "$StageDir"
+    !insertmacro RemovePayloadDirectories "$StageDir"
+    Delete "$StageDir\Uninstall.exe"
+    RMDir "$StageDir"
+    Goto registerCurrent
+noRecovery:
     ReadRegDWORD $RestoreStartup HKCU "Software\PolyformSlicerCompanion\Setup" "RestoreStartup12471"
     StrCmp $PreviousInstall "" installStaged
     ; Verify the copy we will execute against the prior published installer.
@@ -204,6 +265,9 @@ Section "Install"
     Pop $0
     Pop $1
     StrCmp $0 0 0 previousFailed
+    ; Current-name installations keep their existing shortcut and login value.
+    ; Retain the complete old tree until the new registration is durable.
+    StrCmp $PreviousInstall "$INSTDIR" replaceCurrent
     StrCpy $RestoreStartup 0
     ReadRegStr $0 HKCU "${RUN_KEY}" "${RUN_VALUE}"
     StrCmp $0 '$\"$PreviousInstall\$PreviousLauncher$\" --startup' 0 +2
@@ -215,6 +279,8 @@ Section "Install"
     ; temp copy synchronously and let it remove only its registered files.
     System::Call 'kernel32::ReleaseMutex(p $CompanionMutex)'
     System::Call 'kernel32::CloseHandle(p $CompanionMutex)'
+    System::Call 'kernel32::ReleaseMutex(p $RuntimeMutex)'
+    System::Call 'kernel32::CloseHandle(p $RuntimeMutex)'
     ExecWait '"$PLUGINSDIR\previous-uninstall.exe" /S _?=$PreviousInstall' $0
     IfErrors previousFailed
     StrCmp $0 0 0 previousFailed
@@ -248,6 +314,49 @@ installStaged:
     DeleteRegKey /ifempty HKCU "Software\PolyformSlicerCompanion\Setup"
     Goto installed
 
+replaceCurrent:
+    IfFileExists "${SHORTCUT}" 0 previousFailed
+    ClearErrors
+    IfFileExists "$BackupDir" previousFailed
+    WriteRegStr HKCU "${SETUP_KEY}" "${PENDING}" "$PreviousBuild"
+    IfErrors previousFailed
+    System::Call 'advapi32::RegFlushKey(p 0x80000001) i .r0'
+    StrCmp $0 0 0 cancelCurrent
+    Rename "$INSTDIR" "$BackupDir"
+    IfErrors cancelCurrent
+    Rename "$StageDir" "$INSTDIR"
+    IfErrors restoreCurrent
+registerCurrent:
+    ClearErrors
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${RELEASE_LABEL}"
+    IfErrors restoreRegistration
+    WriteRegStr HKCU "${SETUP_KEY}" "CleanupBuild" "$PreviousBuild"
+    DeleteRegValue HKCU "${SETUP_KEY}" "${PENDING}"
+    ; Remove only a fully authenticated predecessor at the temporary path.
+    nsExec::ExecToStack '"$INSTDIR\runtime\python.exe" -I -B "$INSTDIR\controller\windows\verify_previous.py" --discard "$PreviousBuild" "$INSTDIR"'
+    Pop $0
+    Pop $1
+    StrCmp $0 0 0 cleanupDeferred
+    DeleteRegValue HKCU "${SETUP_KEY}" "CleanupBuild"
+    DeleteRegKey /ifempty HKCU "${SETUP_KEY}"
+    Goto installed
+cleanupDeferred:
+    MessageBox MB_OK|MB_ICONINFORMATION "Companion was updated. Windows kept the previous files in $BackupDir." /SD IDOK
+    Goto installed
+restoreRegistration:
+    ClearErrors
+    Rename "$INSTDIR" "$StageDir"
+    IfErrors restoreBlocked
+restoreCurrent:
+    ClearErrors
+    Rename "$BackupDir" "$INSTDIR"
+    IfErrors restoreBlocked
+cancelCurrent:
+    DeleteRegValue HKCU "${SETUP_KEY}" "${PENDING}"
+    Goto previousFailed
+restoreBlocked:
+    StrCpy $SetupFailure "Windows could not restore the previous Companion. Your previous files remain in $BackupDir. Your pairing data is unchanged."
+    Goto stageFailed
 previousFailed:
     StrCpy $SetupFailure "Setup could not verify or replace the previous app. Close Companion in every session and try the official update again. Your saved printers and pairing data remain in your account."
     Goto extractFailed

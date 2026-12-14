@@ -81,8 +81,7 @@ struct StudioPhoneRoot: View {
         .tint(StudioColor.accentText)
         .printAlertsDeniedNotice(alerts)
         .modifier(StudioUsageInvitation(
-            ready: tabs.tab == .printer && fileHandoff == nil && !showsUnavailablePrinter,
-            controller: controller, additionalCheck: { true }))
+            ready: tabs.tab == .printer && fileHandoff == nil && !showsUnavailablePrinter))
         .environment(\.studioPrinterFleet, fleet)
         .environment(\.studioSpools, spools)
         .environment(\.studioSpoolLedger, spoolLedger)
@@ -137,8 +136,9 @@ private struct StudioPhoneLifecycle: ViewModifier {
     @State private var returnedFromBackground = false
 
     private func bindConnectionAuthority() {
+        fleet.recoveryPrinter = connectionAuthority.lanPrinter
         connectionAuthority.bind(fleet.members.map { member in
-            (device: member.store, controller: member.first ? controller : homeController)
+            (device: member.store, controller: fleet.controller(for: member) ?? homeController)
         })
     }
 
@@ -146,7 +146,9 @@ private struct StudioPhoneLifecycle: ViewModifier {
         content
             .onAppear { bindConnectionAuthority() }
             .onDisappear { connectionAuthority.stop() }
-            .onChange(of: fleet.members.map(\.id)) { _, _ in
+            .onChange(of: fleet.members.flatMap { member in
+                [ObjectIdentifier(member.store), ObjectIdentifier(fleet.controller(for: member) ?? homeController)]
+            }) { _, _ in
                 bindConnectionAuthority()
                 alerts.bindOthers(fleet.members.map(\.store)); spoolLedger.bind(fleet.members.map(\.store))
             }
@@ -261,8 +263,8 @@ private struct StudioPhonePrinterTab: View {
         let device = member.store
         // The picked printer's loaded spools, for "≈640 g" where the printer reports nothing.
         StudioSpoolAmountsProvider(inventory: spools, printerSHA256: StudioSpoolPlace.printerSHA256(device)) {
-            StudioDeviceView(device: device, controller: member.first ? controller : homeController,
-                             openPrintConnectionSettings: {}, canSyncToProject: false, syncToProject: {}, backToPrepare: {},
+            StudioDeviceView(device: device, controller: fleet.controller(for: member) ?? homeController,
+                             openPrintConnectionSettings: {}, backToPrepare: {},
                              slotFilamentChoices: { await StudioPhoneFilamentPresets.choices(for: device.snapshot, slot: $0) },
                              alerts: alerts,
                              isWorkspaceActive: tabs.printerWorkspaceActivity(for: member.id, in: fleet),
@@ -295,7 +297,7 @@ private struct StudioPhoneFilesTab: View {
         let device = fleet.picked
         NavigationStack {
             ScrollView {
-                StudioStoragePage(device: device, controller: fleet.pickedMember.first ? controller : homeController,
+                StudioStoragePage(device: device, controller: fleet.controller(for: fleet.pickedMember) ?? homeController,
                                   openConnectionSetup: { [tabs] in tabs.tab = .printer; device.showsConnection = true },
                                   compact: true, requestedTab: $tabs.requestedFilesTab)
                     .padding(.horizontal, StudioSpace.x16).padding(.bottom, StudioSpace.x24)
@@ -351,7 +353,7 @@ private struct StudioPhoneSettingsPage: View {
                         Label {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Connection")
-                                Text(device.endpoint?.displayName ?? "Set up your printer")
+                                Text(device.endpoint?.displayName ?? "Add printer")
                                     .font(.subheadline).foregroundStyle(StudioColor.textSecondary)
                             }
                         } icon: { Image(systemName: "printer") }
@@ -381,7 +383,6 @@ private struct StudioPhoneSettingsPage: View {
                 } label: { StudioSpoolsSettingsLabel(inventory: spools) }
                     .accessibilityIdentifier("app.settings.spools")
             } header: { StudioFormHeader("Filament") }
-            StudioUsageSettingsSection()
             StudioUsageSharingSection()
             StudioFeedbackSection(printerCode: fleet.picked.statusIsFresh ? fleet.picked.snapshot?.printError : nil)
             Section {
@@ -697,7 +698,7 @@ private struct StudioPhoneEngineEvidence: View {
 /// Phone composition has no StudioModel/StudioView, but must install the same operation fences.
 /// All members are covered: Settings can open an unpicked printer or add a new one.
 @MainActor final class StudioPhoneConnectionAuthority: ObservableObject {
-    private let lanPrinter: StudioLANPrinter
+    fileprivate let lanPrinter: StudioLANPrinter
     private let storage: StudioStorageStore
     private var generation = UUID()
     private var active = false

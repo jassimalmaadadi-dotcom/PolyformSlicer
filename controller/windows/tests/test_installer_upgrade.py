@@ -21,6 +21,16 @@ class ReleaseIdentityTests(unittest.TestCase):
             "5460b1783b3fb9f512d96750ca001bf29709e1bd994c64fa68aa849edcdf29f7",
         ))
 
+        self.assertEqual(previous.PUBLISHED["124.74"], (
+            "905ded052f59b2bf27216980926fd454bfafc9a320e855f7940f40732a70704f",
+            "8854bb5a77e7213ca48b28288be45d6491e5fd2a6e207355a928fdba11d020d5",
+        ))
+        self.assertEqual(previous.PUBLISHED["124.75"], (
+            "82bea1cd3ca68d28dc5a8722227fe21a159bca2f1fa2b693f6db461f13a17942",
+            "ccfae04bc6d9ea4d8f0b74c9c08140dd3b15ed808862e22ecfcb64bc05e3ba93",
+        ))
+        self.assertNotIn(build.WINDOWS_BUILD, previous.PUBLISHED)
+
     def test_package_guide_and_ci_reference_the_same_release(self):
         version, display = build.windows_release_version()
         ci = (build.WINDOWS / "ci/verify-package.ps1").read_text(encoding="utf-8")
@@ -75,6 +85,15 @@ class PreviousInstallTests(unittest.TestCase):
             self.assertTrue(previous.verify("124.73", self.copy, self.manifest))
             self.app.write_bytes(b"altered")
             self.assertFalse(previous.verify("124.73", self.copy, self.manifest))
+
+    def test_74_upgrade_requires_exact_pair_and_refuses_reinstall_or_downgrade(self):
+        self.assertFalse(previous.verify("124.74", self.copy, self.manifest))
+        with mock.patch.dict(previous.PUBLISHED, {"124.74": previous.PUBLISHED["124.71"]}):
+            self.assertTrue(previous.verify("124.74", self.copy, self.manifest))
+            for build_id in (build.WINDOWS_BUILD, "124.76"):
+                self.assertFalse(previous.verify(build_id, self.copy, self.manifest))
+            self.app.write_bytes(b"altered")
+            self.assertFalse(previous.verify("124.74", self.copy, self.manifest))
 
     def test_rejects_modified_or_missing_program_files(self):
         self.app.write_bytes(b"changed")

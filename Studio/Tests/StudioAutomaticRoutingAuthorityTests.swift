@@ -58,6 +58,153 @@ import XCTest
         XCTAssertEqual(f.transport.commands, 0); XCTAssertEqual(f.controllerConstructions, 0)
     }
 
+    func testIPadWithSecondarySelectedKeepsThePrimaryPairingGuardUsable() throws {
+        let first = try Fixture()
+        defer { try? FileManager.default.removeItem(at: first.root) }
+        let id = UUID()
+        let roster = StudioPrinterRosterMemory(.init(slots: [
+            .init(id: id, name: "Second", host: "192.168.1.22", serial: "STUDIOTEST0002", reconnectAutomatically: false)
+        ], picked: id))
+        let fleet = StudioPrinterFleet(first: first.device, roster: roster) { endpoints, _ in
+            StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints,
+                makeTransport: { DeniedTransport() }, modelHistory: .fixture(session: UUID()))
+        }
+        fleet.firstController = first.controller
+        let picked = try XCTUnwrap(fleet.controller(for: fleet.pickedMember))
+        XCTAssertFalse(picked === first.controller)
+        XCTAssertFalse(first.controller.automaticRouteChangeAllowed())
+        let views = StudioAutomaticConnectionRouting.installWorkspacePredicates(device: fleet.picked,
+            controller: picked, fleet: fleet, lanPrinter: first.printer, storage: first.storage)
+        XCTAssertEqual(views.count, 2)
+        XCTAssertTrue(StudioSetupTransaction.isIdle(device: first.device, controller: first.controller))
+        XCTAssertTrue(StudioSetupTransaction.isIdle(device: fleet.picked, controller: picked))
+        XCTAssertEqual(first.controllerConstructions, 0)
+        XCTAssertEqual(first.transportConstructions, 0)
+    }
+
+    func testSecondDirectPrinterRefusalRetryAndRestore() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let first = StudioPrinterMemoryEndpoint(), codes = StudioPrinterMemoryCredentials()
+        let primary = StudioPrinterEndpoint(name: "P1S", host: "192.168.1.20", serial: "STUDIOTEST0001")
+        try first.saveSetup(primary, reconnect: true)
+        try codes.save("00000001", serial: primary.serial)
+        let roster = StudioPrinterRosterMemory(), transport = AuthorityGraceTransport()
+        func makeFleet() -> StudioPrinterFleet {
+            let device = StudioDeviceStore(credentials: codes, endpoints: first, makeTransport: { DeniedTransport() },
+                modelHistory: .fixture(session: UUID()))
+            return StudioPrinterFleet(first: device, roster: roster) { endpoints, _ in
+                StudioDeviceStore(credentials: codes, endpoints: endpoints, makeTransport: { transport },
+                    modelHistory: .fixture(session: UUID()))
+            }
+        }
+        let fleet = makeFleet()
+        fleet.firstController = f.controller
+        fleet.homeController = StudioControllerStore(credentials: StudioControllerMemoryCredentials(),
+            persistence: StudioControllerMemoryPersistence(), makeClient: { _, _ in throw StudioControllerError.unavailable })
+        // Reproduce the old unkeyed task. Only the original printer has an idle predicate.
+        StudioAutomaticConnectionRouting.installIdlePredicate(device: fleet.picked, controller: f.controller,
+            lanPrinter: f.printer, storage: f.storage)
+        let added = try XCTUnwrap(fleet.add())
+        let link = try XCTUnwrap(fleet.controller(for: added))
+        let serial = "STUDIOTEST0003"
+        func submit(_ target: String, host: String = "192.168.1.22") -> String? {
+            StudioConnectionSetup.submitPrinter(device: added.store, controller: link, name: "P2S", host: host,
+                serial: target, accessCode: "12345678", isListed: { fleet.holds(serial: $0, besides: added.id) })
+        }
+        XCTAssertEqual(submit(serial), "Finish the current printer operation before changing setup.")
+        XCTAssertNil(added.store.endpoint)
+        StudioAutomaticConnectionRouting.installWorkspacePredicates(device: added.store, controller: link,
+            fleet: fleet, lanPrinter: f.printer, storage: f.storage)
+        XCTAssertEqual(submit(" studiotest0001 "), "That printer is already in your list.")
+        XCTAssertEqual(submit(serial, host: "203.0.113.1"),
+            "Enter the printer's private or link-local IP address from its network settings.")
+        XCTAssertEqual(transport.connections, 0)
+        XCTAssertNil(submit(serial))
+        XCTAssertTrue(added.store.isBusy)
+        XCTAssertNotNil(submit(serial), "A second tap cannot start another session")
+        XCTAssertEqual(transport.connections, 1)
+        XCTAssertTrue(try roster.read().slots.isEmpty)
+        XCTAssertNil(try codes.read(serial: serial))
+        transport.fullReport(model: "N7")
+        for _ in 0..<200 where !added.store.statusIsFresh { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(added.store.statusIsFresh)
+        XCTAssertEqual(added.store.reportedSetupModel, "Bambu Lab P2S")
+        XCTAssertFalse(StudioConnectionSetup.cancelPrinterDraft(device: added.store), "A late tap cannot undo acceptance")
+        XCTAssertTrue(added.store.statusIsFresh)
+        fleet.settle()
+        let restored = makeFleet()
+        XCTAssertEqual(restored.printers.map { $0.store.endpoint?.serial }, [primary.serial, serial])
+        XCTAssertEqual(restored.printers.map { $0.store.savedAccessCodeAvailable }, [true, true])
+        XCTAssertEqual(try first.read(), primary)
+        XCTAssertEqual(try codes.read(serial: primary.serial), "00000001")
+        XCTAssertEqual(try codes.read(serial: serial), "12345678")
+        XCTAssertEqual(transport.commands, 0)
+        XCTAssertEqual(f.controllerConstructions, 0)
+    }
+
+    func testCancelInterruptedSecondPrinterStopsBackoffAndKeepsFirst() async throws {
+        let first = StudioPrinterMemoryEndpoint(), codes = StudioPrinterMemoryCredentials()
+        let primary = StudioPrinterEndpoint(name: "P1S", host: "192.168.1.20", serial: "STUDIOTEST0001")
+        try first.saveSetup(primary, reconnect: true)
+        try codes.save("00000001", serial: primary.serial)
+        let original = StudioDeviceStore(credentials: codes, endpoints: first, makeTransport: { DeniedTransport() },
+            modelHistory: .fixture(session: UUID()))
+        let roster = StudioPrinterRosterMemory(), transport = DeniedTransport()
+        var now: TimeInterval = 100, attempts = 0
+        let fleet = StudioPrinterFleet(first: original, roster: roster) { endpoints, _ in
+            StudioDeviceStore(credentials: codes, endpoints: endpoints, makeTransport: {
+                attempts += 1; return transport
+            }, uptime: { now }, modelHistory: .fixture(session: UUID()))
+        }
+        let draft = try XCTUnwrap(fleet.add()).store
+        XCTAssertTrue(draft.connect(name: "P2S", host: "192.168.1.22", serial: "STUDIOTEST0003",
+                                    accessCode: "12345677", remember: true))
+        transport.interrupt()
+        for _ in 0..<200 where draft.phase != .reconnecting { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(draft.phase, .reconnecting)
+        XCTAssertTrue(draft.isBusy)
+        XCTAssertTrue(StudioConnectionSetup.cancelPrinterDraft(device: draft))
+        now += 60
+        draft.checkFreshness()
+        XCTAssertEqual(draft.phase, .disconnected)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(transport.commands, 0)
+        fleet.settle()
+        XCTAssertEqual(fleet.members.count, 1)
+        XCTAssertTrue(fleet.picked === original)
+        XCTAssertEqual(try first.read(), primary)
+        XCTAssertEqual(try first.automaticReconnectPreference(serial: primary.serial), true)
+        XCTAssertEqual(try codes.read(serial: primary.serial), "00000001")
+        XCTAssertNil(try codes.read(serial: "STUDIOTEST0003"))
+        XCTAssertTrue(try roster.read().slots.isEmpty)
+    }
+
+    func testLateCancelAfterBatchedSubscriptionAndInterruptionKeepsAutomaticReconnect() async throws {
+        let slot = StudioPrinterRosterSlot(id: UUID(), roster: StudioPrinterRosterMemory())
+        let codes = StudioPrinterMemoryCredentials(), transport = DeniedTransport()
+        let serial = "STUDIOTEST0003"
+        var now: TimeInterval = 100, attempts = 0
+        let device = StudioDeviceStore(credentials: codes, endpoints: slot, makeTransport: {
+            attempts += 1; return transport
+        }, uptime: { now }, modelHistory: .fixture(session: UUID()))
+        XCTAssertTrue(device.connect(name: "P2S", host: "192.168.1.22", serial: serial,
+                                     accessCode: "12345678", remember: true))
+        transport.subscribeThenInterrupt()
+        for _ in 0..<200 where device.phase != .reconnecting { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(device.phase, .reconnecting)
+        XCTAssertEqual(try slot.read()?.serial, serial)
+        XCTAssertTrue(device.savedAccessCodeAvailable)
+        XCTAssertFalse(StudioConnectionSetup.cancelPrinterDraft(device: device))
+        XCTAssertEqual(device.phase, .reconnecting)
+        XCTAssertEqual(try slot.automaticReconnectPreference(serial: serial), true)
+        XCTAssertEqual(try codes.read(serial: serial), "12345678")
+        now += 60
+        device.checkFreshness()
+        XCTAssertEqual(attempts, 2, "The accepted subscription must still recover")
+        XCTAssertEqual(transport.commands, 0)
+    }
+
     func testConnectingDeviceStillBlocksSetupWithInstalledProof() throws {
         let f = try Fixture()
         StudioAutomaticConnectionRouting.installIdlePredicate(device: f.device, controller: f.controller, lanPrinter: f.printer, storage: f.storage)
@@ -176,8 +323,18 @@ import XCTest
 
 private final class DeniedTransport: StudioLANTransport, @unchecked Sendable {
     var commands = 0
-    func connect(host: String, serial: String, accessCode: String, event: @escaping @Sendable (StudioLANEvent) -> Void) { event(.connecting) }
-    func disconnect() {}
+    private var callback: (@Sendable (StudioLANEvent) -> Void)?
+    func connect(host: String, serial: String, accessCode: String, event: @escaping @Sendable (StudioLANEvent) -> Void) {
+        callback = event; event(.connecting)
+    }
+    func interrupt() { callback?(.interrupted("The printer could not be reached.")) }
+    func subscribeThenInterrupt() {
+        StudioLANReadGroup.perform {
+            callback?(.subscribed)
+            interrupt()
+        }
+    }
+    func disconnect() { callback = nil }
     func requestFullStatus() {}
     func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) { commands += 1; completion(false) }
 }

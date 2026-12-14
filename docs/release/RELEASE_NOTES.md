@@ -1,5 +1,50 @@
 # Polyform Slicer release notes
 
+## Polyform Slicer 1.1.4 (124.79)
+
+- Connect another printer on the local network and see what to do if setup is interrupted. Print review keeps verified AMS details through partial updates and lets you retry a missing report.
+- In Prepare, use **Sync to** to restore the connected printer, nozzle and filaments after changing a printer preset. Slice again to use the new setup.
+- Follow prints on iPhone or iPad. The camera view and paused print controls include fixes for supported printers. Slicer still checks the current job before stopping a print.
+- A one-time message explains when to use Companion. Direct LAN and offline USB export work without it. For remote access, install Mac 31 or later or Windows 124.76 or later using Setup. With automatic updates enabled, Companion can update while idle.
+- One optional sharing switch replaces the separate local usage setting. Local measurement alone never enables sharing.
+
+Release tag `v1.1.4-beta.12479` · [Matching source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-beta.12479/Polyform-Slicer-iOS-1.1.4-124.79-source.tar.gz) · [Companion downloads](https://polyform.qa/slicer#companion)
+
+## Polyform Slicer 1.1.4 (124.78) · Private TestFlight beta
+
+- If you select a different printer preset, open the Printer panel in Prepare and tap **Sync to** followed by the connected printer’s name. Slicer reapplies the reported printer, nozzle and filament setup. Slice again before sending the updated project.
+- The Companion reminder can now appear on an idle Prepare screen after you open a project on iPad. It waits while a print, import or setup is in progress.
+- If you use Companion, look for Mac 31 or later or Windows 124.76 or later using Setup. With automatic updates enabled, Companion updates itself while idle. Your existing pairing stays in place.
+
+Release tag `v1.1.4-beta.12478` is reserved for the matching source at `https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-beta.12478/Polyform-Slicer-iOS-1.1.4-124.78-source.tar.gz`. Use **License and credits** to save or share the source bundled with this beta. The public release is unchanged.
+
+## Polyform Slicer 1.1.4 (124.77) · Private TestFlight beta
+
+- If you already use Companion, Slicer now gives you one reminder to update to Mac 31 or later or Windows 124.76 or later using Setup. Once installed, Companion updates while idle when automatic updates are enabled. You can keep your existing pairing.
+- On iPad and iPhone you can now stop a paused H2C job when the printer reports a valid task number and a zero job number. Stop still asks for confirmation. You do not need to resume first.
+- If Slicer cannot identify a print, you can request a fresh status check. Checking never sends Stop. Switching printers or jobs cancels an outstanding confirmation.
+- The app checks the printer’s reply and the result for the same task before showing a confirmed stop.
+
+Release tag `v1.1.4-beta.12477` is reserved for the matching source at `https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-beta.12477/Polyform-Slicer-iOS-1.1.4-124.77-source.tar.gz`. Use **License and credits** to save or share the source bundled with this beta. The public release is unchanged.
+
+## Polyform Slicer 1.1.4 (124.76) · Private TestFlight beta
+
+Release tag `v1.1.4-beta.12476` is reserved. This is an internal test build. Use **License and credits** in the app to save or share the matching source archive. The future public location is `https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-beta.12476/Polyform-Slicer-iOS-1.1.4-124.76-source.tar.gz`. Public downloads still refer to the earlier release.
+
+- iPhone and iPad can now show a one-time reminder when an older paired Companion needs a manual upgrade. It waits until the signed update and matching installer are available and the printer is idle. Direct connections and offline exports work without Companion.
+- Choose **Get Companion** for instructions or **Later** to dismiss the reminder. The download link remains in Settings. Keep your original Mac app while opening the numbered updater. On Windows, use Setup under the same account.
+- On iPad, Prepare and Preview use a slimmer project panel. Expand it in Prepare if you need more room. The panel adapts to larger text and keeps all the H2C hotends accessible.
+
+## Polyform Slicer 1.1.4 (124.75) · Private TestFlight beta
+
+Release tag `v1.1.4-beta.12475` is reserved. This is an internal test build. Use **License and credits** in the app to save or share the matching source archive. The future public location is `https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-beta.12475/Polyform-Slicer-iOS-1.1.4-124.75-source.tar.gz`. Public downloads still refer to the earlier release.
+
+- On iPad, select a printer in **Printers**. Slicer applies verified printer, nozzle, filament and color settings automatically. Check an existing project and try Undo. See [choosing colors and managing printers](../PRINTERS.md).
+- Check that your saved printer reconnects. A new printer needs separate permission for files and printing. Existing mobile pairings should survive an update. The matching desktop betas are Mac 30 and Windows 124.75.
+- On Device, check for a moving picture before opening full screen. Expand, zoom and return twice. Try the connection you normally use when away.
+- An H2C hotend check now has a deadline and a retry option. Review your slot and nozzle before sending a job. A successful upload alone cannot confirm a print start.
+- The analytics invitation appears on the first available launch screen. **Not Now** defers the choice until the next update. **Share Analytics** keeps your choice across updates. To stop sharing, turn off the one switch in Settings on iPad or Tools on iPhone. See the [privacy policy](../../PRIVACY.md).
+
 ## Polyform Slicer 1.1.3 (124.74)
 
 Release tag `v1.1.3-beta.12474` · [iPad and iPhone source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-beta.12474/Polyform-Slicer-iOS-1.1.3-124.74-source.tar.gz) · [Companion downloads, corresponding sources and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.3-companion.12474)

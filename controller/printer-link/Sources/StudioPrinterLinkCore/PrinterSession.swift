@@ -115,6 +115,7 @@ final class PrinterSession {
     private var commandSequence: UInt64
     private var querySequence: UInt64 = 0
     private var a1VersionSequence: String?
+    private var h2cVersionSequence: String?
 
     static let connectionSeconds = 25.0
     static let authenticationSeconds = 15.0
@@ -173,6 +174,18 @@ final class PrinterSession {
         a1VersionSequence = String(querySequence)
         querySequence += 1
         report.requestA1Version()
+        send(packet)
+        return phase == .subscribed
+    }
+
+    /// Use a nonzero per-session request ID, never an uncorrelated version broadcast.
+    func requestH2CVersion() -> Bool {
+        let sequence = nextSequence()
+        guard phase == .subscribed, let id = UInt64(sequence),
+              let packet = try? StudioMQTTCodec.versionReadQuery(serial: serial, sequence: id),
+              packet.count <= 64 * 1024 - pendingBytes else { return false }
+        h2cVersionSequence = sequence
+        report.requestH2CVersion()
         send(packet)
         return phase == .subscribed
     }
@@ -287,6 +300,19 @@ final class PrinterSession {
 
     private func message(_ data: Data, at receipt: Double) {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if let info = object["info"] as? [String: Any], info["command"] as? String == "get_version" {
+            let sequence = info["sequence_id"] as? String ?? LinkJSON.int(info["sequence_id"]).map(String.init)
+            let correlated = h2cVersionSequence != nil && sequence == h2cVersionSequence
+            report.observeH2CVersion(info, correlated: correlated, at: receipt)
+            if correlated {
+                h2cVersionSequence = nil
+                // Demand a separate, subsequent full status even if an old
+                // one was queued while the version request was in flight.
+                guard object["print"] == nil, report.h2cVersion != nil,
+                      requestStatus() else { return close("printer_identity_unavailable") }
+                return
+            }
+        }
         if let expected = a1VersionSequence, let info = object["info"] as? [String: Any],
            info["command"] as? String == "get_version",
            (info["sequence_id"] as? String ?? LinkJSON.int(info["sequence_id"]).map(String.init)) == expected {

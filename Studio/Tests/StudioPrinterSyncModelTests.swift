@@ -128,6 +128,135 @@ final class StudioPrinterSyncModelTests: XCTestCase {
             device.disconnect()
         }
     }
+    func testImportedFilamentOverridesRequireCompleteNativeRowsAndExcludeHistoricalDefaults() throws {
+        let key = "nozzle_temperature"
+        let definition = StudioSettingDefinition(key: key, type: "ints", label: "Temperature",
+            category: "Filament", description: "", unit: "°C", minimum: nil, maximum: nil, mode: "simple",
+            enumChoices: [], readonly: false, nullable: false, multiline: false, aliases: [],
+            presetScopes: ["filament"], perMaterial: true)
+        let first = StudioPresetEdits.Edit(key: key, title: "Temperature", filament: 0, yours: "223", preset: "200")
+        let second = StudioPresetEdits.Edit(key: key, title: "Temperature", filament: 1, yours: "244", preset: "215")
+        func check(_ rows: [StudioPresetEdits.Edit], current: String = "223,244",
+                   merged: String? = "223,244") throws -> StudioPresetEdits {
+            var comparison = StudioPresetEdits()
+            comparison.edits = rows
+            comparison.keep[key] = merged
+            return try comparison.checkedImport(authored: [[], [key], [], []],
+                source: ["A", "B"], target: ["C", "D"], values: [key: current], definitions: [definition])
+        }
+        let checked = try check([first, second])
+        XCTAssertEqual(checked.edits, [first])
+        XCTAssertEqual(checked.keep[key], "223,215", "Only the first row was authored. The second must take its target default.")
+        XCTAssertThrowsError(try check([], current: "223,230,244,250", merged: nil))
+        XCTAssertThrowsError(try check([first, second], current: "223,230,244,250"))
+        XCTAssertThrowsError(try check([second]), "An absent tuned row is never evidence that nothing would be lost")
+        XCTAssertThrowsError(try check([first]), "The other row needs a proven destination value")
+        XCTAssertThrowsError(try check([first, second], merged: "223"))
+        XCTAssertThrowsError(try check([first, first]))
+        XCTAssertThrowsError(try check([first, second], merged: "230,244"))
+    }
+
+    @MainActor func testOriginalP2SLampAutomaticallyAdoptsMixedH2CAndUndoesAllPlates() async throws {
+        #if targetEnvironment(simulator)
+        guard let fixture = ProcessInfo.processInfo.environment["STUDIO_TEST_P2S_PROJECT"] else {
+            throw XCTSkip("The import regression runner supplies the original P2S lamp.")
+        }
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("lamp-automatic"))
+        await model.start()
+        let h2c = model.effectiveSettings
+        XCTAssertEqual(model.selection.printer, "Bambu Lab H2C 0.4 nozzle")
+        let transport = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        let device = await syncDevice(transport, clock: clock, report: StudioDeviceUIFixture.syncMixedNozzles)
+        defer { device.disconnect() }
+        model.bindGroupingDevice(device)
+        model.printerSync.bind(model: model, device: device, fleet: nil)
+        let opened = await model.open(url: URL(fileURLWithPath: fixture))
+        XCTAssertTrue(opened.didOpen, model.error ?? "")
+        let original = model.selection
+        XCTAssertTrue(original.printer.contains("P2S"))
+        let colors = model.effectiveSettings["filament_colour"], paint = model.colourPaintToken
+        let ids = model.objects.map(\.id), plates = model.plateLayout.plates.map(\.members)
+        let objectSettings = model.objects.map(\.ownSettings)
+        let overrides = model.presetDifference
+        // These are the owner's changes in the original archive's process
+        // group. Other source/stock differences belong to historical defaults.
+        let process = ["sparse_infill_density", "skeleton_infill_density", "skin_infill_density"]
+        let saved = model.effectiveSettings.filter { process.contains($0.key) }
+        XCTAssertEqual(saved.count, process.count)
+        let machineCommands = overrides.printer.keys.filter { $0.contains("gcode") }
+        XCTAssertTrue(machineCommands.contains("machine_start_gcode"))
+        let originalStart = try XCTUnwrap(model.effectiveSettings["machine_start_gcode"])
+        XCTAssertTrue(originalStart != h2c["machine_start_gcode"])
+        let mode = String(describing: original.filamentMapMode)
+        let usage = await model.printerSyncPartFilaments()
+        let inputs = try StudioPrinterSyncAction.automaticInventory(model: model, device: device)
+        XCTAssertEqual(inputs.hardware.model, "Bambu Lab H2C")
+        XCTAssertGreaterThan(StudioPrinterSyncAction.sizes(inputs.hardware).count, 1)
+        for _ in 0..<600 {
+            if case .synced = model.printerSync.state { break }
+            if case .blocked = model.printerSync.state { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard case .synced = model.printerSync.state, model.selection.printer == "Bambu Lab H2C 0.4 nozzle" else {
+            let diagnostic = "state=\(model.printerSync.state), eligible=\(model.canAutomaticallySyncPrinter), " +
+                "plates=\(plates.count), materials=\(original.filaments.count), used=\(usage?.sorted() ?? []), mode=\(mode), " +
+                "printerOverrides=\(overrides.printer.keys), processOverrides=\(process), " +
+                "filamentOverrides=\(overrides.filaments.map(\.keys)), repair=\(model.routingState.globalRequiresRepair)"
+            return XCTFail("Automatic H2C conversion did not finish. " + diagnostic)
+        }
+        XCTAssertEqual(model.objects.map(\.id), ids)
+        XCTAssertEqual(model.plateLayout.plates.map(\.members), plates)
+        XCTAssertEqual(model.colourPaintToken, paint)
+        XCTAssertEqual(model.objects.map(\.ownSettings), objectSettings)
+        for (key, value) in saved { XCTAssertEqual(model.effectiveSettings[key], value, "Override lost: " + key) }
+        for key in machineCommands {
+            XCTAssertTrue(model.effectiveSettings[key] == h2c[key], "Expected the H2C stock setting for " + key)
+        }
+        await model.undo()
+        XCTAssertTrue(model.effectiveSettings["machine_start_gcode"] == originalStart)
+        XCTAssertEqual(model.selection, original)
+        XCTAssertEqual(model.effectiveSettings["filament_colour"], colors)
+        XCTAssertEqual(model.plateLayout.plates.map(\.members), plates)
+        clock.advance(1)
+        transport.emit(.message(StudioDeviceUIFixture.syncMixedNozzles))
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(model.selection, original)
+        XCTAssertTrue(transport.commands.isEmpty)
+        #else
+        throw XCTSkip("The mixed-nozzle import fixture is simulator-only.")
+        #endif
+    }
+
+    @MainActor func testOriginalP2SLampLaterPrinterTuningAndUndoRetireImportedDefaults() async throws {
+        guard let fixture = ProcessInfo.processInfo.environment["STUDIO_TEST_P2S_PROJECT"] else {
+            throw XCTSkip("The import regression runner supplies the original P2S lamp.")
+        }
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("lamp-tuned"))
+        await model.start()
+        let target = model.selection
+        let opened = await model.open(url: URL(fileURLWithPath: fixture))
+        XCTAssertTrue(opened.didOpen)
+        XCTAssertTrue(model.selection.printer.contains("P2S"))
+        let original = try XCTUnwrap(model.effectiveSettings["retraction_length"])
+        let edited = original.split(separator: ",").map { _ in "1.13" }.joined(separator: ",")
+        let applied = await model.updateSettings(["retraction_length": edited])
+        if case .notApplied(let message) = applied { return XCTFail(message) }
+        XCTAssertEqual(model.effectiveSettings["retraction_length"], edited)
+        func expectRefusal() async {
+            do {
+                _ = try await model.checkedPrinterPresetEdits(for: target)
+                XCTFail("A historical import must never authorize a later edit or its undo")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("custom printer settings"), error.localizedDescription)
+            }
+        }
+        await expectRefusal()
+        await model.undo()
+        XCTAssertEqual(model.effectiveSettings["retraction_length"], original)
+        await expectRefusal()
+        XCTAssertTrue(model.selection.printer.contains("P2S"))
+    }
+
     @MainActor func testP2SProjectAdoptsH2CWithFreshNozzlesAndStaleAMS() async throws {
         let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("printer-sync-stale-ams"))
         await model.start()
@@ -298,6 +427,585 @@ final class StudioPrinterSyncModelTests: XCTestCase {
         XCTAssertTrue(text.contains("nozzle")); XCTAssertFalse(text.contains("No filaments"))
         XCTAssertEqual(model.selection, before); XCTAssertEqual(model.effectiveSettings["filament_colour"], colours)
         XCTAssertTrue(transport.commands.isEmpty)
+    }
+
+    @MainActor private func waitForSync(_ model: StudioModel, file: StaticString = #filePath, line: UInt = #line,
+                                        until ready: () -> Bool) async {
+        for _ in 0..<240 {
+            if ready() { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Sync did not settle: \(model.printerSync.state), \(model.error ?? "no model error")", file: file, line: line)
+    }
+
+    private func a1Report(ams: Bool = true) -> Data {
+        // Deliberately report tray 1 first. A fresh plate seeds by physical slot.
+        let spools = ams ? """
+        ,"ams":{"ams_exist_bits":"1","tray_exist_bits":"3","ams":[{"id":"0","tray":[
+        {"id":"1","tray_info_idx":"GFA00","tray_type":"PLA","tray_color":"D90022FF"},
+        {"id":"0","tray_info_idx":"GFA00","tray_type":"PLA","tray_color":"218959FF"}]}]}
+        """ : ""
+        return Data("""
+        {"print":{"command":"push_status","msg":0,"printer_type":"N1","gcode_state":"IDLE",
+        "nozzle_diameter":"0.4","nozzle_type":"hardened_steel"\(spools)}}
+        """.utf8)
+    }
+
+    @MainActor private func syncDevice(_ transport: ImportedProjectSyncTransport, clock: SyncOriginClock,
+                                       report: Data, index: Int = 1) async -> StudioDeviceStore {
+        let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+            makeTransport: { transport }, uptime: { clock.value }, date: { clock.date },
+            receiptClock: { .init(receivedAt: clock.date, receivedUptime: clock.value) }, modelHistory: .fixture(session: UUID()))
+        XCTAssertTrue(device.connect(name: "Offline printer", host: "192.168.1.2\(index)", serial: "STUDIOTEST000\(index)",
+                                     accessCode: "synthetic-code", remember: false))
+        transport.emit(.subscribed)
+        transport.emit(.message(report))
+        for _ in 0..<20 { await Task.yield() }
+        return device
+    }
+
+    /// Same process, material and routing transition as the preset browser.
+    @MainActor private func chooseVirtualA1(_ model: StudioModel) async throws {
+        let previous = model.catalog, current = model.selection
+        let name = "Bambu Lab A1 0.4 nozzle"
+        let first = await model.choices(printer: name, process: current.process)
+        let process = StudioProfileChoice.process(for: name, current: current.process, previous: previous,
+                                                  choices: try XCTUnwrap(first))
+        let refreshed = await model.choices(printer: name, process: process)
+        let choices = try XCTUnwrap(refreshed)
+        let printer = try XCTUnwrap(choices.printers.first { $0.name == name })
+        var draft = current
+        draft.printer = name
+        draft.process = process
+        draft.filaments = StudioProfileChoice.materials(current.filaments, previous: previous, choices: choices)
+        draft.nozzleConfiguration = StudioProfileChoice.defaultNozzles(for: printer)
+        draft.nozzleVolumeTypes = StudioProfileChoice.defaultNozzleModes(for: printer)
+        draft = StudioProfileChoice.adaptingRoutes(draft, previousPrinter: previous.printers.first { $0.name == current.printer },
+                                                   printer: printer, choices: choices)
+        let changed = await model.selectProfiles(draft, expectedRevision: model.profileRevision)
+        XCTAssertTrue(changed, model.error ?? "")
+        await waitForSync(model) { if case .paused = model.printerSync.state { return model.printerSync.canSyncNow }; return false }
+        XCTAssertEqual(model.selection.printer, name)
+    }
+
+    @MainActor func testSyncNowRestoresH2CFromVirtualA1AndUndoStaysPaused() async throws {
+        var edits = 0
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("restore-h2c"),
+                                responseInterceptor: { request, result in
+            if request["command"] as? String == "profiles" { edits += 1 }
+            return result
+        })
+        await model.start()
+        let transport = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        let report = Data(StudioDeviceUIFixture.sync.utf8)
+        let device = await syncDevice(transport, clock: clock, report: report)
+        defer { device.disconnect() }
+        let fleet = StudioPrinterFleet(first: device, roster: StudioPrinterRosterMemory()) { _, _ in device }
+        let picked = fleet.pickedID
+        model.bindGroupingDevice(device)
+        model.printerSync.bind(model: model, device: device, fleet: fleet)
+        await waitForSync(model) { model.currentSyncedFilamentSlot(0, device: device) != nil }
+        let original = model.selection
+        await model.addShape(.cube, size: 5)
+        try await chooseVirtualA1(model)
+        let virtual = model.selection
+        XCTAssertNil(model.currentSyncedFilamentSlot(0, device: device))
+        clock.advance(1)
+        transport.emit(.message(report))
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(model.selection, virtual)
+        XCTAssertEqual(model.printerSync.restoreTarget(for: device), "Bambu Lab H2C")
+        let prepared = await model.prepareControllerPackage()
+        let package = try XCTUnwrap(prepared, model.error ?? "")
+        XCTAssertTrue(model.hasCurrentPrintPackage && model.canExportGcode)
+        XCTAssertNotNil(model.completedRouting)
+        let before = edits
+        XCTAssertTrue(model.printerSync.syncNow(for: device))
+        XCTAssertFalse(model.printerSync.syncNow(for: device))
+        await waitForSync(model) { if case .synced = model.printerSync.state { return true }; return false }
+        XCTAssertFalse(model.printerSync.syncNow(for: device))
+        XCTAssertEqual(edits, before + 1)
+        XCTAssertEqual(fleet.pickedID, picked)
+        XCTAssertEqual(model.selection.printer, "Bambu Lab H2C 0.4 nozzle")
+        XCTAssertEqual(model.selection.nozzleConfiguration, [[.init(volumeType: 0, count: 1)], [.init(volumeType: 0, count: 2)]])
+        XCTAssertEqual(model.selection.nozzleVolumeTypes, [0, 0])
+        XCTAssertEqual(model.selection.filaments, original.filaments)
+        XCTAssertEqual(model.selection.filamentMap, [2])
+        XCTAssertEqual(model.effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode), ["#218959"])
+        let slot = try XCTUnwrap(model.currentSyncedFilamentSlot(0, device: device))
+        XCTAssertEqual(slot.id, "0:0")
+        XCTAssertEqual(slot.physicalExtruderID, 0)
+        XCTAssertEqual(slot.filamentID, "GFA00")
+        XCTAssertFalse(model.hasCurrentPrintPackage || model.canExportGcode)
+        XCTAssertNil(model.completedRouting)
+        XCTAssertNil(model.verifiedPackageRouting(package, plate: 0))
+        XCTAssertNotNil(model.printPreparationProblem(package, plate: 0))
+        await model.undo()
+        clock.advance(1)
+        transport.emit(.message(report))
+        await waitForSync(model) { model.printerSync.restoreTarget(for: device) != nil }
+        XCTAssertEqual(model.selection, virtual)
+        XCTAssertEqual(edits, before + 1)
+        XCTAssertTrue(transport.commands.isEmpty)
+    }
+
+    @MainActor func testSyncNowKeepsCustomColorThroughUndoAndSecondRestore() async throws {
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("restore-custom-color"))
+        await model.start()
+        let transport = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        let device = await syncDevice(transport, clock: clock, report: Data(StudioDeviceUIFixture.sync.utf8))
+        defer { device.disconnect() }
+        let sync = model.printerSync
+        model.bindGroupingDevice(device)
+        sync.bind(model: model, device: device, fleet: nil)
+        await waitForSync(model) { model.automaticPrinterOrigin?.slots.count == 1 }
+        try await chooseVirtualA1(model)
+        let virtual = model.selection
+        let customized = await model.selectProfiles(virtual, materialColors: ["#123456"])
+        XCTAssertTrue(customized, model.error ?? "")
+        for attempt in 1...3 {
+            await waitForSync(model) { sync.canSyncNow && sync.restoreTarget(for: device) != nil }
+            XCTAssertEqual(model.selection, virtual)
+            XCTAssertTrue(sync.syncNow(for: device))
+            await waitForSync(model) { if case .synced = sync.state { return true }; return false }
+            XCTAssertEqual(model.selection.printer, "Bambu Lab H2C 0.4 nozzle")
+            XCTAssertEqual(model.effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode),
+                           [attempt == 3 ? "#654321" : "#123456"])
+            XCTAssertNil(model.currentSyncedFilamentSlot(0, device: device))
+            if attempt < 3 {
+                await model.undo()
+                XCTAssertNil(model.automaticPrinterOrigin)
+                XCTAssertNil(model.currentSyncedFilamentSlot(0, device: device))
+                if attempt == 2 {
+                    let edited = await model.selectProfiles(virtual, materialColors: ["#654321"], editedFilamentColorIndex: 0)
+                    XCTAssertTrue(edited, model.error ?? "")
+                }
+            }
+        }
+        XCTAssertTrue(transport.commands.isEmpty)
+    }
+
+    @MainActor func testSyncNowProtectsLocalBedOnChangedReportAndAutomaticSyncResumesWhenCleared() async throws {
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("restore-bed"))
+        await model.start()
+        let transport = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        let device = await syncDevice(transport, clock: clock, report: Data(StudioDeviceUIFixture.sync.utf8))
+        defer { device.disconnect() }
+        let sync = model.printerSync
+        model.bindGroupingDevice(device)
+        sync.bind(model: model, device: device, fleet: nil)
+        await waitForSync(model) { model.automaticPrinterOrigin?.slots.count == 1 }
+        try await chooseVirtualA1(model)
+        var local = StudioPlateSettings()
+        local.bedType = "Cool Plate"
+        await model.applyPlateSettings(0, local)
+        let revision = model.profileRevision
+        XCTAssertTrue(sync.syncNow(for: device))
+        await waitForSync(model) { if case .blocked = sync.state { return true }; return false }
+        clock.advance(1)
+        transport.emit(.message(Data(StudioDeviceUIFixture.sync.replacingOccurrences(of: "218959FF", with: "ABCDEFFF").utf8)))
+        await waitForSync(model) {
+            let inputs = try? StudioPrinterSyncAction.automaticInventory(model: model, device: device)
+            return inputs?.spools?.slots.first?.color.uppercased().contains("ABCDEF") == true
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(model.profileRevision, revision)
+        XCTAssertEqual(model.activePlate.settings.bedType, "Cool Plate")
+        XCTAssertEqual(model.selection.printer, "Bambu Lab A1 0.4 nozzle")
+        await model.applyPlateSettings(0, StudioPlateSettings())
+        await waitForSync(model) { if case .synced = sync.state { return true }; return false }
+        XCTAssertNil(model.activePlate.settings.bedType)
+        XCTAssertEqual(model.selection.printer, "Bambu Lab H2C 0.4 nozzle")
+        XCTAssertTrue(transport.commands.isEmpty)
+    }
+
+    @MainActor func testSyncNowRejectsLocalPlateAndSavedFilamentWithoutAutomaticRetry() async throws {
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("restore-conflicts"))
+        await model.start()
+        let transport = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        let report = Data(StudioDeviceUIFixture.sync.utf8)
+        let device = await syncDevice(transport, clock: clock, report: report)
+        defer { device.disconnect() }
+        let sync = model.printerSync
+        model.bindGroupingDevice(device)
+        sync.bind(model: model, device: device, fleet: nil)
+        await waitForSync(model) { model.automaticPrinterOrigin?.slots.count == 1 }
+        try await chooseVirtualA1(model)
+        var local = StudioPlateSettings()
+        local.bedType = "Cool Plate"
+        let applied = await model.applyPlateSettings(0, local)
+        XCTAssertNotNil(applied, model.error ?? "")
+        let revision = model.profileRevision
+        XCTAssertTrue(sync.syncNow(for: device))
+        await waitForSync(model) { if case .blocked = sync.state { return true }; return false }
+        guard case .blocked(let notice) = sync.state else { return XCTFail("Missing plate conflict") }
+        XCTAssertTrue(notice.contains("Cool Plate") && notice.contains("Plate 1"), notice)
+        XCTAssertEqual(model.profileRevision, revision)
+        XCTAssertEqual(model.activePlate.settings.bedType, local.bedType)
+        await model.applyPlateSettings(0, StudioPlateSettings())
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(model.selection.printer, "Bambu Lab A1 0.4 nozzle")
+        let name = "Custom A1 PLA"
+        let saved = await model.savePreset(.init(scope: .filament, filament: 0), name: name, replace: false)
+        XCTAssertTrue(saved, model.error ?? "")
+        await waitForSync(model) { if case .paused = sync.state { return sync.canSyncNow }; return false }
+        XCTAssertTrue(sync.syncNow(for: device))
+        await waitForSync(model) { if case .blocked = sync.state { return true }; return false }
+        guard case .blocked(let reason) = sync.state else { return XCTFail("Missing material conflict") }
+        XCTAssertTrue(reason.contains("saved filament"), reason)
+        await model.addShape(.cube, size: 5)
+        clock.advance(1)
+        transport.emit(.message(report))
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(model.selection.printer, "Bambu Lab A1 0.4 nozzle")
+        XCTAssertEqual(model.selection.filaments, [name])
+        XCTAssertEqual(sync.state, .blocked(reason))
+        XCTAssertTrue(transport.commands.isEmpty)
+    }
+
+    @MainActor func testSyncNowRejectsInvalidRequestsAndContextChanges() async throws {
+        var duringLookup: (() -> Void)?
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("restore-fences"),
+                                responseInterceptor: { request, result in
+            if request["command"] as? String == "catalog", (request["printer"] as? String)?.contains("H2C") == true {
+                let action = duringLookup
+                duringLookup = nil
+                action?()
+            }
+            return result
+        })
+        await model.start()
+        let transport = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        let report = Data(StudioDeviceUIFixture.sync.utf8)
+        let device = await syncDevice(transport, clock: clock, report: report)
+        let next = ImportedProjectSyncTransport()
+        let other = await syncDevice(next, clock: clock, report: a1Report(), index: 2)
+        defer { device.disconnect(); other.disconnect(); duringLookup = nil }
+        let fleet = StudioPrinterFleet(first: device, roster: StudioPrinterRosterMemory()) { _, _ in other }
+        let second = try XCTUnwrap(fleet.add())
+        fleet.pick(StudioPrinterFleet.firstID)
+        let sync = model.printerSync
+        model.bindGroupingDevice(device)
+        sync.bind(model: model, device: device, fleet: fleet)
+        await waitForSync(model) { model.automaticPrinterOrigin?.slots.count == 1 }
+        try await chooseVirtualA1(model)
+        let virtual = model.selection
+        XCTAssertFalse(sync.syncNow(for: other))
+        XCTAssertTrue(sync.syncNow(for: device))
+        sync.setReviewBlocked(true)
+        XCTAssertFalse(sync.syncNow(for: device))
+        sync.setReviewBlocked(false)
+        await waitForSync(model) { sync.restoreTarget(for: device) != nil && sync.canSyncNow }
+        XCTAssertEqual(model.selection, virtual, "No delayed tap after a print review")
+        clock.advance(35)
+        XCTAssertFalse(sync.canSyncNow, "Connection alone cannot enable a restore after the inventory expires")
+        XCTAssertFalse(sync.syncNow(for: device))
+        transport.emit(.message(report))
+        await waitForSync(model) { sync.restoreTarget(for: device) != nil && sync.canSyncNow }
+        XCTAssertNotNil(try StudioPrinterSyncAction.automaticInventory(model: model, device: device).spools)
+        duringLookup = { fleet.pick(second.id); fleet.pick(StudioPrinterFleet.firstID) }
+        XCTAssertTrue(sync.syncNow(for: device))
+        await waitForSync(model) { duringLookup == nil && sync.canSyncNow && sync.restoreTarget(for: device) != nil }
+        XCTAssertEqual(model.selection, virtual, "Even returning to the same printer cancels the old lookup")
+        XCTAssertTrue(sync.syncNow(for: device))
+        let edited = await model.selectProfiles(virtual, materialColors: ["#ABCDEF"])
+        XCTAssertTrue(edited, model.error ?? "")
+        await waitForSync(model) { sync.canSyncNow && sync.restoreTarget(for: device) != nil }
+        XCTAssertEqual(model.selection, virtual)
+        XCTAssertEqual(model.effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode), ["#ABCDEF"])
+        let project = model.historyProjectID
+        XCTAssertTrue(sync.syncNow(for: device))
+        sync.setReviewBlocked(true)
+        await model.newProject()
+        XCTAssertNotEqual(model.historyProjectID, project)
+        XCTAssertNil(sync.restoreTarget(for: device))
+        let customized = await model.selectProfiles(virtual, materialColors: ["#112233"])
+        XCTAssertTrue(customized, model.error ?? "")
+        sync.setReviewBlocked(false)
+        await waitForSync(model) { sync.canSyncNow && sync.restoreTarget(for: device) != nil }
+        XCTAssertEqual(model.selection, virtual, "A new project's explicit choice supersedes the previous project's tap")
+        XCTAssertEqual(model.effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode), ["#112233"])
+        XCTAssertTrue(sync.syncNow(for: device))
+        device.disconnect()
+        XCTAssertFalse(sync.syncNow(for: device))
+        await waitForSync(model) { sync.state == .waiting }
+        XCTAssertEqual(model.selection, virtual)
+        XCTAssertTrue(transport.commands.isEmpty && next.commands.isEmpty)
+    }
+
+    @MainActor func testAutomaticSyncDefersPrintReviewThenSeedsLateAMSWithoutDirtyingEmptyPlate() async throws {
+        var edits = 0
+        let model = StudioModel(storageRoot: try storage("auto-seed"), responseInterceptor: { request, result in
+            if request["command"] as? String == "profiles" { edits += 1 }
+            return result
+        })
+        let transport = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        let device = await syncDevice(transport, clock: clock, report: a1Report(ams: false))
+        defer { device.disconnect() }
+        // The iPad workspace can bind on appearance before start finishes.
+        model.printerSync.setReviewBlocked(true)
+        model.bindGroupingDevice(device)
+        model.printerSync.bind(model: model, device: device, fleet: nil)
+        await model.start()
+        XCTAssertTrue(model.isUntouchedPrinterProject)
+        XCTAssertFalse(model.changedSinceExport || model.dirty)
+        let initial = model.profileRevision, count = edits
+        await waitForSync(model) { if case .paused = model.printerSync.state { return true }; return false }
+        XCTAssertEqual(model.profileRevision, initial)
+        XCTAssertEqual(edits, count)
+        model.printerSync.setReviewBlocked(false)
+        await waitForSync(model) { if case .synced = model.printerSync.state { return true }; return false }
+        XCTAssertEqual(model.selection.printer, "Bambu Lab A1 mini 0.4 nozzle")
+        XCTAssertTrue(model.isUntouchedPrinterProject)
+        XCTAssertFalse(model.changedSinceExport || model.dirty)
+
+        clock.advance(1)
+        transport.emit(.message(a1Report()))
+        await waitForSync(model) { model.automaticPrinterOrigin?.slots.count == 2 }
+        XCTAssertEqual(model.effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode),
+                       ["#218959", "#D90022"])
+        XCTAssertEqual(edits, count + 2, "One hardware edit, one later AMS edit")
+        XCTAssertTrue(model.isUntouchedPrinterProject)
+        XCTAssertFalse(model.changedSinceExport || model.dirty)
+        let automatic = model.profileRevision
+        clock.advance(1)
+        for _ in 0..<4 { transport.emit(.message(a1Report())) }
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertEqual(model.profileRevision, automatic)
+        XCTAssertEqual(edits, count + 2)
+
+        let edited = await model.selectProfiles(model.selection, expectedRevision: automatic,
+                                                materialColors: ["#123456", "#D90022"])
+        XCTAssertTrue(edited, model.error ?? "")
+        XCTAssertTrue(model.changedSinceExport)
+        XCTAssertFalse(model.isUntouchedPrinterProject)
+        clock.advance(1)
+        transport.emit(.message(a1Report()))
+        await waitForSync(model) { if case .paused = model.printerSync.state { return true }; return false }
+        XCTAssertEqual(model.effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode),
+                       ["#123456", "#D90022"])
+        XCTAssertEqual(edits, count + 3)
+        XCTAssertTrue(transport.commands.isEmpty)
+    }
+
+    @MainActor func testAutomaticSyncReplacesFourSeededSlotsWithOneOnPristinePlate() async throws {
+        let model = StudioModel(storageRoot: try storage("auto-shorter"))
+        await model.start()
+        let transport = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        func report(_ colors: [String]) throws -> Data {
+            let rows = colors.enumerated().map { index, color in
+                ["id": String(index), "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_color": color]
+            }
+            let ams: [String: Any] = ["ams_exist_bits": "1", "tray_exist_bits": colors.count == 1 ? "1" : "f",
+                                      "ams": [["id": "0", "tray": rows]]]
+            let print: [String: Any] = ["command": "push_status", "msg": 0, "printer_type": "N1", "gcode_state": "IDLE",
+                                         "nozzle_diameter": "0.4", "nozzle_type": "hardened_steel", "ams": ams]
+            return try JSONSerialization.data(withJSONObject: ["print": print])
+        }
+        let four = ["218959FF", "D90022FF", "0000FFFF", "FFC080FF"]
+        let device = await syncDevice(transport, clock: clock, report: try report(four))
+        defer { device.disconnect() }
+        model.bindGroupingDevice(device)
+        model.printerSync.bind(model: model, device: device, fleet: nil)
+        await waitForSync(model) { model.automaticPrinterOrigin?.slots.count == 4 }
+        XCTAssertEqual(model.selection.filaments.count, 4)
+        XCTAssertTrue(model.isUntouchedPrinterProject)
+        clock.advance(1)
+        transport.emit(.message(try report(["113355FF"])))
+        await waitForSync(model) { model.automaticPrinterOrigin?.slots.count == 1 }
+        XCTAssertEqual(model.selection.filaments.count, 1)
+        XCTAssertEqual(model.selection.filamentMap.count, 1)
+        XCTAssertEqual(model.selection.filamentVolumeMap.count, 1)
+        XCTAssertEqual(model.effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode), ["#113355"])
+        XCTAssertFalse(model.changedSinceExport || model.dirty)
+        XCTAssertTrue(transport.commands.isEmpty)
+    }
+
+    @MainActor func testPrinterSyncReadsOnlyActuallyAssignedProjectRows() async throws {
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("active-filament"))
+        await model.start()
+        var setup = ProfileSelection()
+        setup.filaments = ["Generic PLA @BBL H2C 0.4 nozzle", "Bambu PLA Basic @BBL H2C"]
+        setup.filamentMap = [1, 2]
+        setup.filamentVolumeMap = [0, 0]
+        let configured = await model.selectProfiles(setup)
+        XCTAssertTrue(configured, model.error ?? "")
+        await model.addShape(.cube, size: 4)
+        let object = try XCTUnwrap(model.objects.first)
+        await model.setFilament(2, for: object)
+        XCTAssertNil(model.error)
+        let used = await model.printerSyncPartFilaments()
+        XCTAssertEqual(used, Set([2]), "Unused palette row one cannot claim a tray before the printed material")
+    }
+
+    @MainActor func testAutomaticSyncRetainsCustomRetractionWhenPrinterWouldChange() async throws {
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("auto-retraction"))
+        await model.start()
+        let selected = await model.selectProfiles(StudioPackageUITestFixture.singleNozzleSetup)
+        XCTAssertTrue(selected, model.error ?? "")
+        let original = try XCTUnwrap(model.effectiveSettings["retraction_length"])
+        let edited = original.split(separator: ",").map { _ in "1.13" }.joined(separator: ",")
+        let result = await model.updateSettings(["retraction_length": edited])
+        if case .notApplied(let message) = result { return XCTFail(message) }
+        XCTAssertTrue(model.presetDifference.printer.contains("retraction_length"))
+        let revision = model.profileRevision, setup = model.selection
+        let transport = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        let device = await syncDevice(transport, clock: clock, report: a1Report())
+        defer { device.disconnect() }
+        model.bindGroupingDevice(device)
+        model.printerSync.bind(model: model, device: device, fleet: nil)
+        await waitForSync(model) { if case .blocked = model.printerSync.state { return true }; return false }
+        guard case .blocked(let reason) = model.printerSync.state else { return XCTFail("Expected an override conflict") }
+        XCTAssertTrue(reason.contains("custom printer settings"), reason)
+        XCTAssertEqual(model.profileRevision, revision)
+        XCTAssertEqual(model.selection, setup)
+        XCTAssertEqual(model.effectiveSettings["retraction_length"], edited)
+        // Resolving the custom override must recover without any new report.
+        let reset = await model.updateSettings(["retraction_length": original])
+        if case .notApplied(let message) = reset { return XCTFail(message) }
+        await waitForSync(model) { if case .synced = model.printerSync.state { return true }; return false }
+        XCTAssertTrue(model.selection.printer.contains("A1 mini"))
+        XCTAssertTrue(transport.commands.isEmpty)
+    }
+
+    @MainActor func testAutomaticSyncIgnoresRepeatedReportsAfterUndoAndRechecksSuccessfulAppend() async throws {
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("auto-undo"))
+        await model.start()
+        await model.addShape(.cube, size: 4)
+        let selection = model.selection, transport = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        await model.addShape(.cube, size: 3)
+        XCTAssertEqual(model.objects.count, 2)
+        let device = await syncDevice(transport, clock: clock, report: a1Report())
+        defer { device.disconnect() }
+        // Undo a geometry change before the first automatic reconciliation.
+        // There is no prior printer decision to suppress.
+        model.printerSync.setReviewBlocked(true)
+        model.bindGroupingDevice(device)
+        model.printerSync.bind(model: model, device: device, fleet: nil)
+        await model.undo()
+        XCTAssertEqual(model.objects.count, 1)
+        model.printerSync.setReviewBlocked(false)
+        await waitForSync(model) { if case .synced = model.printerSync.state { return true }; return false }
+        XCTAssertTrue(model.selection.printer.contains("A1 mini"))
+
+        // Refresh just the nozzle, leaving the AMS report past its 30s limit.
+        clock.advance(31)
+        let nozzle = String(decoding: a1Report(ams: false), as: UTF8.self)
+            .replacingOccurrences(of: #""msg":0"#, with: #""msg":1"#)
+        transport.emit(.message(Data(nozzle.utf8)))
+        await waitForSync(model) { model.printerSync.state == .waiting }
+        XCTAssertNil(try StudioPrinterSyncAction.automaticInventory(model: model, device: device).spools)
+        await model.undo()
+        XCTAssertEqual(model.selection, selection)
+        let undone = model.profileRevision
+        clock.advance(1)
+        transport.emit(.message(a1Report()))
+        await waitForSync(model) { if case .paused = model.printerSync.state { return true }; return false }
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(model.profileRevision, undone)
+        XCTAssertEqual(model.selection, selection)
+        let project = model.historyProjectID
+        let outcome = await model.open(url: StudioModel.sampleFixture, append: true)
+        XCTAssertTrue(outcome.didOpen, model.error ?? "")
+        XCTAssertEqual(model.historyProjectID, project)
+        await waitForSync(model) { if case .synced = model.printerSync.state { return true }; return false }
+        XCTAssertTrue(model.selection.printer.contains("A1 mini"))
+        XCTAssertTrue(transport.commands.isEmpty)
+    }
+
+    @MainActor func testAutomaticSyncRejectsOldPrinterWhenFleetSwitchesDuringCatalogLookup() async throws {
+        var switchPrinter: (() -> Void)?
+        var profiles: [String] = []
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("auto-fleet"),
+                                responseInterceptor: { request, response in
+            if request["command"] as? String == "catalog", (request["printer"] as? String)?.contains("A1 mini") == true {
+                let action = switchPrinter
+                switchPrinter = nil
+                action?()
+            }
+            if request["command"] as? String == "profiles", let selection = request["selection"] as? [String: Any],
+               let printer = selection["printer"] as? String { profiles.append(printer) }
+            return response
+        })
+        await model.start()
+        let first = ImportedProjectSyncTransport(), next = ImportedProjectSyncTransport(), clock = SyncOriginClock()
+        let a = await syncDevice(first, clock: clock, report: a1Report())
+        let b = await syncDevice(next, clock: clock, report: Data(StudioDeviceUIFixture.sync.utf8), index: 2)
+        defer { a.disconnect(); b.disconnect(); switchPrinter = nil }
+        let fleet = StudioPrinterFleet(first: a, roster: StudioPrinterRosterMemory()) { _, _ in b }
+        let second = try XCTUnwrap(fleet.add())
+        fleet.pick(StudioPrinterFleet.firstID)
+        switchPrinter = { fleet.pick(second.id) }
+        model.bindGroupingDevice(a)
+        model.printerSync.bind(model: model, device: a, fleet: fleet)
+        await waitForSync(model) { fleet.picked === b }
+        // Match StudioView's later binding, after the fleet has already
+        // invalidated the first owner's right to commit.
+        model.bindGroupingDevice(b)
+        model.printerSync.bind(model: model, device: b, fleet: fleet)
+        await waitForSync(model) { if case .synced = model.printerSync.state { return true }; return false }
+        XCTAssertFalse(profiles.contains { $0.contains("A1 mini") }, "The old lookup cannot edit the plate")
+        XCTAssertTrue(model.selection.printer.contains("H2C"))
+        XCTAssertEqual(model.effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode), ["#218959"])
+        XCTAssertTrue(first.commands.isEmpty && next.commands.isEmpty)
+    }
+
+    @MainActor func testPrinterReviewWaitsForSameModelConvenienceSwitchWithoutReapplying() async throws {
+        var pushes = 0
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: try storage("switch-grouping"),
+                                responseInterceptor: { request, response in
+            if request["command"] as? String == "machine_filaments" { pushes += 1 }
+            return response
+        })
+        await model.start()
+        var setup = ProfileSelection()
+        setup.filamentMapMode = .convenience
+        let configured = await model.selectProfiles(setup)
+        XCTAssertTrue(configured, model.error ?? "")
+        let first = ImportedProjectSyncTransport(), second = ImportedProjectSyncTransport()
+        let clock = SyncOriginClock()
+        let a = await syncDevice(first, clock: clock, report: Data(StudioDeviceUIFixture.sync.utf8))
+        let red = StudioDeviceUIFixture.sync.replacingOccurrences(of: "218959FF", with: "FF2211FF")
+        let b = await syncDevice(second, clock: clock, report: Data(red.utf8), index: 2)
+        XCTAssertFalse(try a.printerSyncInventory(.filaments, catalog: model.catalog).slots.isEmpty)
+        XCTAssertFalse(try b.printerSyncInventory(.filaments, catalog: model.catalog).slots.isEmpty)
+        defer { a.disconnect(); b.disconnect() }
+        model.bindGroupingDevice(a)
+        let readyA = await model.waitForPrinterGrouping(device: a)
+        XCTAssertTrue(readyA)
+        let oldRevision = model.profileRevision, oldPushes = pushes
+        let colors = model.effectiveSettings["filament_colour"]
+        // The destination can appear before the workspace's onChange runs.
+        let switchPrinter = Task { @MainActor in model.bindGroupingDevice(b) }
+        let readyB = await model.waitForPrinterGrouping(device: b)
+        await switchPrinter.value
+        XCTAssertTrue(readyB)
+        XCTAssertTrue(model.groupingReconciliationIsCurrent)
+        XCTAssertEqual(model.profileRevision, oldRevision + 1)
+        XCTAssertEqual(pushes, oldPushes + 1)
+        let review = StudioPrinterSyncAction.Review(model: model, device: b,
+            hardware: try b.printerSyncInventory(.printer, catalog: model.catalog))
+        let reopened = await model.waitForPrinterGrouping(device: b)
+        XCTAssertTrue(reopened)
+        XCTAssertNoThrow(try review.validate(model: model, device: b))
+        XCTAssertEqual(pushes, oldPushes + 1, "Opening review must not push another grouping change")
+        XCTAssertEqual(model.effectiveSettings["filament_colour"], colors)
+        XCTAssertEqual(model.selection.filamentMapMode, .convenience)
+
+        // A real edit before the next binding must not be mistaken for the
+        // revision created by that printer's automatic spool reconciliation.
+        let edit = Task { @MainActor in
+            _ = await model.updateSettings(["layer_height": "0.24"])
+            model.bindGroupingDevice(a)
+        }
+        let stale = await model.waitForPrinterGrouping(device: a)
+        await edit.value
+        XCTAssertFalse(stale)
+        XCTAssertThrowsError(try review.validate(model: model, device: b))
+        let settled = await model.waitForPrinterGrouping(device: a)
+        XCTAssertTrue(settled)
+        XCTAssertEqual(model.effectiveSettings["layer_height"], "0.24")
+        XCTAssertTrue(first.commands.isEmpty && second.commands.isEmpty)
     }
 
     @MainActor func testClosestColourSyncKeepsAutomaticGroupingAndDesignColour() async throws {

@@ -10,12 +10,13 @@ struct CompanionCustomerUpdate {
         let seal: String
     }
     enum Problem: Error, Equatable {
-        case notNewer, busy, notReady, closeOriginal, changed, restored, recovery, archive, untrusted, incomplete
+        case notNewer, busy, notReady, printerConfirmation, closeOriginal, changed, restored, recovery, archive, untrusted, incomplete
         init(code: String) {
             switch code {
             case "newer_build_required", "already_installed": self = .notNewer
             case "update_busy", "transaction_busy": self = .busy
             case "update_activity_unavailable": self = .notReady
+            case "update_printer_confirmation_required": self = .printerConfirmation
             case "companion_window_open": self = .closeOriginal
             case "plan_changed": self = .changed
             case "update_failed_previous_restored": self = .restored
@@ -32,6 +33,7 @@ struct CompanionCustomerUpdate {
             case .notNewer: return "This copy is the same build or older. Open the Companion you already set up."
             case .busy: return "Finish active jobs, transfers and remote sessions. Check for any print that needs attention, then try again."
             case .notReady: return "Open the installed Companion to check printer status and finish any pending jobs. Quit its window before retrying."
+            case .printerConfirmation: return "Wait for the additional printer to finish. In Slicer, select it and open its files through Companion for a fresh report. Then retry the update."
             case .closeOriginal: return "Quit the original Companion window. Leave its files in place, then check again."
             case .changed: return "The installation changed since you reviewed it. Check both copies again before installing."
             case .restored: return "The new services did not start correctly. Your previous Companion was restored."

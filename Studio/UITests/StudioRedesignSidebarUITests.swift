@@ -37,6 +37,10 @@ import XCTest
         XCTAssertTrue(walls.waitForExistence(timeout: 15))
         XCTAssertFalse(app.textFields["settings.search"].exists, "Inline search must not open the full settings sheet")
         XCTAssertFalse(app.textFields["settings.layer_height"].exists, "Rows from unrelated pages must be filtered")
+        // A landscape software keyboard can cover the first result. Submit the
+        // search and verify the field is tappable before editing the value.
+        if app.keyboards.firstMatch.exists { field.typeText("\n") }
+        wait(walls, "exists == true AND hittable == true")
         let original = try XCTUnwrap(walls.value as? String)
         enterSidebarValue(original == "3" ? "4" : "3", in: walls)
         wait(walls, "value != '\(original)'")
@@ -65,18 +69,14 @@ import XCTest
         attach("inline-process-search-cleared")
     }
 
-    /// The tabbed inspector (owner's pick, 10 Nov 2026: tabs, light − / +
-    /// always visible, "even more compact"): four tabs, a fixed Process header
-    /// and 34 pt rows. Sizes are the design system's (`StudioSize`).
-    func testSidebarMatchesMockupGeometry() throws {
-        addCube()
-        let sidebar = app.scrollViews["sidebar"]
-        XCTAssertTrue(sidebar.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.showInspector(.process))
+    private var compactPanelWidth: CGFloat {
+        min(400, max(300, app.windows.firstMatch.frame.width * 0.28))
+    }
+
+    private func checkPreparePanelWidths(_ sidebar: XCUIElement) {
         attach("Main-sidebar-global")
 
-        let windowWidth = app.windows.firstMatch.frame.width
-        XCTAssertEqual(sidebar.frame.width, windowWidth * 0.30, accuracy: 4, "The compact panel uses 30% of a landscape window")
+        XCTAssertEqual(sidebar.frame.width, compactPanelWidth, accuracy: 4, "The compact panel uses 28% of the window, bounded to 300–400 pt")
         let resize = app.buttons["sidebar.resize"]
         XCTAssertTrue(resize.isHittable)
         let compact = sidebar.frame.width
@@ -86,6 +86,49 @@ import XCTest
         attach("Prepare-sidebar-expanded")
         resize.tap()
         XCTAssertEqual(sidebar.frame.width, compact, accuracy: 2)
+    }
+
+    func testProjectPanelWidthsAndControls() {
+        addCube()
+        let sidebar = app.scrollViews["sidebar"]
+        XCTAssertTrue(app.showInspector(.process))
+        checkPreparePanelWidths(sidebar)
+        for id in ["profiles.process.open", "process.search.toggle", "process.options", "sidebar.resize"] {
+            XCTAssertTrue(app.buttons[id].isHittable, id)
+        }
+        attach("Prepare-sidebar-restored")
+
+        XCTAssertTrue(app.showInspector(.printer))
+        for id in ["profiles.printer.open", "profiles.plate.open", "profiles.printer.sync", "profiles.nozzle.settings"] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.isHittable, id)
+            XCTAssertTrue(sidebar.frame.insetBy(dx: -1, dy: -1).contains(button.frame), id)
+        }
+        attach("Prepare-sidebar-printer")
+
+        let slice = app.buttons["slice.plate"]
+        waitEnabled(slice)
+        slice.tap()
+        waitEnabled(app.sliders["preview.layer"], timeout: 300)
+        let edit = app.buttons["preview.results.edit"]
+        waitEnabled(edit)
+        edit.tap()
+        let back = app.buttons["preview.results.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable)
+        XCTAssertEqual(sidebar.frame.width, compactPanelWidth, accuracy: 4, "Preview uses the compact panel width")
+        XCTAssertTrue(app.sliders["preview.layer"].isHittable)
+        attach("Preview-sidebar-settings")
+    }
+
+    /// The tabbed inspector (owner's pick, 10 Nov 2026: tabs, light − / +
+    /// always visible, "even more compact"): four tabs, a fixed Process header
+    /// and 34 pt rows. Sizes are the design system's (`StudioSize`).
+    func testSidebarMatchesMockupGeometry() throws {
+        addCube()
+        let sidebar = app.scrollViews["sidebar"]
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.showInspector(.process))
+        checkPreparePanelWidths(sidebar)
 
         // Three tabs of equal width in one row above everything; Process opens first.
         // (Printer and filaments share one panel since 11 Nov 2026.)

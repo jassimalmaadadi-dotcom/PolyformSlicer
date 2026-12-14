@@ -163,6 +163,100 @@ import XCTest
         #endif
     }
 
+    func testAwayH2CHotendReviewRecoversFromMissingModelAndTimeoutWithoutPrinting() throws {
+        try checkAwayH2C(productOnly: false)
+    }
+
+    func testAwayH2CProductOnlyRequiresMatchingHardwareBeforeReviewWithoutPrinting() throws {
+        try checkAwayH2C(productOnly: true)
+    }
+
+    private func checkAwayH2C(productOnly: Bool) throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Synthetic Companion and printer reports only")
+        #else
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
+        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "print-hotends-away"
+        app.launchEnvironment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] = "print-hotends-away"
+        app.launchEnvironment["STUDIO_UI_TEST_H2C_PRODUCT_ONLY"] = productOnly ? "1" : "0"
+        app.launchEnvironment["STUDIO_CONTROLLER_TEST_CONFIGURATION"] = "0"
+        app.launch()
+        addTeardownBlock { @MainActor in app.terminate() }
+        waitEnabled(app.buttons["slice.plate"]); app.buttons["slice.plate"].tap()
+        waitEnabled(app.buttons["print.plate"], timeout: 300); app.buttons["print.plate"].tap()
+
+        let status = app.staticTexts["print.sheet.hotends.status"]
+        let retry = app.buttons["print.sheet.hotends.askAgain"]
+        let send = app.buttons["print.sheet.send"]
+        let slot = app.buttons["print.sheet.slot.1"]
+        let route = app.staticTexts["print.sheet.route"]
+        let choice = app.buttons["print.sheet.hotend.1.choose"]
+        XCTAssertTrue((productOnly ? choice : status).waitForExistence(timeout: 180))
+        XCTAssertEqual(route.label, "Companion · Away")
+        let spool = try XCTUnwrap(slot.value as? String)
+        XCTAssertTrue(spool.contains("A4") && spool.contains("PLA"), spool)
+        if !productOnly {
+            XCTAssertFalse(send.isEnabled)
+            XCTAssertFalse(app.staticTexts["Ready to print"].exists)
+            capture("hotends-away-missing-code")
+            XCTAssertEqual(status.label, "Companion has the printer name but no model code. Hotend assignments haven’t been requested.")
+            XCTAssertEqual(retry.label, "Refresh printer")
+            for _ in 0..<3 where !retry.isHittable { app.swipeUp() }
+            waitEnabled(retry); retry.tap()
+
+            // Re-reading the same report must explain why the refresh didn't
+            // help, without sending a mapping query or starting a retry loop.
+            let stillMissing = "Companion still has no printer model code. No hotend request was sent. Save to Files or connect directly on the printer’s network."
+            expectation(for: NSPredicate(format: "exists == true AND label == %@", stillMissing), evaluatedWith: status)
+            waitForExpectations(timeout: 15)
+            XCTAssertFalse(send.isEnabled)
+            XCTAssertEqual(route.label, "Companion · Away")
+            XCTAssertEqual(slot.value as? String, spool)
+            XCTAssertEqual(retry.label, "Refresh printer")
+            capture("hotends-away-still-missing-code")
+            waitEnabled(retry, timeout: 15); retry.tap()
+
+            // Only the authenticated model code changes. The first real query
+            // receives Companion's mapping_timeout, which must allow a manual retry.
+            expectation(for: NSPredicate(format: "exists == true AND label == %@", "Ask again"), evaluatedWith: retry)
+            waitForExpectations(timeout: 25)
+            XCTAssertTrue(status.label.contains("didn't answer"), status.label)
+            XCTAssertFalse(send.isEnabled)
+            XCTAssertEqual(route.label, "Companion · Away")
+            XCTAssertEqual(slot.value as? String, spool)
+            capture("hotends-away-timeout")
+            waitEnabled(retry, timeout: 15); retry.tap()
+
+            XCTAssertTrue(choice.waitForExistence(timeout: 25))
+        }
+        XCTAssertTrue(choice.isEnabled)
+        XCTAssertEqual(choice.value as? String, "Right toolhead")
+        XCTAssertEqual(route.label, "Companion · Away")
+        XCTAssertEqual(slot.value as? String, spool)
+        XCTAssertFalse(status.exists)
+        XCTAssertFalse(retry.exists)
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(app.staticTexts["Ready to print"].exists)
+        capture(productOnly ? "hotends-away-product-only-reviewed" : "hotends-away-reviewed")
+        app.buttons["print.sheet.close"].tap()
+        let diagnostic = app.staticTexts["controller.presentationFixture"]
+        XCTAssertTrue(diagnostic.waitForExistence(timeout: 15))
+        let value = try XCTUnwrap(diagnostic.value as? String)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any])
+        XCTAssertEqual(fields["client_creations"] as? Int, 1, "Keep the same Companion connection")
+        XCTAssertEqual(fields["inventory_reads"] as? Int, productOnly ? 1 : 3, "One preparation plus explicit refreshes")
+        XCTAssertEqual(fields["hotend_queries"] as? Int, productOnly ? 1 : 2, "No automatic loop after failure")
+        for key in ["direct_commands", "physical_submits", "metadata_uploads", "preparation_submits", "unsupported_calls"] {
+            XCTAssertEqual(fields[key] as? Int, 0, key)
+        }
+        #endif
+    }
+
     func testCompatibleHotendCanBeChosenWithoutSendingAPrint() {
         continueAfterFailure = false
         let app = XCUIApplication()

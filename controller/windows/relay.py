@@ -150,7 +150,8 @@ def endpoint_for(activation):
     return urlsplit("wss://" + host + "/studio/v3/host").geturl()
 
 
-async def run_carrier(state, context, cancelled, update, *, additional_targets=None, mobile_connections=None, connector_factory=None, gateway_factory=Gateway):
+async def run_carrier(state, context, cancelled, update, *, additional_targets=None, mobile_connections=None,
+                      update_gate=None, connector_factory=None, gateway_factory=Gateway):
     from controller.remote_websocket_connector import WebSocketConnector
 
     activation = state["activation"]
@@ -165,7 +166,14 @@ async def run_carrier(state, context, cancelled, update, *, additional_targets=N
     envelope = MacGatewayV3(context, gateway)
 
     async def tls_entry(reader, writer):
-        await envelope.serve(StreamPair(reader, writer))
+        if update_gate is not None and not update_gate.enter():
+            writer.close()
+            return
+        try:
+            await envelope.serve(StreamPair(reader, writer))
+        finally:
+            if update_gate is not None:
+                update_gate.leave()
 
     authorization = credentials(activation["host_username"], activation["host_secret"]).decode("ascii")
     factory = connector_factory or WebSocketConnector

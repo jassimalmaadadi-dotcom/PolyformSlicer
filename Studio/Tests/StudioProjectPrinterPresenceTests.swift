@@ -7,6 +7,55 @@ import XCTest
 final class StudioProjectPrinterPresenceTests: XCTestCase {
     typealias P = StudioProjectPrinterPresence
 
+    @MainActor func testPrintersSwatchesPassRawRGBAndAlphaToTheSpoolDisc() {
+        for (input, expected) in [("#218959", "218959FF"), ("218959FF", "218959FF"),
+                                  ("#d6abff80", "D6ABFF80"), ("d6abff80", "D6ABFF80")] {
+            let color = StudioPrinterSetupPresentation.color(input)
+            XCTAssertEqual(color.swatch, expected)
+            XCTAssertEqual(color.label, "#" + String(expected.prefix(6)))
+            // Exercise the same parser used by SpoolDisc. A leading hash here
+            // used to produce the gray control color even for a valid RGB label.
+            XCTAssertEqual(SlotColor.hex(SlotColor.color(color.swatch)), String(expected.prefix(6)) + "FF")
+        }
+        for cleared in [nil, "#00000000", "#ZZZZZZ", "00000"] as [String?] {
+            let color = StudioPrinterSetupPresentation.color(cleared)
+            XCTAssertNil(color.swatch)
+            XCTAssertEqual(color.label, "Color not reported")
+        }
+    }
+
+    func testPrintersNamesTheFlowOnceAndCountsOnlyReportedSlots() {
+        XCTAssertEqual(StudioPrinterSetupPresentation.reportTitle(nil), "Reported by the AMS")
+        XCTAssertEqual(StudioPrinterSetupPresentation.reportTitle(1), "Reported by the AMS · 1 loaded slot")
+        XCTAssertEqual(StudioPrinterSetupPresentation.reportTitle(4), "Reported by the AMS · 4 loaded slots")
+        let pair = StudioPrinterSetupPresentation.hotends([[.init(volumeType: 0, count: 1)], [.init(volumeType: 0, count: 2)]])
+        XCTAssertEqual(pair.title, "Standard hotends")
+        XCTAssertEqual(pair.value, "1 left · 2 right")
+        let mixed = StudioPrinterSetupPresentation.hotends([[.init(volumeType: 1, count: 1)], [.init(volumeType: 0, count: 2)]])
+        XCTAssertEqual(mixed.value, "Left 1× High Flow · Right 2× Standard")
+    }
+
+    func testPrintersCombinesOnlyOneToOneCurrentOriginsAcrossTheWholePalette() {
+        let first = StudioPrinterSyncSlot(amsID: 0, trayID: 0, physicalExtruderID: 0, filamentID: "PLA",
+            presetID: "red", material: "PLA", color: "#D90022FF")
+        var next = first
+        next.trayID = 1
+        next.color = "#21895980"
+        let colors = ["#218959", "#D90022"]
+        let exact = [0: next, 1: first]
+        func merged(_ origins: [Int: StudioPrinterSyncSlot], _ slots: [StudioPrinterSyncSlot]) -> [Int: StudioPrinterSyncSlot]? {
+            StudioPrinterSetupPresentation.completeOrigins(reported: slots, current: origins, colors: colors, filamentCount: 2)
+        }
+        XCTAssertEqual(merged(exact, [first, next]), exact, "Row order comes from verified origins")
+        XCTAssertNil(merged([0: first, 1: next], [first, next]), "Same slots, wrong project colors")
+        XCTAssertNil(merged([0: next], [first, next]))
+        XCTAssertNil(merged([0: next, 1: next], [first, next]))
+        XCTAssertNil(merged(exact, [first]))
+        XCTAssertNil(merged(exact, [first, first]))
+        next.material = "PETG"
+        XCTAssertNil(merged(exact, [first, next]), "Reused tray with another material")
+    }
+
     func testSlotNamesAreTheOnesTheDeviceScreenUses() {
         XCTAssertEqual(P.slotName(amsID: 0, trayID: 3), "AMS A4")
         XCTAssertEqual(P.slotName(amsID: 1, trayID: 0), "AMS B1")
@@ -36,7 +85,7 @@ final class StudioProjectPrinterPresenceTests: XCTestCase {
         XCTAssertEqual(P.summary([.here(slot: "AMS A1"), .otherSide(slot: "AMS A4", extruder: 2), .here(slot: "AMS A2")]),
                        "Filament 2 is on the right nozzle, but set to print from the left.")
         XCTAssertEqual(P.summary([.otherSide(slot: "AMS HT 1", extruder: 1), .here(slot: "AMS A2")], followable: true),
-                       "Filament 1 is on the left nozzle, but set to print from the right. Tap Sync to follow the printer.")
+                       "Filament 1 is on the left nozzle, but set to print from the right. Check nozzle routing in Prepare.")
         XCTAssertEqual(P.summary([.missing, .otherSide(slot: "AMS A1", extruder: 1), .otherSide(slot: "AMS A4", extruder: 2)]),
                        "1 of this project's 3 filaments is not in the printer. "
                        + "Filaments 2 and 3 are on the other nozzle than the one set to print them.")
@@ -45,7 +94,7 @@ final class StudioProjectPrinterPresenceTests: XCTestCase {
     func testAfterASliceASpoolOnTheOtherNozzleIsNotCalledMissing() {
         let owner: [P.State] = [.otherSide(slot: "AMS HT 1", extruder: 1), .here(slot: "AMS A2")]
         XCTAssertEqual(P.sliceNotice(owner, used: [1], followable: true),
-                       "Sliced. Filament 1 is loaded on the other nozzle. Tap Sync, then slice again.")
+                       "Sliced. Filament 1 is loaded on the other nozzle. Check nozzle routing in Prepare, then slice again.")
         XCTAssertEqual(P.sliceNotice(owner, used: [1]),
                        "Sliced. Filament 1 is loaded on the other nozzle: move the spool or change Nozzle grouping.")
         XCTAssertNil(P.sliceNotice(owner, used: [2]), "The plate does not use the filament on the other nozzle")

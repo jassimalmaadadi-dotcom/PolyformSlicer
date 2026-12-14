@@ -6,7 +6,8 @@ import UIKit
 @MainActor final class StudioMacPairingUITests: XCTestCase {
     private func launch(discovery: String, outcome: String? = nil, device: String? = nil, foundPrinter: Bool = true,
                         surface: String? = nil, pairAgain: Bool = false, large: Bool = false, scan: String? = nil,
-                        savedLocal: Bool = false, secondPrinter: Bool = false, loseSession: Bool = false) -> XCUIApplication {
+                        savedLocal: Bool = false, secondPrinter: Bool = false, loseSession: Bool = false,
+                        moved: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
@@ -15,7 +16,7 @@ import UIKit
         app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
         app.launchEnvironment["STUDIO_UI_TEST_APPEARANCE"] = "Dark"
         app.launchEnvironment["STUDIO_UI_TEST_COMPUTER_DISCOVERY"] = discovery
-        if foundPrinter { app.launchEnvironment["STUDIO_UI_TEST_FOUND_PRINTER"] = "1" }
+        if foundPrinter { app.launchEnvironment["STUDIO_UI_TEST_FOUND_PRINTER"] = moved ? "moved" : "1" }
         if let outcome { app.launchEnvironment["STUDIO_UI_TEST_PAIRING_V3"] = outcome }
         if outcome == "saved" { app.launchEnvironment["STUDIO_UI_TEST_GUIDED_COMPANION"] = "1" }
         if savedLocal { app.launchEnvironment["STUDIO_UI_TEST_SAVED_LOCAL_UPGRADE"] = "1" }
@@ -251,6 +252,9 @@ import UIKit
         XCTAssertFalse(reason.exists && reason.label.contains("again"))
         XCTAssertFalse(app.buttons["connection.pairMac"].exists)
         XCTAssertFalse(app.textFields["setup.find.code"].exists)
+        app.buttons["connection.check"].tap()
+        XCTAssertEqual(element("connection.check.companion", app).value as? String, "Paired, no current report")
+        XCTAssertEqual(element("connection.check.away", app).value as? String, "Not verified on this connection")
         attach("ipad-06-companion-saved", app)
     }
 
@@ -266,7 +270,7 @@ import UIKit
         app.buttons["home.settings"].tap()
         let connection = app.buttons["app.settings.connection"]
         XCTAssertTrue(connection.waitForExistence(timeout: 10))
-        XCTAssertTrue(connection.label.contains("Set up your printer"), connection.label)
+        XCTAssertTrue(connection.label.contains("Add printer"), connection.label)
         XCTAssertFalse(app.buttons["app.settings.printer"].exists)
         attach("clean-install-no-printer", app)
         connection.tap()
@@ -285,6 +289,8 @@ import UIKit
         XCTAssertTrue(app.buttons["app.settings.open"].waitForExistence(timeout: 120))
         app.buttons["app.settings.open"].tap()
         app.buttons["app.settings.connection"].tap()
+        XCTAssertTrue(app.buttons["printers.connection"].waitForExistence(timeout: 10))
+        app.buttons["printers.connection"].tap()
         let upgrade = app.buttons["setup.pairMac"]
         XCTAssertTrue(upgrade.waitForExistence(timeout: 10) && upgrade.isHittable)
         XCTAssertEqual(element("connection.route", app).label, "Direct to printer")
@@ -310,6 +316,8 @@ import UIKit
         XCTAssertTrue(app.buttons["app.settings.open"].waitForExistence(timeout: 120))
         app.buttons["app.settings.open"].tap()
         app.buttons["app.settings.connection"].tap()
+        XCTAssertTrue(app.buttons["printers.connection"].waitForExistence(timeout: 10))
+        app.buttons["printers.connection"].tap()
         let upgrade = app.buttons["setup.pairMac"]
         XCTAssertTrue(upgrade.waitForExistence(timeout: 10)); upgrade.tap()
         XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
@@ -324,8 +332,14 @@ import UIKit
         XCTAssertTrue(app.buttons["workspace.printers"].waitForExistence(timeout: 10))
         app.buttons["app.settings.open"].tap()
         XCTAssertTrue(app.buttons["app.settings.connection"].waitForExistence(timeout: 10), app.debugDescription)
-        let secondary = app.buttons["app.settings.printer"]
+        app.buttons["app.settings.connection"].tap()
+        XCTAssertTrue(app.buttons["printers.choose"].waitForExistence(timeout: 10))
+        app.buttons["printers.choose"].tap()
+        let secondary = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Second test printer")).firstMatch
         XCTAssertTrue(secondary.waitForExistence(timeout: 10), app.debugDescription); secondary.tap()
+        XCTAssertTrue(app.staticTexts["Second test printer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["printers.connection"].waitForExistence(timeout: 10))
+        app.buttons["printers.connection"].tap()
         let upgrade = app.buttons["setup.pairMac"]
         XCTAssertTrue(upgrade.waitForExistence(timeout: 10)); upgrade.tap()
         XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
@@ -338,7 +352,12 @@ import UIKit
         XCTAssertTrue(app.buttons["selection.more"].waitForExistence(timeout: 120))
         app.buttons["app.settings.open"].tap()
         app.buttons["app.settings.connection"].tap()
-        app.buttons["setup.way.home"].tap()
+        let nearby = app.buttons["setup.find.printer.0003"]
+        XCTAssertTrue(nearby.waitForExistence(timeout: 10) && nearby.isHittable)
+        XCTAssertFalse(app.textFields["setup.find.code"].exists)
+        XCTAssertTrue(element("setup.usb", app).exists)
+        attach("ipad-discovered-printer", app)
+        nearby.tap()
         XCTAssertTrue(app.textFields["setup.find.code"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["pairing.key.1"].exists)
         attach("ipad-local-printer-code", app)
@@ -347,15 +366,88 @@ import UIKit
         let connected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == 'Connected'"), object: headline)
         XCTAssertEqual(XCTWaiter.wait(for: [connected], timeout: 15), .completed)
         XCTAssertEqual(element("connection.route", app).label, "Direct to printer")
+        XCTAssertTrue(element("connection.savedCode", app).exists)
+        XCTAssertTrue(app.buttons["setup.pairMac"].exists)
+        XCTAssertFalse(app.buttons["connection.reset"].exists)
+        let check = app.buttons["connection.check"]
+        check.tap()
+        XCTAssertEqual(element("connection.check.direct", app).value as? String, "Live printer report")
+        XCTAssertEqual(element("connection.check.away", app).value as? String, "Not set up")
+        XCTAssertTrue(app.buttons["device.disconnect"].exists)
         attach("ipad-local-connected", app)
-        app.buttons["connection.page.done"].tap()
+        check.tap()
+        app.buttons["setup.close"].tap()
         app.buttons["app.settings.open"].tap()
         app.buttons["app.settings.connection"].tap()
+        XCTAssertTrue(app.buttons["printers.connection"].waitForExistence(timeout: 10))
+        app.buttons["printers.connection"].tap()
         XCTAssertTrue(headline.waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["setup.find.code"].exists)
         app.buttons["connection.editPrinter"].tap()
         XCTAssertTrue(element("device.saved-code", app).waitForExistence(timeout: 10))
         XCTAssertFalse(app.secureTextFields["device.access-code"].exists)
+        XCTAssertTrue(app.buttons["connection.reset"].exists, "Reset belongs in printer details, away from Disconnect")
+    }
+
+    func testAddressRecoveryFindsTheSavedSerialAndKeepsTheLiveConnectionUntilSubmit() {
+        let app = launch(discovery: "none", savedLocal: true, moved: true)
+        XCTAssertTrue(app.buttons["app.settings.open"].waitForExistence(timeout: 120))
+        app.buttons["app.settings.open"].tap()
+        app.buttons["app.settings.connection"].tap()
+        XCTAssertTrue(app.buttons["printers.connection"].waitForExistence(timeout: 10))
+        app.buttons["printers.connection"].tap()
+        app.buttons["connection.editPrinter"].tap()
+        let address = app.textFields["device.host"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        XCTAssertEqual(address.value as? String, "192.168.1.11")
+        app.buttons["connection.findAddress"].tap()
+        let offer = app.buttons["connection.useAddress"]
+        XCTAssertTrue(offer.waitForExistence(timeout: 10))
+        XCTAssertTrue(offer.label.contains("192.168.1.44"))
+        XCTAssertEqual(address.value as? String, "192.168.1.11")
+        offer.tap()
+        XCTAssertEqual(address.value as? String, "192.168.1.44")
+        XCTAssertEqual(app.textFields["device.serial"].value as? String, "31BTEST000001")
+        XCTAssertTrue(element("device.saved-code", app).exists)
+        XCTAssertFalse(app.secureTextFields["device.access-code"].exists)
+        attach("ipad-address-recovery-draft", app)
+        app.buttons["connection.page.done"].tap()
+        app.buttons["printers.done"].tap()
+        app.buttons["app.settings.open"].tap()
+        app.buttons["app.settings.connection"].tap()
+        XCTAssertTrue(app.buttons["printers.connection"].waitForExistence(timeout: 10))
+        app.buttons["printers.connection"].tap()
+        XCTAssertEqual(element("connection.route", app).label, "Direct to printer")
+        app.buttons["connection.editPrinter"].tap()
+        XCTAssertEqual(address.value as? String, "192.168.1.11", "Closing a suggested address must not retarget the printer")
+    }
+
+    func testCheckConnectionUpdatesWhenTheOwnerDisconnectsWithoutReset() {
+        let app = launch(discovery: "none", savedLocal: true)
+        XCTAssertTrue(app.buttons["app.settings.open"].waitForExistence(timeout: 120))
+        app.buttons["app.settings.open"].tap()
+        app.buttons["app.settings.connection"].tap()
+        XCTAssertTrue(app.buttons["printers.connection"].waitForExistence(timeout: 10))
+        app.buttons["printers.connection"].tap()
+        let check = app.buttons["connection.check"]
+        XCTAssertTrue(check.waitForExistence(timeout: 10))
+        XCTAssertTrue(element("connection.savedCode", app).exists)
+        check.tap()
+        let direct = element("connection.check.direct", app)
+        XCTAssertTrue(direct.waitForExistence(timeout: 10))
+        XCTAssertEqual(direct.value as? String, "Live printer report")
+        let disconnect = app.buttons["device.disconnect"]
+        for _ in 0..<5 where !disconnect.isHittable { app.scrollViews["connection.scroll"].swipeUp() }
+        XCTAssertTrue(disconnect.isHittable)
+        disconnect.tap()
+        let offline = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'No current report'"), object: direct)
+        XCTAssertEqual(XCTWaiter.wait(for: [offline], timeout: 8), .completed)
+        XCTAssertEqual(element("connection.headline", app).label, "Not connected")
+        XCTAssertTrue(element("connection.savedCode", app).exists)
+        XCTAssertEqual(app.buttons["remote.check"].label, "Reconnect")
+        XCTAssertFalse(app.buttons["connection.reset"].exists)
+        XCTAssertFalse(app.textFields["setup.find.code"].exists)
+        attach("ipad-saved-disconnected", app)
     }
 
     private func openProvedMacDialog(outcome: String, title: String, confirm: String, screenshot: String) throws
@@ -414,6 +506,10 @@ import UIKit
         settings.tap()
         let connection = app.buttons["app.settings.connection"]
         XCTAssertTrue(connection.waitForExistence(timeout: 10)); connection.tap()
+        if !phone {
+            XCTAssertTrue(app.buttons["printers.connection"].waitForExistence(timeout: 10))
+            app.buttons["printers.connection"].tap()
+        }
         XCTAssertFalse(app.segmentedControls["connection.tab"].exists)
         let pair = app.buttons["setup.pairMac"]
         XCTAssertTrue(pair.waitForExistence(timeout: 10)); pair.tap()

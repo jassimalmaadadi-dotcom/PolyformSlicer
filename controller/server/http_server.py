@@ -1,5 +1,6 @@
 """HTTPS-only authenticated API. There are deliberately no worker-control routes."""
 import http.server
+from contextlib import ExitStack
 import json
 import re
 import secrets
@@ -82,6 +83,9 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
     def respond(self, code, body):
         raw = json.dumps(body, allow_nan=False, separators=(",", ":")).encode()
         self.send_response(code)
+        grant = getattr(self, "_content_authorized", None)
+        if grant is not None and self.command == "GET" and code in (200, 404) and grant():
+            self.send_header("X-Polyform-Printer-Scope", grant.key)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
@@ -222,7 +226,7 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
             raise ControllerError(error.code, error.status) from None
 
     def lan_print_call(self, action):
-        jobs = self.server.service.lan_print
+        jobs = self._operation_service.lan_print
         if jobs is None:
             raise ControllerError("lan_print_disabled", 409)
         from .lan_print import LanPrintError
@@ -268,7 +272,7 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
             raise ControllerError("printer_list_unavailable", 503) from None
 
     def storage_call(self, action):
-        provider = self.server.service.printer_storage
+        provider = self._operation_service.printer_storage
         if provider is None:
             raise ControllerError("storage_disabled", 409)
         from .printer_storage import PrinterStorageError
@@ -292,6 +296,8 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(end - start + 1))
             self.send_header("Accept-Ranges", "bytes")
+            if getattr(self, "_content_authorized", None) is not None:
+                self.send_header("X-Polyform-Printer-Scope", self._content_authorized.key)
             self.send_header("X-Storage-Operation-ID", operation_id)
             if ranges: self.send_header("Content-Range", f"bytes {start}-{end}/{file['size']}")
             self.send_header("X-Artifact-SHA256", file["sha256"])
@@ -302,6 +308,8 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
             remaining = end - start + 1
             deadline = time.monotonic() + (60 if ranges else 300)
             while remaining:
+                check = getattr(self, "_content_authorized", None)
+                if check is not None and not check(): raise ConnectionError("download grant expired")
                 if time.monotonic() >= deadline: raise ConnectionError("download deadline")
                 chunk = handle.read(min(65536, remaining))
                 if not chunk: raise ConnectionError("download truncated")
@@ -325,9 +333,39 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
             raise
 
     def dispatch(self):
+        lease = ExitStack()
         try:
             self.authorized()
-            service = self.server.service
+            service = self._operation_service = self.server.service
+            scope = {}
+            if self.path.startswith("/v1/printers/"):
+                # Resolve only these existing operations. No arbitrary subpaths,
+                # primary fallback, artifact endpoints, controls or pairing.
+                match = re.fullmatch(r"/v1/printers/([0-9a-f]{64})/(.+)", self.path)
+                registry = getattr(service, "printer_contexts", None)
+                routes = {
+                    "GET": r"status|lan-prints/[0-9a-f-]{36}|printer-storage/operations/[0-9a-f-]{36}(?:/content)?",
+                    "POST": (r"lan-prints(?:/nozzle-mapping)?|printer-storage/operations|"
+                             r"(?:lan-prints|printer-storage/operations)/[0-9a-f-]{36}/(?:void|acknowledge)"),
+                }
+                if registry is None or not match or not re.fullmatch(routes.get(self.command, ""), match[2]):
+                    raise ControllerError("not_found", 404)
+                from .printer_contexts import request_owner
+                child, allowed = lease.enter_context(registry.acquire(match[1], request_owner(self.headers)))
+                if match[2] == "status":
+                    self.length(0, required=False)
+                    self._content_authorized = allowed
+                    return self.respond(200, allowed.status(child))
+                parts = match[2].split("/")
+                storage = parts[0] == "printer-storage"
+                index = 2 if storage else 1
+                if len(parts) > index and parts[index] != "nozzle-mapping":
+                    allowed.require("storage" if storage else "print", parts[index],
+                                    creating=parts[-1] == "void")
+                self._content_authorized = allowed
+                self.path = "/v1/" + match[2]
+                self._operation_service = child
+                scope = {"authorized": allowed}
             if self.command == "GET":
                 self.length(0, required=False)
                 if self.path in ("/v1/health", "/v1/status"):
@@ -500,11 +538,11 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
                 self.respond(200, {"mapping": self.bridge_print_call(lambda jobs: jobs.nozzle_mapping(body))})
             elif self.command == "POST" and self.path == "/v1/printer-storage/operations":
                 body = self.lan_print_body()
-                operation, created = self.storage_call(lambda provider: provider.submit(body))
+                operation, created = self.storage_call(lambda provider: provider.submit(body, **scope))
                 self.respond(201 if created else 200, {"operation": operation})
             elif self.command == "POST" and re.fullmatch(r"/v1/printer-storage/operations/[0-9a-f-]{36}/void", self.path):
                 body = self.lan_print_body()
-                self.respond(200, self.storage_call(lambda provider: provider.void(self.path.split("/")[4], body)))
+                self.respond(200, self.storage_call(lambda provider: provider.void(self.path.split("/")[4], body, **scope)))
             elif self.command == "POST" and re.fullmatch(r"/v1/printer-storage/operations/[0-9a-f-]{36}/acknowledge", self.path):
                 body = self.lan_print_body()
                 self.respond(200, {"operation": self.storage_call(lambda provider: provider.acknowledge(self.path.split("/")[4], body))})
@@ -512,7 +550,7 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
                 # Writes the durable record, hands the job to the helper and
                 # returns; it never waits for the printer.
                 body = self.lan_print_body()
-                job, created = self.lan_print_call(lambda jobs: jobs.submit(body))
+                job, created = self.lan_print_call(lambda jobs: jobs.submit(body, **scope))
                 self.respond(202 if created else 200, {"job": job, "created": created})
             elif self.command == "POST" and self.path == "/v1/lan-prints/nozzle-mapping":
                 body = self.lan_print_body()
@@ -521,7 +559,7 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
                 body = self.lan_print_body(required=False)
                 if body is not None and body not in ({}, {"checked": True}):
                     raise ControllerError("invalid_request")
-                self.respond(200, self.lan_print_call(lambda jobs: jobs.void(self.path.split("/")[3])))
+                self.respond(200, self.lan_print_call(lambda jobs: jobs.void(self.path.split("/")[3], **scope)))
             elif self.command == "POST" and re.fullmatch(r"/v1/lan-prints/[0-9a-f-]{36}/acknowledge", self.path):
                 body = self.lan_print_body()
                 self.respond(200, {"job": self.lan_print_call(lambda jobs: jobs.acknowledge(self.path.split("/")[3], body))})
@@ -549,7 +587,8 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
                 from .service import parse_json
                 body = parse_json(self.read_json(count))
                 try:
-                    result = fleet.publish(body)
+                    with service.lock:
+                        result = fleet.publish(body)
                 except FleetConflict as error:
                     raise ControllerError(str(error), 409) from None
                 except (ValueError, TypeError):
@@ -592,6 +631,8 @@ class ControllerHandler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
         except Exception:
             self.respond(500, {"error": {"code": "internal_error", "message": "Request failed."}})
+        finally:
+            lease.close()
 
     do_GET = dispatch
     do_POST = dispatch

@@ -127,6 +127,11 @@ def violations(path, source):
         for match in WORDS.finditer(text):
             position = offset + match.start()
             line = source[source.rfind('\n', 0, position) + 1:source.find('\n', position) if '\n' in source[position:] else len(source)].strip()
+            # Only the exact protocol phase in this expression is exempt, never an adjacent label.
+            if (path.name == 'StudioControllerStore.swift' and text == 'cancelled'
+                    and prefix.endswith('["')
+                    and source.startswith('cancelled", "finished"].contains(job.print_observation?.phase ?? "")', offset)):
+                continue
             if path.suffix == '.swift' and text == 'cancelled' and any(allowed in line for allowed in PROTOCOL_LINES.get(path.name, ())): continue
             # Gallery identifiers are stable internal keys, not displayed titles.
             if path.suffix == '.swift' and re.search(r'\b(?:identifier|id):\s*"$', prefix): continue

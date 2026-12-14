@@ -109,7 +109,7 @@ final class StudioScenarioTests: XCTestCase {
         let plain = StudioProjectPrinterPresence.summary(states) ?? ""
         let followable = StudioProjectPrinterPresence.summary(states, followable: true) ?? ""
         XCTAssertFalse(plain.isEmpty)
-        XCTAssertTrue(followable.hasSuffix("Tap Sync to follow the printer."), followable)
+        XCTAssertTrue(followable.hasSuffix("Check nozzle routing in Prepare."), followable)
     }
     func testA20_presenceTextsAreShortAndPlain() {
         XCTAssertEqual(StudioProjectPrinterPresence.text(.missing), "Not in the printer")

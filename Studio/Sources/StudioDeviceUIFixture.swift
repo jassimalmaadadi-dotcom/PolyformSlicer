@@ -1,6 +1,7 @@
 import Foundation
 #if targetEnvironment(simulator)
 import Combine
+import os
 @MainActor final class StudioSyncFixtureEvidence: ObservableObject { @Published var revision = 0 }
 
 @MainActor final class StudioSavedNoReportFixtureEvidence: ObservableObject {
@@ -16,17 +17,21 @@ import Combine
 /// network connection, or user documents can supply a fixture.
 enum StudioDeviceUIFixture {
     static let phoneAlertAck = "phase3-alert-ack"
+    #if targetEnvironment(simulator)
+    static let stopAway = "stop-away-paused"
+    static let stopRecheck = "stop-recheck"
+    #endif
     static let names = ["monitoring", "monitoring-expiring", "unknown", "sync", "task-controls"] + delayedSyncNames + motionFixtureNames + dropdownFixtureNames + phase3Names
     private static var phase3Names: [String] {
         #if targetEnvironment(simulator)
-        return ["phase3-alert", phoneAlertAck, "phase3-printing", "phase3-overnight-printing", "phase3-paused", "phase3-idle", "phase3-finished", "phase3-remote-printing", "phase3-storage-endpoint", "saved-no-report", "phone-awaiting-report", "phone-printer-rejected", "first-local-setup"]
+        return [stopAway, stopRecheck, "phase3-alert", phoneAlertAck, "phase3-printing", "phase3-overnight-printing", "phase3-paused", "phase3-idle", "phase3-finished", "phase3-remote-idle", "phase3-remote-printing", "phase3-storage-endpoint", "saved-no-report", "phone-awaiting-report", "phone-printer-rejected", "first-local-setup"]
         #else
         return []
         #endif
     }
     private static var dropdownFixtureNames: [String] {
         #if targetEnvironment(simulator)
-        return ["dropdown-stream", "print-hotends", "sync-mixed-nozzles", "sync-active-p1s", "sync-a1-mini",
+        return ["dropdown-stream", "print-hotends", "print-hotends-away", "sync-mixed-nozzles", "sync-ambiguous-nozzles", "sync-active-p1s", "sync-a1-mini",
                 "sync-a1-mini-companion", "sync-a1-mini-projects", "sync-a1-mini-conflict", "sync-a1-mini-external", "sync-a1-capture", "sync-a1-capture-companion",
                 "sync-p2s-cleared", "sync-p1s-capture", "sync-h3c-rack", "sync-h3c-rack-mismatch",
                 "sync-p3c-rack", "sync-p3c-rack-unloaded"]
@@ -41,9 +46,9 @@ enum StudioDeviceUIFixture {
         return []
         #endif
     }
-    private static var delayedSyncNames: [String] {
+    fileprivate static var delayedSyncNames: [String] {
         #if targetEnvironment(simulator)
-        return ["sync-routing", "sync-delayed-report", "sync-no-response", "sync-deltas-before-report", "sync-report-before-refresh"]
+        return ["sync-p2s-print-retry", "sync-routing", "sync-delayed-report", "sync-no-response", "sync-deltas-before-report", "sync-report-before-refresh"]
         #else
         return []
         #endif
@@ -96,7 +101,8 @@ enum StudioDeviceUIFixture {
             (environment["STUDIO_UI_TEST_AMS_HT_DRYING_BLOCK"] == "1" ||
              environment["STUDIO_UI_TEST_AMS_HT_DRYING_CHECKING"] == "1")
         let expires = name == "monitoring-expiring" || name == "task-controls" || name == "dropdown-stream"
-            || name == phoneAlertAck || name == "sync-a1-mini-external" || checksDryingReplies
+            || name == phoneAlertAck || name == "sync-a1-mini-external" || name == "sync-p2s-print-retry" || checksDryingReplies
+            || name == stopAway || name == stopRecheck
         let clock: @Sendable () -> StudioDeviceStore.TransportReceipt = {
             expires ? .init(receivedAt: Date(), receivedUptime: ProcessInfo.processInfo.systemUptime)
                 : .init(receivedAt: fixtureDate, receivedUptime: 0)
@@ -105,9 +111,52 @@ enum StudioDeviceUIFixture {
             makeTransport: { StudioDeviceFixtureTransport(name: name == "monitoring-expiring" ? "monitoring" : name) },
             uptime: { clock().receivedUptime }, date: { clock().receivedAt }, receiptClock: clock,
             modelHistory: modelHistory)
-        _ = store.connect(name: "Studio test printer", host: "192.168.1.20", serial: ["phase3-alert", phoneAlertAck].contains(name) ? "31BTEST000001" : "STUDIOTEST0001",
+        _ = store.connect(name: "Studio test printer", host: "192.168.1.20", serial: ["phase3-alert", phoneAlertAck, stopAway, stopRecheck].contains(name) ? "31BTEST000001" : "STUDIOTEST0001",
                       accessCode: "synthetic-ui-fixture", remember: true)
         return store
+    }
+
+    @MainActor final class StopEvidence: ObservableObject {
+        @Published var reads = 0
+        @Published var commands = 0
+        var stopped = false
+        private var session: UUID?
+        private var pulse: Task<Void, Never>?
+
+        func attach(_ id: UUID, event: @escaping @Sendable (StudioLANEvent) -> Void) {
+            pulse?.cancel()
+            session = id
+            // Keep the initial anonymous phone report anonymous until the
+            // explicit read. After recovery send ordinary matching reports
+            // while paused, even during a long simulator launch.
+            pulse = Task { @MainActor in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    guard session == id, !stopped else { return }
+                    event(.message(StudioDeviceUIFixture.stopReport("PAUSE", identified: reads > 0)))
+                }
+            }
+        }
+
+        func detach(_ id: UUID) {
+            guard session == id else { return }
+            pulse?.cancel(); pulse = nil; session = nil
+        }
+    }
+    @MainActor static let stopEvidence = StopEvidence()
+
+    /// Synthetic H2C field types only, no printer data or actual files.
+    static func stopReport(_ state: String, identified: Bool = true) -> Data {
+        let report: [String: Any] = [
+            "command": "push_status", "msg": 0, "printer_type": "O1C2", "gcode_state": state,
+            "job_id": "0", "task_id": identified ? "41027" : "0", "subtask_id": "0",
+            "subtask_name": "Synthetic bracket", "gcode_file": "bracket.gcode",
+            "mc_percent": 0, "layer_num": 0, "total_layer_num": 70, "stg_cur": 13,
+            "hms": state == "FAILED" ? [] : [["attr": 0x0700_F400, "code": 0x0002_0001],
+                                             ["attr": 0x1800_9300, "code": 0x0002_0003]],
+            "print_error": 0
+        ]
+        return try! JSONSerialization.data(withJSONObject: ["print": report])
     }
 
     @MainActor static let savedNoReportEvidence = StudioSavedNoReportFixtureEvidence()
@@ -123,11 +172,19 @@ enum StudioDeviceUIFixture {
     }
     /// Saved identity and synthetic reports only: no credentials or real transport.
     @MainActor static func additional(endpoints: any StudioPrinterEndpointStore, modelHistory: StudioModelRestrictionHistory) -> StudioDeviceStore? {
+        // Start with an empty slot. The normal add flow must verify and save it.
+        if activeName == "sync-p1s-capture",
+           ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SECOND_PRINTER_FIXTURE"] == "add-p2s" {
+            return StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints,
+                makeTransport: { StudioDeviceFixtureTransport(name: "add-p2s") }, modelHistory: modelHistory)
+        }
         guard wantsSecondPrinter else { return nil }
         let fixtureDate = Date()
         let clock: @Sendable () -> StudioDeviceStore.TransportReceipt = { .init(receivedAt: fixtureDate, receivedUptime: 0) }
+        let simulateSwitch = activeName == "sync" &&
+            ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SECOND_PRINTER_FIXTURE"] == "sync-a1-mini"
         let store = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints,
-            makeTransport: { StudioDeviceFixtureTransport(name: "monitoring") },
+            makeTransport: { StudioDeviceFixtureTransport(name: simulateSwitch ? "sync-a1-mini" : "monitoring") },
             uptime: { clock().receivedUptime }, date: { clock().receivedAt }, receiptClock: clock, modelHistory: modelHistory)
         if let endpoint = try? endpoints.read() {
             _ = store.connect(name: endpoint.name, host: endpoint.host, serial: endpoint.serial,
@@ -263,6 +320,20 @@ enum StudioDeviceUIFixture {
         delayedSyncEvent = event; delayedSyncID = id; delayedSyncRequested = false; delayedSyncMode = mode
         releasedDelayedSync = false
         syncStatusRequests = 0; syncFullReports = 1; syncDeltaReports = 0
+        if mode == "sync-p2s-print-retry" {
+            event(.message(p2sSyncStatus(cleared: false)))
+            // Keep monitoring connected during slow UI runs. Temperature deltas
+            // cannot replace a full report or renew the nozzle or AMS evidence.
+            delayedSyncTask = Task { @MainActor in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    guard delayedSyncID == id else { return }
+                    syncDeltaReports += 1
+                    event(.message(Data(#"{"print":{"command":"push_status","msg":1,"bed_temper":27}}"#.utf8)))
+                }
+            }
+            return
+        }
         event(.message(mode == "sync-routing" ? Data(syncRouting.utf8) : (mode == "sync" || mode == "sync-no-response" ? Data(sync.utf8) : delayedSyncReport(changed: false))))
     }
     @MainActor static func detachDelayedSync(id: UUID) {
@@ -273,13 +344,38 @@ enum StudioDeviceUIFixture {
     @MainActor static func requestDelayedSync(id: UUID) {
         guard delayedSyncID == id else { return }
         syncStatusRequests += 1
+        if delayedSyncMode == "sync-p2s-print-retry" {
+            // Lose the automatic read. Only the next admitted review gets a full response.
+            guard syncStatusRequests == 2 else { return }
+            syncFullReports += 1
+            delayedSyncEvent?(.message(p2sSyncStatus(cleared: false)))
+            return
+        }
+        supplyNextReport(id: id)
+    }
+
+    /// A synthetic unsolicited push. Never invokes the Device or Companion
+    /// client; the app must react exactly as it does to an incoming report.
+    @MainActor static func pushSyncFixtureReport() {
+        guard ProcessInfo.processInfo.environment["STUDIO_UI_TEST_REPORT_CONTROL"] == "1",
+              activeName == delayedSyncMode, let id = delayedSyncID else { return }
+        if delayedSyncMode == "sync-p2s-print-retry" {
+            // Tray presence changed, but the printer has not supplied the new spool identities.
+            syncDeltaReports += 1
+            delayedSyncEvent?(.message(Data(#"{"print":{"command":"push_status","msg":1,"gcode_state":"IDLE","ams":{"tray_exist_bits":"3"}}}"#.utf8)))
+            return
+        }
+        supplyNextReport(id: id)
+    }
+
+    @MainActor private static func supplyNextReport(id: UUID) {
         if delayedSyncMode == "sync" || delayedSyncMode == "sync-routing" {
             // Same-report retention must observe an actual full response, not
             // accidentally pass by re-reading the existing cached inventory.
             syncFullReports += 1; delayedSyncEvent?(.message(Data((delayedSyncMode == "sync-routing" ? syncRouting : sync).utf8)))
             return
         }
-        guard !["sync-no-response", "sync-report-before-refresh"].contains(delayedSyncMode), !delayedSyncRequested else { return }
+        guard delayedSyncMode != "sync-no-response", !delayedSyncRequested else { return }
         delayedSyncRequested = true
         let includesDeltas = delayedSyncMode == "sync-deltas-before-report"
         delayedSyncTask = Task { @MainActor in
@@ -296,7 +392,9 @@ enum StudioDeviceUIFixture {
             // The delta test explicitly releases the final report after it has
             // observed and checked the intermediate state in accessibility.
             if includesDeltas { return }
-            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            if delayedSyncMode != "sync-report-before-refresh" {
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            }
             guard !Task.isCancelled, delayedSyncID == id else { return }
             syncFullReports += 1
             delayedSyncEvent?(.message(delayedSyncReport(changed: true)))
@@ -314,19 +412,6 @@ enum StudioDeviceUIFixture {
         delayedSyncEvent?(.message(delayedSyncReport(changed: true)))
     }
 
-    @MainActor static func didChooseSyncPreset(slotID: String) {
-        // Only this isolated simulator stream responds to the explicit chooser
-        // event. Its status-query handler deliberately cannot emit report B.
-        guard activeName == "sync-report-before-refresh", delayedSyncMode == "sync-report-before-refresh",
-              slotID == "0:1", let id = delayedSyncID, !delayedSyncRequested else { return }
-        delayedSyncRequested = true
-        delayedSyncTask = Task { @MainActor in
-            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-            guard !Task.isCancelled, delayedSyncID == id else { return }
-            syncFullReports += 1
-            delayedSyncEvent?(.message(delayedSyncReport(changed: true)))
-        }
-    }
     private static func delayedSyncReport(changed: Bool) -> Data {
         var body = try! JSONSerialization.jsonObject(with: Data(sync.utf8)) as! [String: Any]
         var report = body["print"] as! [String: Any]
@@ -353,7 +438,7 @@ enum StudioDeviceUIFixture {
 
     @MainActor static var syncRefreshTestEvidence: String {
         #if targetEnvironment(simulator)
-        guard let activeName, ["sync", "sync-routing", "sync-delayed-report", "sync-no-response", "sync-deltas-before-report", "sync-report-before-refresh"].contains(activeName),
+        guard let activeName, activeName == "sync" || delayedSyncNames.contains(activeName),
               delayedSyncID != nil else { return "" }
         let values: [String: Any] = ["fixture": activeName, "status_requests": syncStatusRequests,
                                     "full_reports": syncFullReports, "delta_reports": syncDeltaReports,
@@ -440,7 +525,7 @@ enum StudioDeviceUIFixture {
     /// Every field is synthetic. The acknowledgment scenario republishes this
     /// same paused job when the app requests fresh status.
     static func phase3Report(_ name: String) -> Data {
-        let idle = name == "phase3-idle" || name == "phase3-finished"
+        let idle = name == "phase3-idle" || name == "phase3-remote-idle" || name == "phase3-finished"
         var body = try! JSONSerialization.jsonObject(with: idle ? motionIdle : Data(monitoring.utf8)) as! [String: Any]
         var report = body["print"] as! [String: Any]
         // The job-control fixture represents an identified active job. Anonymous reports are exercised separately.
@@ -576,6 +661,19 @@ enum StudioDeviceUIFixture {
         sync.replacingOccurrences(of: #"{"id":0},{"id":1}"#,
             with: #"{"id":0,"snow":0,"info":2},{"id":1,"snow":65535,"info":0}"#)
     }
+    // The Away sheet keeps this identical A4 report throughout. Only
+    // Companion's separate, authenticated model evidence changes on refresh.
+    static let productOnlyH2C = ProcessInfo.processInfo.environment["STUDIO_UI_TEST_H2C_PRODUCT_ONLY"] == "1"
+    static let awayHotendReport = Data((productOnlyH2C
+        ? sync.replacingOccurrences(of: #""printer_type":"O1C2""#, with: #""fun":"1000000000000000""#)
+        : sync)
+        .replacingOccurrences(of: #""tray_exist_bits":"1""#, with: #""tray_exist_bits":"8""#)
+        .replacingOccurrences(of: #""tray":[{"id":"0""#, with: #""tray":[{"id":"3""#).utf8)
+    // Record each request before the controller can read status in the
+    // same turn. Transport callbacks are not restricted to the main actor.
+    fileprivate static let awayHotendCounters = OSAllocatedUnfairLock(initialState: (reads: 0, commands: 0))
+    static var awayHotendEvidence: (reads: Int, commands: Int) { awayHotendCounters.withLock { $0 } }
+
     static var syncMixedNozzles: Data {
         var report = try! JSONSerialization.jsonObject(with: Data(sync.utf8)) as! [String: Any]
         var printReport = report["print"] as! [String: Any]
@@ -595,6 +693,7 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
     private let name: String
     private let taskFixtureID = UUID()
     private var printEvent: (@Sendable (StudioLANEvent) -> Void)?
+    private var stopSerial: String?
     private static let fixtureLimiter = StudioStatusRequestLimiter()
     private var fixtureSerial: String { "synthetic-" + (ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"] ?? "unscoped") }
     private var fixtureDeferred: DispatchWorkItem?
@@ -610,7 +709,7 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
     #endif
     var usesRemoteAccess: Bool {
         #if targetEnvironment(simulator)
-        return ["phase3-remote-printing", "sync-a1-mini-companion", "sync-a1-capture-companion"].contains(name)
+        return [StudioDeviceUIFixture.stopAway, "phase3-remote-idle", "phase3-remote-printing", "print-hotends-away", "sync-a1-mini-companion", "sync-a1-capture-companion"].contains(name)
         #else
         return false
         #endif
@@ -638,6 +737,16 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
         if name == "phase3-storage-endpoint" || name == "saved-no-report" { return }
         if name == "phone-printer-rejected" {
             event(.failed("The printer declined the access code."))
+            return
+        }
+        // Repeated interruption before subscription keeps the real backoff
+        // running until the owner cancels this draft and tries again.
+        if name == "add-p2s", host == "192.168.1.22", serial == "STUDIOTEST0003", accessCode == "12345677" {
+            event(.interrupted("The printer could not be reached."))
+            return
+        }
+        if name == "add-p2s", host != "192.168.1.22" || serial != "STUDIOTEST0003" || accessCode != "12345678" {
+            event(.failed("The printer rejected the LAN access code. Check the code on the printer and reconnect."))
             return
         }
         #endif
@@ -676,9 +785,9 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
             event(.message(Data(StudioDeviceUIFixture.a1CapturedVersion.utf8)))
             return
         }
-        if name == "sync-p2s-cleared" {
+        if name == "sync-p2s-cleared" || name == "add-p2s" {
             printEvent = event
-            event(.message(StudioDeviceUIFixture.p2sSyncStatus(cleared: true)))
+            event(.message(StudioDeviceUIFixture.p2sSyncStatus(cleared: name == "sync-p2s-cleared")))
             return
         }
         if name == "sync-p1s-capture" {
@@ -689,8 +798,24 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
         }
         #endif
         if useFixtureLimiter { _ = Self.fixtureLimiter.request(serial: fixtureSerial) }
-        if name != "unknown" { event(.message(Data(StudioDeviceUIFixture.version.utf8))) }
+        if name != "unknown" && name != "sync-p2s-print-retry" {
+            let version = name == "sync-active-p1s" ? StudioDeviceUIFixture.p1sCapturedVersion : StudioDeviceUIFixture.version
+            event(.message(Data(version.utf8)))
+        }
         #if targetEnvironment(simulator)
+        if name == StudioDeviceUIFixture.stopAway || name == StudioDeviceUIFixture.stopRecheck {
+            stopSerial = serial
+            printEvent = event
+            let id = taskFixtureID
+            Task { @MainActor in StudioDeviceUIFixture.stopEvidence.attach(id, event: event) }
+            if name == StudioDeviceUIFixture.stopAway {
+                event(.message(StudioDeviceUIFixture.stopReport("RUNNING")))
+                event(.message(Data(#"{"print":{"command":"push_status","msg":1,"gcode_state":"PAUSE"}}"#.utf8)))
+            } else {
+                event(.message(StudioDeviceUIFixture.stopReport("PAUSE", identified: false)))
+            }
+            return
+        }
         if name.hasPrefix("phase3-") {
             if name == StudioDeviceUIFixture.phoneAlertAck {
                 printEvent = event
@@ -699,9 +824,9 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
             event(.message(StudioDeviceUIFixture.phase3Report(name)))
             return
         }
-        if name == "print-hotends" {
+        if name == "print-hotends" || name == "print-hotends-away" {
             printEvent = event
-            event(.message(Data(StudioDeviceUIFixture.sync.utf8)))
+            event(.message(name == "print-hotends-away" ? StudioDeviceUIFixture.awayHotendReport : Data(StudioDeviceUIFixture.sync.utf8)))
             return
         }
         if name == "dropdown-stream" {
@@ -716,8 +841,12 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
         if name == "sync-active-p1s" {
             event(.message(Data(#"{"print":{"command":"push_status","msg":0,"printer_type":"C12","gcode_state":"IDLE","nozzle_diameter":"0.4","nozzle_type":"hardened_steel","ams":{"ams_exist_bits":"1","tray_exist_bits":"3","ams":[{"id":"0","tray":[{"id":"0","tray_info_idx":"GFA00","tray_type":"PLA","tray_color":"000000FF"},{"id":"1","tray_info_idx":"GFA00","tray_type":"PLA","tray_color":"D85A05FF"}]}]}}}"#.utf8))); return
         }
-        if name == "sync-mixed-nozzles" {
-            event(.message(StudioDeviceUIFixture.syncMixedNozzles)); return
+        if name == "sync-mixed-nozzles" || name == "sync-ambiguous-nozzles" {
+            let report = name == "sync-mixed-nozzles" ? StudioDeviceUIFixture.syncMixedNozzles :
+                Data(StudioDeviceUIFixture.sync
+                    .replacingOccurrences(of: #""diameter":0.4"#, with: #""diameter":0.6"#)
+                    .replacingOccurrences(of: #""id":16,"diameter":0.6"#, with: #""id":16,"diameter":0.2"#).utf8)
+            event(.message(report)); return
         }
         if name == "preparing" {
             event(.message(StudioDeviceUIFixture.preparing))
@@ -729,7 +858,7 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
                                                                        flowDynamics: variant == "flow-dynamics") }
             return
         }
-        if ["sync", "sync-routing", "sync-delayed-report", "sync-no-response", "sync-deltas-before-report", "sync-report-before-refresh"].contains(name) {
+        if name == "sync" || StudioDeviceUIFixture.delayedSyncNames.contains(name) {
             let id = taskFixtureID, mode = name
             Task { @MainActor in StudioDeviceUIFixture.attachDelayedSync(event, id: id, mode: mode) }
             return
@@ -744,15 +873,20 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
     }
     func disconnect() {
         fixtureGeneration = UUID(); fixtureDeferred?.cancel(); fixtureDeferred = nil
-        printEvent = nil
+        printEvent = nil; stopSerial = nil
         #if targetEnvironment(simulator)
+        if name == StudioDeviceUIFixture.stopAway || name == StudioDeviceUIFixture.stopRecheck {
+            let id = taskFixtureID
+            Task { @MainActor in StudioDeviceUIFixture.stopEvidence.detach(id) }
+            return
+        }
         if name == "dropdown-stream" {
             let id = taskFixtureID
             Task { @MainActor in StudioDeviceUIFixture.detachDropdown(id: id) }
             return
         }
         if ["filament", "filament-track-switch", "flow-dynamics"].contains(name) { Task { @MainActor in StudioFilamentUIFixture.shared.detach() }; return }
-        if ["sync", "sync-routing", "sync-delayed-report", "sync-no-response", "sync-deltas-before-report", "sync-report-before-refresh"].contains(name) {
+        if name == "sync" || StudioDeviceUIFixture.delayedSyncNames.contains(name) {
             let id = taskFixtureID
             Task { @MainActor in StudioDeviceUIFixture.detachDelayedSync(id: id) }
             return
@@ -763,6 +897,27 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
         Task { @MainActor in StudioDeviceUIFixture.detachTaskFixture(id: id) }
     }
     #if targetEnvironment(simulator)
+    func sendConfirmedStop(_ json: Data, permit: StudioStopPublicationPermit, completion: @escaping @Sendable (Bool) -> Void) {
+        guard let event = printEvent, let serial = stopSerial else { completion(false); return }
+        let id = taskFixtureID
+        Task { @MainActor in
+            let evidence = StudioDeviceUIFixture.stopEvidence
+            guard !evidence.stopped,
+                  let packet = try? JSONDecoder().decode([String: [String: String]].self, from: json),
+                  let sequence = packet["print"]?["sequence_id"], sequence == permit.sequence,
+                  packet == ["print": ["command": "stop", "param": "", "sequence_id": sequence]],
+                  permit.publish(serial: serial, { evidence.stopped = true }) else {
+                completion(false); return
+            }
+            evidence.detach(id)
+            evidence.commands += 1
+            completion(true)
+            let reply = ["print": ["command": "stop", "sequence_id": sequence, "result": "success"]]
+            event(.message(try! JSONEncoder().encode(reply)))
+            event(.message(StudioDeviceUIFixture.stopReport("FAILED")))
+        }
+    }
+
     func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) {
         if name == "phone-awaiting-report" {
             Task { @MainActor in StudioDeviceUIFixture.phoneTransportEvidence.recordAttempt(); completion(false) }
@@ -786,6 +941,11 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
                 printEvent(.message(data))
             }
             return
+        }
+        if name == "print-hotends-away" {
+            StudioDeviceUIFixture.awayHotendCounters.withLock { $0.commands += 1 }
+            completion(false)
+            return // Even a read-only query must go through Companion.
         }
         if name == "saved-no-report" {
             Task { @MainActor in StudioDeviceUIFixture.savedNoReportEvidence.recordAttempt(); completion(false) }
@@ -843,6 +1003,17 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
         printEvent(.message(report))
     }
     #endif
+    #if targetEnvironment(simulator)
+    func requestPrintStatus(_ read: StudioStatusRequestLimiter.PrintRead, serial: String) -> StudioStatusRequestLimiter.Decision {
+        guard name == "sync-p2s-print-retry" else { requestFullStatus(); return .sent }
+        let decision = Self.fixtureLimiter.requestForPrint(read, serial: fixtureSerial)
+        if decision == .sent, read == .review {
+            let id = taskFixtureID
+            Task { @MainActor in StudioDeviceUIFixture.requestDelayedSync(id: id) }
+        }
+        return decision
+    }
+    #endif
     func requestFullStatus() { requestFixtureStatus(interactive: false) { _ in } }
     func requestFullStatus(completion: @escaping @Sendable (StudioStatusRequestLimiter.Decision?) -> Void) {
         requestFixtureStatus(interactive: true, completion: completion)
@@ -866,16 +1037,30 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
     }
     private func publishFullStatus(interactive: Bool) {
         #if targetEnvironment(simulator)
+        if name == StudioDeviceUIFixture.stopAway || name == StudioDeviceUIFixture.stopRecheck {
+            let event = printEvent
+            Task { @MainActor in
+                let evidence = StudioDeviceUIFixture.stopEvidence
+                evidence.reads += 1
+                event?(.message(StudioDeviceUIFixture.stopReport(evidence.stopped ? "FAILED" : "PAUSE")))
+            }
+            return
+        }
         if let report = StudioDeviceUIFixture.rackReport(fixture: name) {
             printEvent?(.message(report))
+            return
+        }
+        if name == "print-hotends-away" {
+            if interactive { StudioDeviceUIFixture.awayHotendCounters.withLock { $0.reads += 1 } }
+            printEvent?(.message(StudioDeviceUIFixture.awayHotendReport))
             return
         }
         if name == "sync-p1s-capture" {
             printEvent?(.message(Data(StudioDeviceUIFixture.p1sCapturedStatus.utf8)))
             return
         }
-        if name == "sync-p2s-cleared" {
-            printEvent?(.message(StudioDeviceUIFixture.p2sSyncStatus(cleared: true)))
+        if name == "sync-p2s-cleared" || name == "add-p2s" {
+            printEvent?(.message(StudioDeviceUIFixture.p2sSyncStatus(cleared: name == "sync-p2s-cleared")))
             return
         }
         if ["sync-a1-capture", "sync-a1-capture-companion"].contains(name) {
@@ -901,7 +1086,8 @@ final class StudioDeviceFixtureTransport: StudioLANTransport {
             Task { @MainActor in StudioFilamentUIFixture.shared.publishRequestedStatus(interactive: interactive) }
             return
         }
-        if ["sync", "sync-routing", "sync-delayed-report", "sync-no-response", "sync-deltas-before-report", "sync-report-before-refresh"].contains(name) {
+        if name == "sync-p2s-print-retry" { return }
+        if name == "sync" || StudioDeviceUIFixture.delayedSyncNames.contains(name) {
             let id = taskFixtureID
             Task { @MainActor in StudioDeviceUIFixture.requestDelayedSync(id: id) }
             return

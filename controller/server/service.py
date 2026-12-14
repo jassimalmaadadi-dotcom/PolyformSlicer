@@ -21,7 +21,7 @@ if os.name != "nt":
 from controller.companion_identity import identity as companion_identity
 
 from .archive import ArchiveRejected, CHUNK, MAX_ARTIFACT, validate_archive
-from .lan_print import RACK_MODELS
+from .lan_print import RACK_MODELS, H2CProductIdentity
 from .storage import DEFAULT_STORAGE_BUDGET, DEFAULT_FREE_SPACE_RESERVE, StorageBudget, StorageError
 from . import paired_confirmation
 from . import print_review, print_dispatch, dispatch_authorization
@@ -270,6 +270,7 @@ PRINTER_IDENTITY_SOURCES = ("connect_selected_device_ui", "connect_about_ui", "c
 
 
 class ControllerService:
+    printer_authorized = printer_parent = None
     @staticmethod
     def _state_resources(directory, stage_root, storage_budget_bytes, free_space_reserve_bytes):
         root = private_directory(directory)
@@ -306,10 +307,17 @@ class ControllerService:
 
     def __init__(self, directory, controller_id, *, clock=time.monotonic, wall=time.time, stage_root=None,
                  storage_budget_bytes=MAX_STORAGE, free_space_reserve_bytes=DEFAULT_FREE_SPACE_RESERVE,
-                 paired_client_id=None, motion_controls=None):
+                 paired_client_id=None, motion_controls=None, printer_parent=None):
         self.root, self.artifacts, self.model_restrictions, self.storage = self._state_resources(
             directory, stage_root, storage_budget_bytes, free_space_reserve_bytes
         )
+        self.printer_parent, self.printer_authorized = printer_parent, None
+        if printer_parent is not None:
+            # Reuse the authenticated controller's budget, immutable uploads
+            # and persistent serial restrictions. Only job state is separate.
+            self.model_restrictions.close()
+            self.model_restrictions = printer_parent.model_restrictions
+            self.storage, self.artifacts = printer_parent.storage, printer_parent.artifacts
         self.controller_id = identity(controller_id)
         self.bambu_bridge = None  # optional status source (bambu_bridge.BambuBridge)
         self.bridge_print = None  # optional print-job ledger (bridge_print.BridgePrintJobs)
@@ -337,7 +345,7 @@ class ControllerService:
         self.dispatch_deadlines = {}
         self.guarded_dispatch_validator = None
         self._prepared_review_origins = {}
-        self.session_id = str(uuid.uuid4())
+        self.session_id = printer_parent.session_id if printer_parent is not None else str(uuid.uuid4())
         self.clock, self.wall = clock, wall
         self.mobile_connections = MobileConnections(clock)
         self.lock = threading.RLock()
@@ -521,7 +529,8 @@ class ControllerService:
             return self.artifact_transfers
 
     def close(self):
-        self.model_restrictions.close()
+        if self.printer_parent is None:
+            self.model_restrictions.close()
         if self.artifact_transfers is not None:
             self.artifact_transfers.close()
         if self.motion_controls is not None:
@@ -592,6 +601,8 @@ class ControllerService:
 
     def model_write_block(self, serial_sha256=None, *, rack_project=None, a1_project=False):
         """Fail closed on writes using only current authenticated report-stream evidence."""
+        if self.printer_authorized is not None and not self.printer_authorized():
+            return 'printer_identity_unavailable'
         with self.lock:
             worker = self.worker
             if not worker or not 0 <= self.clock() - worker['seen'] <= WORKER_FRESHNESS: return 'printer_identity_unavailable'
@@ -609,6 +620,9 @@ class ControllerService:
                     or type(selected) is not str or (serial_sha256 is not None and selected != serial_sha256)
                     or not -5 <= self.wall() - timestamp(printer['observed_at']) <= 30): return 'printer_identity_unavailable'
                 native = getattr(self, '_native_model_sink', None)
+                if ((rack_project is not None or a1_project) and native is not None
+                        and native.firmware_blocks_print()):
+                    return 'printer_identity_unavailable'
                 if rack_project is not None:
                     if (identity.get('source') != 'lan_authenticated_mqtt' or native is None
                             or not native.has_current_full or native.printer is not printer
@@ -653,6 +667,8 @@ class ControllerService:
             subscription, evidence = sink.model_status()
             if subscription is None:
                 return None
+            if sink.h2c_requires_product_review():
+                return H2CProductIdentity(subscription["session_id"], sink.h2c_product_eligible())
             model = sink.a1_version_model_status() or (evidence or {}).get("printer_type")
             return subscription.get("session_id"), model
 
@@ -2194,6 +2210,8 @@ class ControllerService:
     def lan_print_artifact(self, artifact_id):
         """Read-only record of an uploaded, digest-verified artifact for the LAN
         print ledger: {sha256, byte_count, plates, path}, or None."""
+        if self.printer_parent is not None:
+            return self.printer_parent.lan_print_artifact(artifact_id)
         try:
             artifact_id = identity(artifact_id)
         except ControllerError:

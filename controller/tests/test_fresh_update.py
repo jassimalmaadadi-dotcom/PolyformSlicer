@@ -58,7 +58,34 @@ class Services:
         return set(builds.values()) == {installed} and installed not in self.unhealthy
 
 
-class UpdateFixture:
+class IdleActivity:
+    """Offline cached status and real SQLite ledgers for all update entry points."""
+    def seed_idle(self):
+        self.state = self.root/'state'
+        self.jobs = self.database('jobs', 'CREATE TABLE jobs(state TEXT)')
+        self.lan = self.database('lan-prints', 'CREATE TABLE lan_print_jobs(state TEXT, acknowledged INTEGER)')
+        self.relay()
+        self.status = {'ok': True, 'controller_id': json.loads(f.read_private(self.private/'controller.json'))['controller_id'],
+                       'companion_build': {'build_id': self.old_build}, 'printer': None,
+                       'unresolved_print_ids': [], 'lan_print': {'blocking_state': None}}
+        self.updater.activity = Mock(return_value=self.status)
+
+    def database(self, name, query):
+        path = self.state/(name+'.sqlite3')
+        db = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(db.close)
+        path.chmod(0o600)
+        db.execute(query)
+        return db
+
+    def relay(self, **extra):
+        path = self.private/'connector-health.json'
+        path.write_bytes(f.canonical({'build_id': self.old_build, 'ready': False, 'pid': 101,
+                                      'updated': time.time(), **extra}))
+        path.chmod(0o600)
+
+
+class UpdateFixture(IdleActivity):
     old_name = new_name = 'Studio Companion.app'
 
     def setUp(self):
@@ -83,6 +110,7 @@ class UpdateFixture:
         self.services = Services(self.app); self.open_windows = []
         self.updater = u.FreshUpdater(self.root, self.agents, self.services, runtime=runtime,
                                       copy=lambda source, target: shutil.copytree(source, target), others=lambda app, pids: self.open_windows)
+        self.seed_idle()
         self.records = {name: f.read_private(self.private/name) for name in u.RECORDS}
         self.kept = {name: f.read_private(self.private/name) for name in ('controller.json', 'remote.json', 'gateway.json', 'host.json',
                                                                            'controller.pem', 'controller-key.pem')}
@@ -120,6 +148,8 @@ class FreshUpdateTests(UpdateFixture, unittest.TestCase):
     def test_going_back_restores_the_first_records_exactly(self):
         previous_out = self.base/'kept/Studio Companion.app'; previous_out.parent.mkdir()
         self.updater.apply(self.candidate, self.updater.inspect(self.candidate)[1], previous_out)
+        self.status['companion_build']['build_id'] = self.new_build
+        self.relay(build_id=self.new_build)
         self.updater.apply(previous_out, self.updater.inspect(previous_out)[1])
         self.assertEqual(self.helper_text(), b'helper old')
         self.assertEqual({name: f.read_private(self.private/name) for name in u.RECORDS}, self.records)
@@ -238,33 +268,10 @@ class CustomerInstallTests(UpdateFixture, unittest.TestCase):
         super().setUp()
         self.metadata(self.app, '28')
         self.metadata(self.candidate, '29')
-        self.state = self.root/'state'
-        self.jobs = self.database('jobs', 'CREATE TABLE jobs(state TEXT)')
-        self.lan = self.database('lan-prints', 'CREATE TABLE lan_print_jobs(state TEXT, acknowledged INTEGER)')
-        self.relay()
-        self.status = {'ok': True, 'controller_id': json.loads(f.read_private(self.private/'controller.json'))['controller_id'],
-                       'companion_build': {'build_id': self.old_build}, 'printer': None,
-                       'unresolved_print_ids': [], 'lan_print': {'blocking_state': None}}
-        self.updater.activity = Mock(return_value=self.status)
-
-    def database(self, name, query):
-        path = self.state/(name+'.sqlite3')
-        db = sqlite3.connect(path, isolation_level=None)
-        self.addCleanup(db.close)
-        path.chmod(0o600)
-        db.execute(query)
-        return db
-
     def metadata(self, app, version, **extra):
         (app/'Contents/Info.plist').write_bytes(plistlib.dumps({
             'CFBundleVersion': version, 'CFBundleExecutable': 'studio-printer-link',
             'CFBundleIdentifier': 'org.polyform.Studio.ControllerPrinterLink', 'StudioFreshSetupAvailable': True, **extra}))
-
-    def relay(self, **extra):
-        path = self.private/'connector-health.json'
-        path.write_bytes(f.canonical({'build_id': self.old_build, 'ready': False, 'pid': 101,
-                                      'updated': time.time(), **extra}))
-        path.chmod(0o600)
 
     def review(self):
         return self.updater.inspect_install(self.candidate)['plan_sha256']
@@ -356,6 +363,62 @@ class CustomerInstallTests(UpdateFixture, unittest.TestCase):
                 self.assertEqual(self.services.calls,[])
                 self.relay(); self.open_windows.clear()
                 self.lan.execute('DELETE FROM lan_print_jobs'); self.jobs.execute('DELETE FROM jobs')
+
+    def test_secondary_printer_ledgers_block_an_update_even_after_removal(self):
+        name = "printer-" + "f" * 64
+        (self.state / name).mkdir(mode=0o700)
+        printing = self.database(name + "/lan-prints", "CREATE TABLE lan_print_jobs(state TEXT, acknowledged INTEGER)")
+        files = self.database(name + "/printer-storage", "CREATE TABLE printer_storage_operations(state TEXT, acknowledged INTEGER)")
+        seal = self.review()
+        for db, table, state in ((printing, "lan_print_jobs", "uploading"),
+                                 (printing, "lan_print_jobs", "unconfirmed"),
+                                 (files, "printer_storage_operations", "running"),
+                                 (files, "printer_storage_operations", "uncertain")):
+            db.execute(f"INSERT INTO {table} VALUES (?,0)", (state,))
+            with self.assertRaisesRegex(f.SetupError, "update_busy"):
+                self.updater.apply_install(self.candidate, seal)
+            self.assertEqual(self.services.calls, [])
+            self.assert_untouched()
+            db.execute(f"UPDATE {table} SET state='failed', acknowledged=1")
+        self.assertEqual(self.review(), seal)
+
+    def test_secondary_print_needs_a_terminal_report_for_that_job_even_after_mobile_removal(self):
+        digest = 'e' * 64
+        name = 'printer-' + digest
+        (self.state/name).mkdir(mode=0o700)
+        printing = self.database(name + '/lan-prints', 'CREATE TABLE lan_print_jobs('
+                                 'job_id TEXT PRIMARY KEY, updated_at REAL, state TEXT, acknowledged INTEGER)')
+        self.database(name + '/printer-storage', 'CREATE TABLE printer_storage_operations(state TEXT, acknowledged INTEGER)')
+        job, started = str(uuid.uuid4()), time.time() - 60
+        printing.execute("INSERT INTO lan_print_jobs VALUES (?, ?, 'printing', 0)", (job, started))
+        seal = self.review()
+        idle = dict(printer_serial_sha256=digest, state='idle')
+        self.status['printer_fleet'] = {'printers': []}
+        pending = 'update_printer_confirmation_required'
+        for report, reason in [([], pending), ([dict(idle, state='unknown')], pending), ([idle], pending),
+                               ([dict(idle, printer_serial_sha256='d' * 64)], pending),
+                               ([idle, idle], 'update_activity_unavailable'), ([dict(idle, state='printing')], 'update_busy'),
+                               ([dict(idle, state='paused')], 'update_busy')]:
+            with self.subTest(report=report):
+                self.status['secondary_printer_activity'] = report
+                with self.assertRaisesRegex(f.SetupError, reason): self.updater.apply_install(self.candidate, seal)
+                self.assertEqual(self.services.calls, [])
+                self.assert_untouched()
+        # Even a matching idle snapshot cannot clear a newly confirmed job
+        # between the status read and acquiring the submission locks.
+        self.status['secondary_printer_activity'] = []
+        printing.execute("CREATE TABLE secondary_print_terminal(job_id TEXT PRIMARY KEY, observed_at REAL)")
+        for identifier, stamp in [(str(uuid.uuid4()), started+1), (job, started-1), (job, started),
+                                  (job, time.time()+3600), (job, 'unknown')]:
+            printing.execute("INSERT OR REPLACE INTO secondary_print_terminal VALUES (?,?)", (identifier, stamp))
+            with self.assertRaisesRegex(f.SetupError, pending): self.updater.apply_install(self.candidate, seal)
+            self.assertEqual(self.services.calls, [])
+            self.assert_untouched()
+        printing.execute("INSERT OR REPLACE INTO secondary_print_terminal VALUES (?,?)", (job, started+1))
+        self.status['secondary_printer_activity'] = [dict(idle, state='printing')]
+        with self.assertRaisesRegex(f.SetupError, 'update_busy'): self.updater.apply_install(self.candidate, seal)
+        self.status['secondary_printer_activity'] = []
+        self.assertEqual(self.updater.apply_install(self.candidate, seal)['status'], 'committed')
 
     def test_relay_and_lan_history_do_not_disable_later_updates(self):
         for state in ('uploading','sending','sent','unconfirmed','attention','uncertain'):

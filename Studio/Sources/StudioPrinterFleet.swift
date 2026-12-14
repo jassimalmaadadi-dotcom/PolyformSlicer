@@ -6,8 +6,8 @@ import SwiftUI
 /// (owner, 13 Nov 2026: "if i have an h2c and an h3c how do i connect to both").
 ///
 /// The first printer keeps everything it had: its saved details, the Mac
-/// companion and the away-from-home route. Every further printer is reached
-/// on the home network and has its own saved details in `printers.json`.
+/// companion and the away-from-home route. Further printers retain their own
+/// saved details and can use an independently authorized Companion context.
 /// One printer is picked: Sync, printing, the camera and the Device page act
 /// on it. The others stay connected and keep reporting.
 @MainActor final class StudioPrinterFleet: ObservableObject {
@@ -19,21 +19,34 @@ import SwiftUI
     }
 
     @Published private(set) var members: [Member]
-    @Published private(set) var pickedID: UUID { didSet { if oldValue != pickedID { syncCompanion() } } }
+    @Published private(set) var pickedID: UUID {
+        willSet {
+            if newValue != pickedID { members.first { $0.id == pickedID }?.store.rotateStopConfirmation() }
+        }
+        didSet { if oldValue != pickedID { syncCompanion() } }
+    }
     /// A change in any member's name or connection, for the printer menu.
     @Published private(set) var revision = 0
 
-    /// The Mac companion's store (the first printer's) and the one a further
-    /// printer's screens get instead: no computer.
+    /// The first printer owns pairing. New or unavailable members can still
+    /// use the local-only placeholder before they have a saved identity.
     var firstController: StudioControllerStore? { didSet { bindCompanion() } }
     var homeController: StudioControllerStore?
+    /// The existing application ledger, shared across printer selections.
+    weak var recoveryPrinter: StudioLANPrinter?
     private var companionWatch: AnyCancellable?
     private var companionSync: Task<Void, Never>?
     private var companionHeartbeat: Task<Void, Never>?
     private var reportingActive = false
     private var sendAgain = false
     private var legacyConnection: UUID?
-    func controller(for member: Member) -> StudioControllerStore? { member.first ? firstController : homeController }
+    func controller(for member: Member) -> StudioControllerStore? {
+        if member.first { return firstController }
+        guard members.contains(where: { $0.id == member.id && $0.store === member.store }),
+              let endpoint = member.store.endpoint, let printer = StudioMobileFleetInventory.Printer(endpoint),
+              !holds(serial: endpoint.serial, besides: member.id) else { return homeController }
+        return firstController?.additionalPrinter(printer.id) ?? homeController
+    }
 
     private let roster: any StudioPrinterRosterStore
     private let makeStore: (any StudioPrinterEndpointStore, UUID) -> StudioDeviceStore
@@ -84,16 +97,41 @@ import SwiftUI
         return member
     }
 
-    /// Forgets a printer: its saved details and access code go, its connection closes.
-    func remove(_ id: UUID) {
-        guard let member = members.first(where: { $0.id == id }), !member.first else { return }
+    /// A missing reply is still an outstanding operation. Retain its saved
+    /// printer so the original Companion context can reconcile after relaunch.
+    func removalBlock(for id: UUID) -> String? {
+        guard let member = members.first(where: { $0.id == id }), !member.first else { return nil }
+        guard let saved = try? roster.read() else { return "Unlock this device and check the saved printer list before removing a printer." }
+        let endpoints = [member.store.endpoint, saved.slots.first(where: { $0.id == id })?.endpoint].compactMap { $0 }
+        guard !endpoints.isEmpty, let printer = recoveryPrinter else { return nil }
+        if printer.recordIssue != nil || printer.fileTransfers.issue != nil {
+            return "Print or file history is unavailable. Reopen Slicer and check the history before removing this printer."
+        }
+        let targets = Set(endpoints.map { StudioRemotePrintPolicy.printerSerialSHA256($0.serial.uppercased()) })
+        if printer.jobs.contains(where: { job in
+            job.blocks && job.macPrinterScope.map(targets.contains) == true
+        }) {
+            return "Check the earlier print with Companion in the Print sheet before removing this printer."
+        }
+        if printer.fileTransfers.records.contains(where: { $0.blocks && targets.contains($0.printerSHA256) }) {
+            return "Finish or check the earlier file transfer in the Print sheet before removing this printer."
+        }
+        return nil
+    }
+
+    /// Forgets a printer only after rechecking at confirmation time.
+    @discardableResult func remove(_ id: UUID) -> Bool {
+        guard let member = members.first(where: { $0.id == id }), !member.first,
+              removalBlock(for: id) == nil else { return false }
         member.store.forget()
-        try? roster.remove(id)
+        guard member.store.endpoint == nil else { return false }
+        do { try roster.remove(id) } catch { return false }
         watches[id] = nil
         members.removeAll { $0.id == id }
         if pickedID == id { pickedID = Self.firstID }
         persistPicked()
         refreshFurtherPrinters()
+        return true
     }
 
     /// After the connection form closes: a new entry that never got a working
@@ -114,9 +152,11 @@ import SwiftUI
 
     /// An entry that was added but never given a printer is not kept.
     func dropEmpty(keeping kept: UUID? = nil) {
-        let empty = members.filter { !$0.first && $0.id != kept && $0.store.endpoint == nil }
+        guard let saved = try? roster.read() else { return }
+        let savedIDs = Set(saved.slots.map(\.id))
+        let empty = members.filter { !$0.first && $0.id != kept && $0.store.endpoint == nil && !savedIDs.contains($0.id) }
         guard !empty.isEmpty else { return }
-        for member in empty { watches[member.id] = nil; try? roster.remove(member.id) }
+        for member in empty { watches[member.id] = nil }
         members.removeAll { member in empty.contains { $0.id == member.id } }
         if !members.contains(where: { $0.id == pickedID }) { pickedID = Self.firstID }
     }
@@ -146,6 +186,11 @@ import SwiftUI
 
     private func refreshFurtherPrinters() {
         let saved = (try? savedPrinters()) ?? []
+        let additional = Set(saved.compactMap { id, endpoint in
+            id == Self.firstID ? nil : StudioMobileFleetInventory.Printer(endpoint)?.id
+        })
+        firstController?.retainAdditionalPrinters(additional)
+        for digest in additional { _ = firstController?.additionalPrinter(digest) }
         StudioFurtherPrinterRegistry.shared.set(saved.compactMap { id, endpoint in
             guard id != Self.firstID else { return nil }
             return (host: endpoint.host, serial: endpoint.serial)

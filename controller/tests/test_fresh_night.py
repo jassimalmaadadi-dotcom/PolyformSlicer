@@ -10,7 +10,7 @@ import unittest
 from controller import fresh_install as f
 from controller import fresh_update as u
 from controller.tests.test_fresh_retarget import Base
-from controller.tests.test_fresh_update import make_app, runtime
+from controller.tests.test_fresh_update import IdleActivity, make_app, runtime
 
 
 class NightServices:
@@ -21,16 +21,22 @@ class NightServices:
     def remove_agent(self, label): self.agents.append(('remove', label)); self.inner.calls.append(('remove_agent', label))
 
 
-class NightTests(Base):
+class NightTests(IdleActivity, Base):
     def setUp(self):
         super().setUp()
         # An owner-shaped layout: only the two services, from before the night agent.
         (self.agents/(f.UPDATE_LABEL + '.plist')).unlink()
         self.candidate = self.base/'updates/ready/Studio Companion.app'; self.new_build = make_app(self.candidate, 'new')
+        for app, number in ((self.app, '30'), (self.candidate, '31')):
+            (app/'Contents/Info.plist').write_bytes(plistlib.dumps({
+                'CFBundleVersion': number, 'CFBundleExecutable': 'studio-printer-link',
+                'CFBundleIdentifier': 'org.polyform.Studio.ControllerPrinterLink', 'StudioFreshSetupAvailable': True}))
         self.night_services = NightServices(self.services)
         self.updater = u.FreshUpdater(self.root, self.agents, self.night_services, runtime=runtime,
                                       copy=lambda source, target: shutil.copytree(source, target), others=lambda app, pids: self.windows)
         self.windows = []
+        self.old_build = self.build
+        self.seed_idle()
 
     def night(self, hour=3, **kw):
         return self.updater.night(self.candidate, now=lambda: datetime(2026, 11, 15, hour, 31), **kw)
@@ -90,6 +96,12 @@ class NightTests(Base):
         self.assertEqual((self.app/'Contents/MacOS/studio-printer-link').read_bytes(), b'helper old')
         self.assertFalse((self.agents/(f.UPDATE_LABEL + '.plist')).exists())
 
+    def test_running_agent_never_removes_itself_during_migration_recovery(self):
+        journal = self.interrupt_update()
+        self.assertEqual(self.night(own_processes=(1234, 1235))['reason'], 'recovery_required')
+        self.assert_recovery_deferred(journal)
+        self.assertEqual(self.updater.recover(), 'rolled_back')
+
     def interrupt_update(self):
         def crash(phase):
             if phase == 'switched': raise KeyboardInterrupt()
@@ -146,13 +158,32 @@ class NightTests(Base):
         def healthy(builds, probes): seen.append(probes); return original(builds, probes)
         self.services.healthy = healthy
         self.night()
-        self.assertEqual(seen[0][f.REMOTE_LABEL], {'kind': 'process_running'})
+        self.assertEqual(seen[0][f.REMOTE_LABEL],
+                         {'kind': 'connector_build', 'path': str(self.private/'connector-health.json')})
         journal = json.loads(f.read_private(self.private/'update.json', 1 << 26))
         self.assertIs(journal['connector_ready_before'], False); self.assertEqual(journal['phase'], 'committed')
         self.assertEqual(journal['operation'], 'update')
 
+    def test_night_rechecks_children_after_staging_and_never_stops_an_active_service(self):
+        name = 'printer-' + 'f' * 64
+        (self.state/name).mkdir(mode=0o700)
+        jobs = self.database(name + '/lan-prints', 'CREATE TABLE lan_print_jobs(state TEXT, acknowledged INTEGER)')
+        transfers = self.database(name + '/printer-storage', 'CREATE TABLE printer_storage_operations(state TEXT, acknowledged INTEGER)')
+        for db, table, state in [(jobs, 'lan_print_jobs', 'uploading'), (transfers, 'printer_storage_operations', 'running')]:
+            db.execute(f'INSERT INTO {table} VALUES (?,0)', (state,))
+            self.assertEqual(self.night()['outcome'], 'busy')
+            self.assertFalse(self.services.calls)
+            db.execute(f"UPDATE {table} SET state='failed', acknowledged=1")
+        late = {**self.status, 'secondary_printer_activity': [{'printer_serial_sha256': 'f' * 64, 'state': 'preparing'}]}
+        self.updater.activity.side_effect = [self.status, late]
+        self.assertEqual(self.night()['outcome'], 'busy')
+        self.assertFalse(self.services.calls)
+        self.assertFalse((self.app.parent/u.WORK).exists())
+        self.updater.activity.side_effect = None
+        self.assertEqual(self.night()['outcome'], 'installed')
+
     def test_ready_connector_before_means_ready_required_after(self):
-        f.write_once(self.private/'connector-health.json', f.canonical({'build_id': self.build, 'ready': True, 'pid': 1, 'updated': time.time()}))
+        self.relay(ready=True)
         seen = []
         original = self.services.healthy
         def healthy(builds, probes): seen.append(probes); return original(builds, probes)
@@ -162,7 +193,7 @@ class NightTests(Base):
 
     def test_relay_stream_active_reads_only_a_fresh_count(self):
         self.assertFalse(u.relay_stream_active(self.private))
-        f.write_once(self.private/'connector-health.json', f.canonical({'build_id': 'x', 'ready': True, 'pid': 1, 'streams': 2, 'updated': time.time()}))
+        self.relay(ready=True, streams=2)
         self.assertTrue(u.relay_stream_active(self.private))
 
 

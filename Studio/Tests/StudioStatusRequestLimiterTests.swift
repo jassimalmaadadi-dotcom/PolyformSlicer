@@ -28,4 +28,29 @@ final class StudioStatusRequestLimiterTests: XCTestCase {
         time = 10
         XCTAssertEqual(limiter.request(serial: "unknown-fixture"), .deferred(age: 10, delay: 290))
     }
+
+    func testPrintReadCooldownsAreIndependentAndDoNotSpeedUpMonitoring() {
+        var now: TimeInterval = 100
+        let limiter = StudioStatusRequestLimiter(clock: { now })
+        for serial in ["P1S", "P2S"] {
+            XCTAssertEqual(limiter.request(serial: serial), .sent)
+        }
+        now += 31
+        for serial in ["P1S", "P2S"] {
+            XCTAssertEqual(limiter.request(serial: serial), .deferred(age: 31, delay: 269))
+            XCTAssertEqual(limiter.requestForPrint(.review, serial: serial), .sent)
+            XCTAssertEqual(limiter.requestForPrint(.afterUpload, serial: serial), .sent)
+            for _ in 0..<20 {
+                XCTAssertEqual(limiter.requestForPrint(.review, serial: serial), .deferred(age: 0, delay: 10))
+                XCTAssertEqual(limiter.requestForPrint(.afterUpload, serial: serial), .deferred(age: 0, delay: 3))
+            }
+        }
+        now += 3
+        XCTAssertEqual(limiter.requestForPrint(.afterUpload, serial: "P1S"), .sent)
+        XCTAssertEqual(limiter.requestForPrint(.review, serial: "P1S"), .deferred(age: 3, delay: 7))
+        now += 7
+        XCTAssertEqual(limiter.requestForPrint(.review, serial: "P1S"), .sent)
+        XCTAssertEqual(limiter.request(serial: "P1S"), .deferred(age: 0, delay: 300))
+        XCTAssertEqual(limiter.request(serial: "P2S"), .deferred(age: 10, delay: 290))
+    }
 }

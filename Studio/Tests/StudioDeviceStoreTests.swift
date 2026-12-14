@@ -2462,6 +2462,16 @@ private final class DeviceStoreTransport: StudioLANTransport {
     func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) {
         commands.append(json); onCommandSent?(commands.count); completion(acceptsCommands)
     }
+    var holdStop = false
+    var queuedStop: (() -> Void)?
+    func sendConfirmedStop(_ json: Data, permit: StudioStopPublicationPermit, completion: @escaping @Sendable (Bool) -> Void) {
+        let publish = { [weak self] in
+            guard let self, let serial = self.connections.last?.serial else { completion(false); return }
+            let sent = permit.publish(serial: serial) { self.commands.append(json) }
+            completion(sent)
+        }
+        if holdStop { queuedStop = publish } else { publish() }
+    }
     // Keep the old callback after disconnect to simulate late network delivery.
     func emit(_ event: StudioLANEvent) { callback?(event) }
 }
@@ -2655,6 +2665,259 @@ extension StudioDeviceStoreTests {
         }
     }
 
+    private func stopReport(state: String = "PAUSE", task: String = "41027") -> Data {
+        json(#"{"print":{"command":"push_status","msg":0,"printer_type":"O1C2","job_id":"0","task_id":"\#(task)","subtask_id":"0","gcode_state":"\#(state)","gcode_file":"bracket.gcode","subtask_name":"Synthetic bracket","mc_percent":0,"total_layer_num":70,"stg_cur":13,"hms":[{"attr":1,"code":2},{"attr":2,"code":3}]}}"#)
+    }
+
+    func testStopRecoversPausedH2CAwayAndDirectWithoutReplaying() async throws {
+        for away in [true, false] {
+            let receipts = H2CReceiptSource(h2cReceipt(100))
+            let fixture = DeviceStoreFixture(receiptClock: { receipts.read() })
+            fixture.usesRemoteAccess = away
+            let store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.message(stopReport())); await drainCallbacks()
+            XCTAssertNil(store.currentStopTarget)
+            transport.emit(.subscribed); transport.emit(.message(stopReport(state: "RUNNING"))); await drainCallbacks()
+            XCTAssertEqual(store.connectionUsesRemoteAccess, away)
+            let running = try XCTUnwrap(store.currentStopTarget)
+            fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+            let pause = json(#"{"print":{"command":"push_status","msg":1,"gcode_state":"PAUSE"}}"#)
+            transport.emit(.message(pause)); await drainCallbacks()
+            XCTAssertNil(store.currentStopTarget)
+            XCTAssertEqual(transport.fullStatusRequests, 1)
+            fixture.clock.advance(1); receipts.set(h2cReceipt(102))
+            transport.emit(.message(stopReport())); await drainCallbacks()
+            let target = try XCTUnwrap(store.currentStopTarget)
+            XCTAssertEqual(target.state, "PAUSE")
+            XCTAssertEqual(store.snapshot?.progress, 0)
+            XCTAssertEqual(store.snapshot?.totalLayers, 70)
+            XCTAssertEqual(store.snapshot?.stage, 13)
+            XCTAssertEqual(store.snapshot?.hms.count, 2)
+            XCTAssertNil(store.currentTaskIdentity, "No new authority for other controls")
+            XCTAssertNotEqual(target, running)
+            XCTAssertTrue(transport.commands.isEmpty)
+            let sent = Task { _ = try await store.stopConfirmedPrint(StudioPrintControlCommand.stop(), expected: target) }
+            for _ in 0..<50 where transport.commands.isEmpty { await drainCallbacks() }
+            let packet = try JSONDecoder().decode([String: [String: String]].self, from: XCTUnwrap(transport.commands.first))
+            let seq = try XCTUnwrap(packet["print"]?["sequence_id"])
+            XCTAssertEqual(packet, ["print": ["command": "stop", "param": "", "sequence_id": seq]])
+            XCTAssertNil(store.currentStopTarget)
+            transport.emit(.delivery(sequence: seq, acknowledged: true))
+            transport.emit(.message(json(#"{"print":{"command":"stop","sequence_id":"wrong","result":"success"}}"#)))
+            await drainCallbacks()
+            XCTAssertNil(store.observedStoppedPrint)
+            fixture.clock.advance(1); receipts.set(h2cReceipt(103))
+            let terminal = stopReport(state: "FAILED")
+            if away { transport.emit(.message(terminal)); await drainCallbacks(); XCTAssertNil(store.observedStoppedPrint) }
+            transport.emit(.message(json(#"{"print":{"command":"stop","sequence_id":"\#(seq)","result":"success"}}"#)))
+            try await sent.value
+            if !away {
+                XCTAssertNil(store.observedStoppedPrint)
+                transport.emit(.message(terminal)); await drainCallbacks()
+            }
+            XCTAssertEqual(store.observedStoppedPrint, target)
+            do {
+                _ = try await store.stopConfirmedPrint(StudioPrintControlCommand.stop(), expected: target)
+                XCTFail("A consumed confirmation must not publish twice")
+            } catch { XCTAssertEqual(transport.commands.count, 1) }
+            store.disconnect()
+        }
+    }
+
+    func testStopRejectsReplacedExpiredAndReplayedOccurrences() async throws {
+        for change in ["same file", "unknown", "partial", "conflict", "placeholder", "stopping", "replay", "expired",
+                       "background", "reconnect", "selection", "terminal", "repeat"] {
+            let receipts = H2CReceiptSource(h2cReceipt(100))
+            let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }), store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            var transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed); transport.emit(.message(stopReport())); await drainCallbacks()
+            let original = try XCTUnwrap(store.currentStopTarget)
+            if change != "replay" { fixture.clock.advance(1); receipts.set(h2cReceipt(101)) }
+            switch change {
+            case "same file": transport.emit(.message(stopReport(task: "41028")))
+            case "unknown": transport.emit(.message(stopReport(state: "UNKNOWN")))
+            case "partial": transport.emit(.message(json(#"{"print":{"command":"push_status","msg":0,"subtask_name":"Synthetic bracket","task_id":"41027","gcode_state":"PAUSE"}}"#)))
+            case "conflict": transport.emit(.message(json(#"{"print":{"command":"push_status","msg":1,"task_id":"41028"}}"#)))
+            case "placeholder": transport.emit(.message(json(#"{"print":{"command":"push_status","msg":1,"job_id":"0","task_id":"41027"}}"#)))
+            case "stopping": transport.emit(.message(json(#"{"print":{"command":"push_status","msg":1,"job":{"job_state":11}}}"#)))
+            case "expired":
+                fixture.clock.advance(14); store.checkFreshness()
+                XCTAssertEqual(transport.fullStatusRequests, 1)
+            case "background": store.sceneEnteredBackground()
+            case "reconnect":
+                store.disconnect()
+                XCTAssertTrue(connect(store, to: printerA, code: codeA))
+                transport = try XCTUnwrap(fixture.transports.last)
+                transport.emit(.subscribed)
+            case "selection": store.rotateStopConfirmation()
+            case "terminal": transport.emit(.message(stopReport(state: "FINISH")))
+            default: transport.emit(.message(stopReport()))
+            }
+            await drainCallbacks()
+            if change == "repeat" {
+                XCTAssertEqual(store.currentStopTarget, original, "A matching fresh report should not dismiss the question")
+                store.disconnect(); continue
+            }
+            XCTAssertNotEqual(store.currentStopTarget, original, change)
+            fixture.clock.advance(1); receipts.set(h2cReceipt(fixture.clock.uptime))
+            transport.emit(.message(stopReport())); await drainCallbacks()
+            if change != "background" { XCTAssertNotNil(store.currentStopTarget, change) }
+            XCTAssertNotEqual(store.currentStopTarget, original, change)
+            do {
+                _ = try await store.stopConfirmedPrint(StudioPrintControlCommand.stop(), expected: original, timeout: 0.05)
+                XCTFail(change)
+            } catch { XCTAssertTrue(fixture.transports.allSatisfy { $0.commands.isEmpty }, change) }
+            store.disconnect()
+        }
+    }
+
+    func testStopPublicationFenceRejectsQueuedInvalidationAndPendingInput() async throws {
+        for change in ["pending", "replacement", "selection", "background", "expiry", "gate", "disconnect"] {
+            let receipts = H2CReceiptSource(h2cReceipt(100))
+            let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }), store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed); transport.emit(.message(stopReport())); await drainCallbacks()
+            let target = try XCTUnwrap(store.currentStopTarget)
+            transport.holdStop = true
+            let sent = Task {
+                _ = try await store.stopConfirmedPrint(StudioPrintControlCommand.stop(), expected: target, timeout: 30)
+            }
+            for _ in 0..<50 where transport.queuedStop == nil { await drainCallbacks() }
+            let release = try XCTUnwrap(transport.queuedStop)
+            fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+            switch change {
+            case "pending":
+                // The callback has arrived, but its batch cannot run on the
+                // main actor before we release the transport below.
+                transport.emit(.message(stopReport(task: "41028")))
+            case "replacement":
+                transport.emit(.message(stopReport(task: "41028")))
+                fixture.clock.advance(1); receipts.set(h2cReceipt(102))
+                transport.emit(.message(stopReport())); await drainCallbacks()
+            case "selection": store.rotateStopConfirmation()
+            case "background": store.sceneEnteredBackground()
+            case "expiry": fixture.clock.advance(14); receipts.set(h2cReceipt(115))
+            case "gate":
+                transport.emit(.message(json(#"{"print":{"command":"push_status","msg":1,"job":{"job_state":11}}}"#)))
+                await drainCallbacks()
+            default: store.disconnect()
+            }
+            release()
+            do { try await sent.value; XCTFail("Queue sent a retired Stop: " + change) } catch {}
+            XCTAssertTrue(transport.commands.isEmpty, change)
+            store.disconnect()
+        }
+    }
+
+    func testStopPrePublicationStatusAndReplyCannotRearmOrConfirm() async throws {
+        let receipts = H2CReceiptSource(h2cReceipt(100))
+        let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }), store = fixture.store
+        XCTAssertTrue(connect(store, to: printerA, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.first)
+        transport.emit(.subscribed); transport.emit(.message(stopReport())); await drainCallbacks()
+        let target = try XCTUnwrap(store.currentStopTarget)
+        fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+        transport.holdStop = true
+        let sent = Task { _ = try await store.stopConfirmedPrint(StudioPrintControlCommand.stop(), expected: target) }
+        for _ in 0..<50 where transport.queuedStop == nil { await drainCallbacks() }
+        let release = try XCTUnwrap(transport.queuedStop)
+        fixture.clock.advance(2); receipts.set(h2cReceipt(103))
+        release()
+        let packet = try JSONDecoder().decode([String: [String: String]].self, from: XCTUnwrap(transport.commands.first))
+        let sequence = try XCTUnwrap(packet["print"]?["sequence_id"])
+        let reply = json(#"{"print":{"command":"stop","sequence_id":"\#(sequence)","result":"success"}}"#)
+        // Both callbacks are older than actual publication, but newer than the tap.
+        receipts.set(h2cReceipt(102))
+        transport.emit(.message(stopReport())); transport.emit(.message(reply)); await drainCallbacks()
+        XCTAssertTrue(store.waitingForStop)
+        XCTAssertNil(store.currentStopTarget)
+        XCTAssertEqual(store.controlCommandInFlight, "stop")
+        fixture.clock.advance(1); receipts.set(h2cReceipt(104))
+        transport.emit(.message(stopReport(state: "FAILED"))); await drainCallbacks()
+        XCTAssertNil(store.observedStoppedPrint)
+        fixture.clock.advance(1); receipts.set(h2cReceipt(105))
+        transport.emit(.message(reply)); try await sent.value
+        XCTAssertEqual(store.observedStoppedPrint, target)
+        release()
+        XCTAssertEqual(transport.commands.count, 1, "A spent permit cannot publish twice")
+        store.disconnect()
+    }
+
+    func testStopNeedsSameJobTerminalAfterDispatchAndSuccessfulReply() async throws {
+        for change in ["other task", "idle", "finished", "unidentified", "timeout", "late", "conflicting reply"] {
+            let receipts = H2CReceiptSource(h2cReceipt(100))
+            let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }), store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed); transport.emit(.message(stopReport())); await drainCallbacks()
+            let target = try XCTUnwrap(store.currentStopTarget)
+            let sent = Task {
+                _ = try await store.stopConfirmedPrint(StudioPrintControlCommand.stop(), expected: target,
+                                                       timeout: change == "timeout" ? 0.15 : 10)
+            }
+            for _ in 0..<50 where transport.commands.isEmpty { await drainCallbacks() }
+            let packet = try JSONDecoder().decode([String: [String: String]].self, from: XCTUnwrap(transport.commands.first))
+            let seq = try XCTUnwrap(packet["print"]?["sequence_id"])
+            transport.emit(.delivery(sequence: seq, acknowledged: true))
+            let reply = json(#"{"print":{"command":"stop","sequence_id":"\#(seq)","result":"success"}}"#)
+            if change != "timeout" {
+                fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+            }
+            if change == "conflicting reply" {
+                transport.emit(.message(json(#"{"print":{"command":"stop","sequence_id":"\#(seq)","result":"success","task_id":"9"}}"#)))
+            } else if change != "timeout" { transport.emit(.message(reply)) }
+            do {
+                try await sent.value
+                XCTAssertFalse(["timeout", "conflicting reply"].contains(change))
+            } catch {
+                XCTAssertEqual(error as? StudioFilamentCommandError,
+                               change == "timeout" ? .receivedUnconfirmed : .unconfirmed)
+            }
+            XCTAssertNil(store.observedStoppedPrint)
+            fixture.clock.advance(change == "late" ? 31 : 1); receipts.set(h2cReceipt(fixture.clock.uptime))
+            if change == "timeout" { transport.emit(.message(reply)) }
+            switch change {
+            case "other task": transport.emit(.message(stopReport(state: "FAILED", task: "41028")))
+            case "idle": transport.emit(.message(stopReport(state: "IDLE")))
+            case "finished": transport.emit(.message(stopReport(state: "FINISH")))
+            case "unidentified": transport.emit(.message(json(#"{"print":{"command":"push_status","msg":1,"gcode_state":"FAILED"}}"#)))
+            default: transport.emit(.message(stopReport(state: "FAILED")))
+            }
+            await drainCallbacks()
+            XCTAssertNil(store.observedStoppedPrint, change)
+            XCTAssertEqual(transport.commands.count, 1)
+            store.disconnect()
+        }
+    }
+
+    func testStopManualRecheckOnlyReadsAndThrottleSurvivesMissingIdentity() async throws {
+        let receipts = H2CReceiptSource(h2cReceipt(100))
+        let fixture = DeviceStoreFixture(receiptClock: { receipts.read() }), store = fixture.store
+        XCTAssertTrue(connect(store, to: printerA, code: codeA))
+        let transport = try XCTUnwrap(fixture.transports.first)
+        transport.emit(.subscribed); transport.emit(.message(stopReport(task: "0"))); await drainCallbacks()
+        XCTAssertNil(store.currentStopTarget)
+        store.recheckStopIdentity(); store.recheckStopIdentity()
+        XCTAssertEqual(transport.fullStatusRequests, 1)
+        fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+        transport.emit(.message(stopReport(task: "0"))); await drainCallbacks()
+        XCTAssertTrue(store.checkingStopIdentity)
+        store.recheckStopIdentity()
+        XCTAssertEqual(transport.fullStatusRequests, 1)
+        fixture.clock.advance(5); receipts.set(h2cReceipt(106)); store.checkFreshness()
+        XCTAssertFalse(store.checkingStopIdentity)
+        store.recheckStopIdentity()
+        XCTAssertEqual(transport.fullStatusRequests, 2)
+        transport.emit(.message(stopReport())); await drainCallbacks()
+        XCTAssertNotNil(store.currentStopTarget)
+        XCTAssertTrue(transport.commands.isEmpty)
+        store.disconnect()
+    }
+
     func testStopConfirmationCannotFollowAnotherRunningJobOrAnUnidentifiedReport() async throws {
         let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
         XCTAssertTrue(connect(store, to: printerA, code: codeA))
@@ -2662,13 +2925,13 @@ extension StudioDeviceStoreTests {
         transport.emit(.subscribed)
         let old = json(#"{"print":{"command":"push_status","msg":0,"job_id":31,"gcode_file":"shared.gcode","gcode_state":"RUNNING"}}"#)
         transport.emit(.message(old)); await drainCallbacks()
-        let original = try XCTUnwrap(store.currentTaskIdentity)
+        let original = try XCTUnwrap(store.currentStopTarget)
         let baseline = transport.commands.count
         for report in [#"{"print":{"command":"push_status","msg":0,"job_id":32,"gcode_file":"shared.gcode","gcode_state":"RUNNING"}}"#,
                        #"{"print":{"command":"push_status","msg":0,"gcode_state":"RUNNING"}}"#] {
             transport.emit(.message(json(report))); await drainCallbacks()
             do {
-                _ = try await store.stopConfirmedPrint(["command": "stop"], expected: original.fingerprint)
+                _ = try await store.stopConfirmedPrint(["command": "stop"], expected: original)
                 XCTFail("A replaced or unidentifiable print must not be stopped")
             } catch { XCTAssertEqual(error.localizedDescription, "The print changed. Nothing was sent.") }
             XCTAssertEqual(transport.commands.count, baseline)
@@ -3101,6 +3364,47 @@ extension StudioDeviceStoreTests {
                 XCTAssertEqual(spools.slots.first?.material, "PETG")
                 XCTAssertTrue(transport.commands.isEmpty)
                 print("H2_AMS \(code) \(remote ? "Companion relay" : "Direct"): five spools against bundled \(physicalMap) tool order")
+            }
+        }
+    }
+
+    func testDirectPrintReadRequiresAnIdentifiedLocalSessionAndNeverChangesAuthority() async throws {
+        for remote in [false, true] {
+            for code in ["C12", "N7", "C11", "FUTURE", "version"] {
+                let fixture = DeviceStoreFixture(receipt: h2cReceipt(100))
+                fixture.usesRemoteAccess = remote
+                let store = fixture.store
+                XCTAssertTrue(connect(store, to: printerA, code: codeA))
+                defer { store.disconnect() }
+                let transport = try XCTUnwrap(fixture.transports.first)
+                transport.emit(.subscribed)
+                if code == "version" {
+                    transport.emit(.message(Data(StudioDeviceUIFixture.p1sCapturedStatus.utf8)))
+                    await drainCallbacks()
+                    XCTAssertNil(store.directPrintReadSession)
+                    transport.emit(.message(Data(StudioDeviceUIFixture.p1sCapturedVersion.utf8)))
+                } else {
+                    transport.emit(.message(Data(#"{"print":{"command":"push_status","msg":0,"printer_type":"\#(code)","gcode_state":"IDLE"}}"#.utf8)))
+                }
+                await drainCallbacks()
+                await settleDeviceIdentityFixture(store)
+                let expected = !remote && ["C12", "N7", "version"].contains(code)
+                let session = store.activitySessionID
+                let before = store.projectPrinterModel
+                let reads = transport.fullStatusRequests
+                XCTAssertNil(store.requestDirectPrintStatus(.review, session: UUID()))
+                XCTAssertEqual(store.requestDirectPrintStatus(.review, session: session), expected ? .sent : nil, code)
+                XCTAssertEqual(transport.fullStatusRequests, reads + (expected ? 1 : 0))
+                XCTAssertEqual(store.projectPrinterModel, before)
+                if code == "N7" {
+                    transport.emit(.message(Data(StudioDeviceUIFixture.p1sCapturedVersion.utf8)))
+                    await drainCallbacks()
+                    XCTAssertEqual(store.observedPrinterSyncInventory?.modelConflict, true)
+                    XCTAssertNil(store.requestDirectPrintStatus(.review, session: session))
+                }
+                store.disconnect()
+                XCTAssertNil(store.requestDirectPrintStatus(.afterUpload, session: session))
+                XCTAssertTrue(transport.commands.isEmpty)
             }
         }
     }

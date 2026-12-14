@@ -1,7 +1,7 @@
 import XCTest
 
 @MainActor final class StudioSyncedFilamentRoutingUITests: XCTestCase {
-    func testExplicitSyncShowsReportedSlotAndSensorAndGroupingDoesNotChangeIt() throws {
+    func testAutomaticSyncShowsReportedSlotAndSensorAndGroupingDoesNotChangeIt() throws {
         try verifyRouting(accessibilityLarge: false)
     }
     func testRoutingAtAccessibilityLarge() throws {
@@ -25,27 +25,14 @@ import XCTest
         let panel = ready(app.buttons["sidebar.toggle"])
         if (panel.value as? String) == "Hidden" { panel.tap() }
         XCTAssertEqual(panel.value as? String, "Shown")
-        let row = ready(app.inspectorButton("profiles.filament.open"))
-        // Before Sync the row says only what is known: no slot, no nozzle, and
-        // no "Unknown" label (the owner asked for that label to go, 10 Nov 2026).
-        let before = row.value as? String ?? ""
-        XCTAssertFalse(before.contains("Unknown"), before)
-        XCTAssertFalse(before.contains("A1"), before)
-        XCTAssertFalse(before.contains("Loaded"), before)
-        ready(app.inspectorButton("profiles.printer.sync")).tap()
-        let printer = app.inspectorButton("profiles.printer.open")
-        let printerUpdated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            (printer.value as? String ?? "").contains("H2C")
-        }, object: printer)
+        let printer = ready(app.inspectorButton("profiles.printer.open"))
+        let printerUpdated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'H2C'"), object: printer)
         XCTAssertEqual(XCTWaiter.wait(for: [printerUpdated], timeout: 45), .completed)
-        if accessibilityLarge { ready(app.navigationBars["Print setup"].buttons["Done"]).tap() }
-        ready(app.buttons["workspace.device"]).tap()
-        ready(app.buttons["device.filaments.syncToProject"]).tap()
-        ready(app.buttons["sync.apply"]).tap()
-        ready(app.buttons["workspace.prepare"]).tap()
-        if accessibilityLarge { ready(app.buttons["sidebar.toggle"]).tap() }
         let routed = ready(app.inspectorButton("profiles.filament.open"))
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'Loaded'"), object: routed)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 30), .completed)
         let value = routed.value as? String ?? ""
+        XCTAssertFalse(value.contains("Unknown"), value)
         XCTAssertTrue(value.contains("A1"), value)
         XCTAssertTrue(value.contains("Right"), value)
         XCTAssertTrue(value.contains("Loaded"), value)
@@ -79,11 +66,13 @@ import XCTest
         ready(app.buttons["workspace.device"]).tap()
         ready(app.buttons["app.settings.open"]).tap()
         ready(app.buttons["app.settings.connection"]).tap()
+        ready(app.buttons["printers.connection"]).tap()
         let disconnect = app.buttons["device.disconnect"]
         XCTAssertTrue(disconnect.waitForExistence(timeout: 10))
         for _ in 0..<4 where !disconnect.isHittable { app.swipeUp() }
         ready(disconnect).tap()
         ready(app.buttons["connection.page.done"]).tap()
+        ready(app.buttons["printers.done"]).tap()
         ready(app.buttons["workspace.prepare"]).tap()
         if accessibilityLarge { ready(app.buttons["sidebar.toggle"]).tap() }
         let disconnected = ready(app.inspectorButton("profiles.filament.open")).value as? String ?? ""

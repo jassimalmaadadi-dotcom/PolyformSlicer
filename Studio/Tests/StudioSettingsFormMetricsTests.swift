@@ -190,6 +190,21 @@ final class StudioEmbeddedSettingsMetricsTests: XCTestCase {
         XCTAssertTrue(layout.stacks(minimumControl: 204))
     }
 
+    func testCompactProcessSidebarFitsLayerHeightButStacksWideUnitsAndAccessibility() {
+        typealias Form = StudioSettingsFormMetrics
+        typealias Layout = StudioEmbeddedSettingsMetrics
+        let layout = Layout(panelWidth: 314.5, accessibility: false)
+        let layerHeight = Form.compactNumericControlWidth(valueWidth: 44, passiveUnitWidth: 25)
+        XCTAssertEqual(layerHeight, 44 + 2 * 35 + 25 + 8)
+        XCTAssertFalse(layout.stacks(minimumControl: layerHeight))
+        XCTAssertEqual(Form.numericEditorWidth(availableWidth: layerHeight, preferredWidth: 58,
+            passiveUnitWidth: 25, compact: true), 44, "Typing a longer number must stay inside the frozen row")
+        XCTAssertTrue(layout.stacks(minimumControl: Form.compactNumericControlWidth(valueWidth: 58, passiveUnitWidth: 25)))
+        XCTAssertTrue(layout.stacks(minimumControl: Form.compactNumericControlWidth(valueWidth: 44, passiveUnitWidth: 60)))
+        XCTAssertTrue(Layout(panelWidth: 242, accessibility: false).stacks(minimumControl: layerHeight))
+        XCTAssertTrue(Layout(panelWidth: 314.5, accessibility: true).stacks(minimumControl: layerHeight))
+    }
+
     func testNumericAndPercentMinimaIncludeAllVisibleControls() {
         let plain = StudioEmbeddedSettingsMetrics.numericMinimum(valueWidth: 58)
         let percent = StudioEmbeddedSettingsMetrics.numericMinimum(valueWidth: 58, suffixWidth: 44)

@@ -245,6 +245,9 @@ final class StudioDevicePresentationTests: XCTestCase {
         XCTAssertEqual(failed.title, "Last print failed", "A failed print is not Ready")
         XCTAssertNil(failed.subtitle)
         XCTAssertEqual(failed.lastPrint, .init(name: "kromacut-2026-11-09", result: "Failed"))
+        let stopped = try XCTUnwrap(D.idle(try report("FAILED"), isCurrent: true, stopped: true))
+        XCTAssertEqual(stopped.title, "Stopped")
+        XCTAssertEqual(stopped.lastPrint, .init(name: "kromacut-2026-11-09", result: "Stopped"))
         // A report that is not current reads the same; the header's dot says it is not live.
         let old = try XCTUnwrap(D.idle(try report("FINISH"), isCurrent: false, stopped: false))
         XCTAssertEqual(old.title, "Idle")
@@ -423,7 +426,7 @@ final class StudioDevicePresentationTests: XCTestCase {
 
     @MainActor
     func testEmptyStateButtonConnectsOrReconnects() {
-        XCTAssertEqual(StudioDeviceView.emptyStateConnectTitle(hasPrinter: false), "Connect printer…")
+        XCTAssertEqual(StudioDeviceView.emptyStateConnectTitle(hasPrinter: false), "Add printer")
         XCTAssertEqual(StudioDeviceView.emptyStateConnectTitle(hasPrinter: true), "Reconnect")
     }
 

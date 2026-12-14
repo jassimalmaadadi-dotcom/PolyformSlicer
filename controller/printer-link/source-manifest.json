@@ -5,7 +5,7 @@
     {
       "source": "Studio/Sources/StudioProjectFile.swift",
       "copy": "Sources/StudioPrinterLinkCore/Generated/StudioProjectFile.swift",
-      "sha256": "6e822fe849d7bd8486424ff891fa597dbd3bd5278b30dac7886a542a34efebb5"
+      "sha256": "9bfdf8fd77698bf243940163c2e102b834e9b9556077f7d5ad0faf7be0115f71"
     },
     {
       "source": "Studio/Sources/StudioMQTTCodec.swift",

@@ -71,6 +71,7 @@ final class LocalReader {
     private var lastSent: Double
     private var pingDeadline: Double?
     private var lastStatusRequest: Double?
+    private var lastVersionRequest: Double?
     private var querySequence: UInt64 = 0
 
     init(configuration: ReaderConfiguration, accessCode: String, channel: ReportChannel,
@@ -101,7 +102,7 @@ final class LocalReader {
         else if let deadline = pingDeadline, now >= deadline { fail(.keepalive_timeout) }
         else if subscribed, let interval = configuration.statusRefreshSeconds, let previous = lastStatusRequest,
                 now - previous >= Double(interval) {
-            requestStatus(includeVersion: false)
+            requestStatus(includeVersion: lastVersionRequest.map { now - $0 >= 20 } ?? true)
         }
         else if subscribed && pingDeadline == nil && now - lastSent >= 20 {
             pingDeadline = now + 10
@@ -193,8 +194,8 @@ final class LocalReader {
             let queries = try StudioMQTTCodec.readQueries(serial: configuration.serial, sequence: querySequence)
             querySequence += 2
             lastStatusRequest = clock().monotonic
-            // Fixed read-only native codec surface. Periodic refresh sends only
-            // pushall; module version is requested once at subscription.
+            // Bound version refresh to one per 20 s, with no catch-up burst.
+            if includeVersion { lastVersionRequest = lastStatusRequest }
             for packet in (includeVersion ? queries : Array(queries.prefix(1))) {
                 if stopped { return }
                 send(packet)

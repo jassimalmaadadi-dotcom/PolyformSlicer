@@ -11,6 +11,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
     WCHAR *leaf = wcsrchr(folder, L'\\');
     BOOL testing = wcscmp(arguments, L"--self-test") == 0;
     BOOL on_sign_in = wcscmp(arguments, L"--startup") == 0;
+    BOOL probing = wcscmp(arguments, L"--update-probe") == 0;
+    BOOL recovery = wcscmp(arguments, L"--recover-update") == 0;
     (void)instance;
     (void)previous;
     (void)show;
@@ -19,12 +21,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         *leaf = 0;
         if (swprintf(application, 32768, L"%ls\\runtime\\%ls", folder, testing ? L"python.exe" : L"pythonw.exe") > 0 &&
             swprintf(command, 65536, L"\"%ls\" -I -B \"%ls\\launch.pyw\"%ls",
-                     application, folder, testing ? L" --self-test" : (on_sign_in ? L" --startup" : L"")) > 0 &&
+                     application, folder, testing ? L" --self-test" : (probing ? L" --update-probe" :
+                     (recovery ? L" --recover-update" : (on_sign_in ? L" --startup" : L"")))) > 0 &&
             CreateProcessW(application, command, NULL, NULL, FALSE, CREATE_DEFAULT_ERROR_MODE,
                            NULL, folder, &startup, &process)) {
             DWORD result = 0;
             CloseHandle(process.hThread);
-            if (testing) {
+            if (testing || probing) {
                 WaitForSingleObject(process.hProcess, INFINITE);
                 if (!GetExitCodeProcess(process.hProcess, &result)) result = 1;
             }

@@ -9,18 +9,20 @@ Prepare, slice, and preview 3D prints on **iPad**. Use **iPhone** to follow a pr
 
 ## Download Polyform Slicer Companion
 
-Polyform Slicer 1.1.3 supports direct printing on the same network and offline USB export without Companion. For access away from home, use Companion on a computer on the printer’s network. Keep your pairing when updating an older host. [Setup guide](https://polyform.qa/slicer)
+Polyform Slicer 1.1.4 supports direct printing on the same network and offline USB export without Companion. For access away from home, use Companion on a computer on the printer’s network. Keep your pairing when updating an older host. [Setup guide](https://polyform.qa/slicer)
 
 | Computer | Download and install |
 | --- | --- |
-| Apple silicon Mac with macOS 14 or later | [Download Mac Companion build 29](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-macOS-arm64-build29.zip). Unzip it, move **Polyform Slicer Companion 29.app** to **Applications**, then open it. Apple notarized this build. |
-| Windows 11 x64 PC | [Download Windows Companion Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-Windows-x64-Setup.exe). Open Setup, then open **Polyform Slicer Companion** from the Start menu. This beta is unsigned and has not been run on Windows 11. Windows may display **Unknown publisher**. [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-Windows-x64.zip). |
+| Apple silicon Mac with macOS 14 or later | [Download Mac Companion build 31](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-companion.12476/Polyform-Slicer-Companion-macOS-arm64-build31.zip). Unzip it, move **Polyform Slicer Companion 31.app** to **Applications**, then open it. Apple notarized this build. |
+| Windows 11 x64 PC | [Download Windows Companion Setup](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-companion.12476/Polyform-Slicer-Companion-Windows-x64-Setup.exe). Open Setup, then open **Polyform Slicer Companion** from the Start menu. This beta is unsigned and has not been run on Windows 11. Windows may display **Unknown publisher**. [Portable ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-companion.12476/Polyform-Slicer-Companion-Windows-x64.zip). |
 
 On Windows 11 ARM64 use the portable x64 ZIP under emulation. Setup is for x64 Windows. To upgrade an existing Setup installation, use the same Windows account.
 
+Mac 31 and Windows Setup 124.76 can install future signed updates while idle. Portable copies require manual updates.
+
 **Already paired on Mac?** Keep the original app in place. Cancel if Finder asks to replace it. Open the numbered app and choose **Install Update** after reviewing the builds. [Update and recovery instructions](SUPPORT.md)
 
-The release includes a Windows portable ZIP, the matching Mac and Windows source archives, and SHA-256 checksums. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.3-companion.12474) · [Windows installation help](controller/windows/INSTALLER.md)
+The release includes a Windows portable ZIP, the matching Mac and Windows source archives, and SHA-256 checksums. [Release notes and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.4-companion.12476) · [Windows installation help](controller/windows/INSTALLER.md)
 
 ## Try your first slice
 
@@ -86,6 +88,6 @@ Printer commands can move or heat hardware. The app checks model, connection, an
 
 ## Install and contribute
 
-[Download the Apple 1.1.3 (124.74) source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-beta.12474/Polyform-Slicer-iOS-1.1.3-124.74-source.tar.gz). The archive includes the source receipt, native dependency recipes, patches, and licenses. [Build instructions](docs/release/BUILD.md) · [Windows setup](controller/windows/README.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md)
+[Download the Apple 1.1.4 (124.79) source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-beta.12479/Polyform-Slicer-iOS-1.1.4-124.79-source.tar.gz). The archive includes the source receipt, native dependency recipes, patches, and licenses. [Build instructions](docs/release/BUILD.md) · [Windows setup](controller/windows/README.md) · [Known limitations](docs/release/KNOWN_LIMITATIONS.md) · [Contributing](CONTRIBUTING.md)
 
 Polyform-authored source is licensed under GNU AGPL version 3 only. Retained third-party materials have their own terms. Project and vendor marks remain reserved. The native slicer incorporates Bambu Studio, which descends from PrusaSlicer and Slic3r. [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Release notes](docs/release/RELEASE_NOTES.md)

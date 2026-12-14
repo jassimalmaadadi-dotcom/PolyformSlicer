@@ -169,15 +169,13 @@ struct StudioSettingsFormMetrics: Equatable {
         min(preferredWidth, availableWidth)
     }
 
-    /// Embedded fields draw light − / + signs without boxes. Keep those two
-    /// signs, the editor's 8pt inset, the trailing 4pt inset and two 5pt outer
-    /// hit clearances in the same budget.
+    /// Embedded fields budget both bare signs and 8 pt of breathing room.
     private static var compactNumericInsets: CGFloat {
         StudioSpace.x8 + 2 * StudioSize.bareStepper
     }
 
     static func compactNumericControlWidth(valueWidth: CGFloat, passiveUnitWidth: CGFloat) -> CGFloat {
-        max(StudioSize.valueMinWidth, valueWidth) + passiveUnitWidth + compactNumericInsets
+        max(StudioSize.minimumTarget, valueWidth) + passiveUnitWidth + compactNumericInsets
     }
 
     static func numericEditorWidth(availableWidth: CGFloat, preferredWidth: CGFloat,
@@ -185,7 +183,8 @@ struct StudioSettingsFormMetrics: Equatable {
         let clearance = StudioSize.stepperHitWidth - StudioSize.stepperDrawnWidth
         let fixedWidth = passiveUnitWidth + (compact ? compactNumericInsets
             : 1.5 * clearance + 2 * StudioSize.stepperDrawnWidth)
-        return min(preferredWidth, max(StudioSize.valueMinWidth, availableWidth - fixedWidth))
+        let minimum = compact ? StudioSize.minimumTarget : StudioSize.valueMinWidth
+        return min(preferredWidth, max(minimum, availableWidth - fixedWidth))
     }
 
     static func numericControlWidth(valueWidth: CGFloat, suffixWidth: CGFloat = 0,
@@ -1949,15 +1948,16 @@ struct StudioSettingsPanel: View {
         let metrics = StudioEmbeddedSettingsMetrics(panelWidth: panelWidth,
             accessibility: dynamicTypeSize.isAccessibilitySize)
         let first = items[0]
-        let minimums = items.map { embeddedMinimumControlWidth($0.item) }
+        let minimums = items.map { embeddedMinimumControlWidth($0.item, single: items.count == 1) }
         let stacked = metrics.stacks(minimumControl: minimums.max() ?? 44,
             fullRow: items.count != 1 || !first.item.isScalar || first.item.multiline)
         let indent = rowIndent(row)
         // Compact inputs give their unused width back to the label while
         // retaining the shared trailing edge. Reset sits beside a changed label.
         let ordinarySwitch = first.item.type == "bool" && !first.item.nullable
+        let compactNumber = first.item.isNumeric && sharedNumericControlWidth > metrics.maximumInlineControlWidth
         let inlineControlWidth = min(metrics.maximumInlineControlWidth,
-                                     ordinarySwitch ? minimums[0] : max(minimums[0], sharedNumericControlWidth))
+                                     ordinarySwitch || compactNumber ? minimums[0] : max(minimums[0], sharedNumericControlWidth))
         Group {
             if stacked {
                 VStack(alignment: .leading, spacing: StudioSpace.x4) {
@@ -2035,9 +2035,13 @@ struct StudioSettingsPanel: View {
         return .infinity
     }
 
-    private func embeddedMinimumControlWidth(_ item: StudioSettingDefinition) -> CGFloat {
+    private func embeddedMinimumControlWidth(_ item: StudioSettingDefinition, single: Bool) -> CGFloat {
         if item.isNumeric {
-            return sharedNumericControlWidth
+            // Match the editor's measured card and page lanes. Unit choosers
+            // retain their entire target, and paired controls keep their shared column.
+            guard single, item.isScalar, !Self.filamentChoiceKeys.contains(item.key) else { return sharedNumericControlWidth }
+            return StudioSettingsFormMetrics.compactNumericControlWidth(valueWidth: laneValueWidth(item),
+                passiveUnitWidth: laneUnitWidth)
         }
         if item.type == "bool" { return item.nullable ? StudioSize.menuFieldRowMinWidth : StudioEmbeddedSettingsMetrics.switchMinimum }
         if item.type == "enum" {

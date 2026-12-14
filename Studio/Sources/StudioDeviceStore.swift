@@ -14,6 +14,12 @@ import PrinterFileTransfer
             receivedUptime.isFinite && boundary.receivedUptime.isFinite &&
                 receivedUptime > boundary.receivedUptime && receivedAt >= boundary.receivedAt
         }
+
+        /// Use the callback time, not the next wake of the sender's wait loop.
+        func arrived(after boundary: Self, within seconds: TimeInterval) -> Bool {
+            arrived(after: boundary) && receivedUptime - boundary.receivedUptime <= seconds &&
+                receivedAt.timeIntervalSince(boundary.receivedAt) <= seconds
+        }
     }
     /// Diagnostic facts from this message only. Neither identifiers nor a
     /// timestamp qualify task acceptance, operational freshness or completion.
@@ -72,6 +78,9 @@ import PrinterFileTransfer
     /// The newest accepted snapshot. Inside a batch it may be ahead of the
     /// published `snapshot`; every read inside the store uses this one.
     private var currentSnapshot: StudioPrinterSnapshot? { pendingSnapshot?.snapshot ?? snapshot }
+    /// Print authorization must see a just-received restriction even while
+    /// publication of the view's next snapshot is being coalesced.
+    var printReviewSnapshot: StudioPrinterSnapshot? { currentSnapshot }
     private var currentSnapshotControl: StudioPrintControlReport? {
         pendingSnapshot?.control ?? snapshotControl ?? snapshot.map(StudioPrintControlReport.init)
     }
@@ -411,6 +420,36 @@ import PrinterFileTransfer
     // Each transport connection decodes its reports in its own pipeline
     // (StudioPrinterReportPipeline), with its own reducer.
     private var taskTracker = StudioPrinterTaskTracker()
+
+    /// A Stop command has no target on the wire. Its confirmation is good
+    /// only for this uninterrupted occurrence on this printer and session.
+    struct StopTarget: Equatable, Sendable {
+        let session: UUID
+        let fingerprint: String // Includes the printer serial hash, both IDs and file.
+        let state: String
+        let occurrence: UInt64
+    }
+    private var stopTracker = StudioPrinterTaskTracker()
+    private var stopReceipt: TransportReceipt?
+    private var stopOccurrence: UInt64 = 0
+    @Published private var stopBinding: StopTarget?
+    private var stopFence = StudioStopPublicationFence()
+    private struct StopAttempt {
+        let target: StopTarget
+        let permit: StudioStopPublicationPermit
+        var answered = false
+        var terminal = false
+    }
+    @Published private var stopAttempt: StopAttempt?
+    var waitingForStop: Bool { stopAttempt != nil && observedStoppedPrint == nil }
+    var observedStoppedPrint: StopTarget? {
+        guard let attempt = stopAttempt, attempt.answered, attempt.terminal, attempt.target.session == generation,
+              statusIsFresh, let task = stopTracker.task, task.state == "FAILED",
+              task.isFresh(at: date(), uptime: uptime()) else { return nil }
+        return attempt.target
+    }
+    @Published private var stopReadUntil: TimeInterval?
+    var checkingStopIdentity: Bool { stopReadUntil.map { uptime() < $0 } ?? false }
     private var generation = UUID()
     /// Display-only, session-bound evidence from one accepted extruder report.
     /// It never participates in command admission or printer identity.
@@ -496,7 +535,7 @@ import PrinterFileTransfer
         case waitingForReport(until: TimeInterval)
     }
     private var staleStatusRecovery: StaleStatusRecovery?
-    private var lastDisplayState: (value: String, uptime: TimeInterval)?
+    private var lastDisplayState: (value: String, uptime: TimeInterval, receivedAt: Date)?
     // A transport failure after this printer authenticated, timed at the transport callback.
     private var fleetDisconnect: (endpoint: StudioPrinterEndpoint, uptime: TimeInterval)?
     private var fleetConnectedReceipt: TimeInterval?
@@ -673,6 +712,12 @@ import PrinterFileTransfer
         return .init(serialSHA256: serialSHA256(endpoint.serial), state: state)
     }
 
+    /// Only an explicit state in the current subscription advances this
+    /// timestamp. A temperature-only delta can update displayLastReportDate.
+    var displayStateReceivedAt: Date? {
+        localPrinterStatusForDisplay == nil ? nil : lastDisplayState?.receivedAt
+    }
+
     func savedFleetEndpoint() throws -> StudioPrinterEndpoint? { try endpoints.read() }
 
     /// An authenticated, endpoint-bound observation for the Companion dashboard. A delta
@@ -788,6 +833,7 @@ import PrinterFileTransfer
     }
 
     private(set) var printFullReceipt: TransportReceipt?
+    private var directFullInventory: StudioPrinterSyncObservedInventory?
     func printReviewBoundary() -> TransportReceipt { receiptClock() }
     var verifiedExternalHolder: StudioPrinterSyncObservedInventory.ExternalHolder? {
         guard mayReadPrintReviewInventory, let binding = currentH2CBinding,
@@ -913,6 +959,7 @@ import PrinterFileTransfer
     /// Revoke new mutations without closing a transport used by a send.
     func sceneEnteredBackground() {
         guard !sceneIsBackgrounded else { return }
+        retireStop()
         sceneIsBackgrounded = true
         fleetDisconnect = nil; fleetConnectedReceipt = nil
         backgroundBoundary = uptime()
@@ -973,11 +1020,10 @@ import PrinterFileTransfer
     /// printer's reply with the same sequence ID. Never retried.
     func sendPrinterCommand(_ fields: [String: Any], envelope: String = "print", timeout: TimeInterval,
                             allowRemote: Bool = false, expectedSession: UUID? = nil,
-                            expectedStop: String? = nil, authorizedBackgroundPrint: UUID? = nil,
+                            expectedStop: StopTarget? = nil, authorizedBackgroundPrint: UUID? = nil,
                             expectedAlert: StudioPhoneAlertAuthorization? = nil,
                             rackPrintReview: StudioRackPrintReview? = nil,
                             a1ProjectModel: String? = nil) async throws -> [String: Any] {
-        if let expectedStop, currentTaskIdentity?.fingerprint != expectedStop { throw StudioProblem.message("The print changed. Nothing was sent.") }
         guard expectedSession == nil || expectedSession == generation else { throw StudioLANCommandError.notConnected }
         let backgroundPrint = authorizedBackgroundPrint.map { id in
             sceneIsBackgrounded && StudioPrintSendActivity.shared.sending.contains(id) &&
@@ -1026,16 +1072,32 @@ import PrinterFileTransfer
         var payload = fields; payload["sequence_id"] = sequence
         // Bambu's own JSON leaves "/" unescaped (url, param).
         let json = try JSONSerialization.data(withJSONObject: [envelope: payload], options: [.sortedKeys, .withoutEscapingSlashes])
+        let stopPermit: StudioStopPublicationPermit?
+        if let expectedStop {
+            guard !Task.isCancelled, envelope == "print", fields["command"] as? String == "stop",
+                  expectedStop == currentStopTarget, let endpoint, let task = stopTracker.task else {
+                throw StudioProblem.message("The print changed. Nothing was sent.")
+            }
+            let permit = StudioStopPublicationPermit(fence: stopFence, task: task, serial: endpoint.serial,
+                sequence: sequence, requested: .init(receivedAt: date(), receivedUptime: uptime()),
+                timeout: timeout, clock: receiptClock)
+            stopPermit = permit
+            stopAttempt = StopAttempt(target: expectedStop, permit: permit)
+            stopBinding = nil // Consume before handing the command to the transport.
+        } else { stopPermit = nil }
         let session = generation
         let reply: StudioPrinterReportPipeline.CommandReply = try await withCheckedThrowingContinuation { continuation in
             commandWaiters[sequence] = continuation
             commandNames[sequence] = (fields["command"] as? String).map { envelope + "." + $0 }
-            transport.sendPrinterCommand(json) { [weak self] sent in
+            let completion: @Sendable (Bool) -> Void = { [weak self] sent in
                 guard !sent, let self else { return }
                 Task { @MainActor [weak self] in self?.finishCommand(sequence, .failure(StudioLANCommandError.sendFailed)) }
             }
+            if let stopPermit { transport.sendConfirmedStop(json, permit: stopPermit, completion: completion) }
+            else { transport.sendPrinterCommand(json, completion: completion) }
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(timeout))
+                stopPermit?.revoke()
                 guard let self else { return }
                 self.finishCommand(sequence, .failure(self.generation == session ? StudioLANCommandError.timeout
                                                                                   : StudioLANCommandError.notConnected))
@@ -1171,7 +1233,7 @@ import PrinterFileTransfer
     /// error-dialog close notice): it returns once the command is handed to
     /// the connection.
     func sendControlCommand(_ fields: [String: Any], envelope: String = "print", timeout: TimeInterval = 10,
-                            awaitReply: Bool = true, expectedSession: UUID? = nil, expectedStop: String? = nil,
+                            awaitReply: Bool = true, expectedSession: UUID? = nil, expectedStop: StopTarget? = nil,
                             expectedAlert: StudioPhoneAlertAuthorization? = nil) async throws -> [String: Any] {
         guard expectedSession == nil || expectedSession == generation else { throw StudioLANCommandError.notConnected }
         guard let command = fields["command"] as? String,
@@ -1188,7 +1250,11 @@ import PrinterFileTransfer
         guard controlCommandInFlight == nil else { throw StudioFilamentCommandError.busy }
         guard canSendControlCommands else { throw StudioLANCommandError.notConnected }
         controlCommandInFlight = command
-        defer { controlCommandInFlight = nil; transport?.requestFullStatus() }
+        defer {
+            controlCommandInFlight = nil
+            if expectedStop == nil || expectedStop?.session == generation { transport?.requestFullStatus() }
+        }
+        if !awaitReply, expectedStop != nil { throw StudioLANCommandError.sendFailed }
         if !awaitReply { try await sendWithoutReply(fields, envelope: envelope); return [:] }
         let reply: [String: Any]
         do { reply = try await sendPrinterCommand(fields, envelope: envelope, timeout: timeout, allowRemote: true, expectedSession: expectedSession, expectedStop: expectedStop, expectedAlert: expectedAlert) }
@@ -1222,14 +1288,114 @@ import PrinterFileTransfer
         guard sent else { throw StudioLANCommandError.sendFailed }
     }
 
-    /// Bind a destructive confirmation to the job and transport even after the UI task yields.
-    func stopConfirmedPrint(_ fields: [String: Any], expected: String) async throws -> [String: Any] {
-        guard fields["command"] as? String == "stop", let current = currentTaskIdentity,
-              current.fingerprint == expected,
-              ["PREPARE", "RUNNING", "PAUSE"].contains(current.state) else {
+    var currentStopTarget: StopTarget? {
+        guard canSendControlCommands, acceptedSubscription, let endpoint, let target = stopBinding,
+              target.session == generation, let task = stopTracker.task,
+              task.transportSessionID == generation, task.printerSerialSHA256 == serialSHA256(endpoint.serial),
+              task.fingerprint == target.fingerprint, task.state == target.state,
+              task.isFresh(at: date(), uptime: uptime()), let control = currentSnapshotControl,
+              target.state == control.state, StudioPrintControlRules.gate(.stop, control) == .confirm else { return nil }
+        return target
+    }
+
+    /// One read per loss of identity, or an explicit recheck. The transport
+    /// also applies the shared per-printer limiter. There is no queued Stop.
+    func recheckStopIdentity() {
+        guard canSendControlCommands, acceptedSubscription, let transport, let control = currentSnapshotControl,
+              StudioPrintControlRules.gate(.stop, control) == .confirm, currentStopTarget == nil,
+              !checkingStopIdentity, stopAttempt == nil else { return }
+        stopReadUntil = uptime() + 5
+        transport.requestFullStatus()
+    }
+
+    private func retireStopAttempt() {
+        guard let attempt = stopAttempt else { return }
+        attempt.permit.revoke()
+        stopAttempt = nil
+    }
+
+    private func retireStop() {
+        retireStopAttempt()
+        stopTracker.reset()
+        if stopBinding != nil { stopBinding = nil }
+    }
+
+    /// A selection change must revoke a pending confirmation even if the
+    /// original printer keeps reporting and is picked again immediately.
+    func rotateStopConfirmation() {
+        if let attempt = stopAttempt {
+            attempt.permit.revoke()
+            // A published command remains under observation on its own store.
+            if attempt.permit.publishedAt == nil { retireStop() }
+        }
+        guard let task = stopTracker.task, currentStopTarget != nil else { return }
+        bindStop(task)
+    }
+
+    private func bindStop(_ task: StudioPrinterTaskIdentity) {
+        guard stopOccurrence < UInt64.max else { retireStop(); return }
+        stopOccurrence += 1
+        stopBinding = StopTarget(session: generation, fingerprint: task.fingerprint,
+                                 state: task.state, occurrence: stopOccurrence)
+    }
+
+    private func observeStop(_ job: StudioPrinterJobReport?, raw: [String: PrinterJSON], receipt: TransportReceipt) {
+        guard statusIsFresh, acceptedSubscription, let endpoint, let control = currentSnapshotControl,
+              stopReceipt.map({ receipt.arrived(after: $0) }) ?? true else { retireStop(); return }
+        stopReceipt = receipt
+        let hadBinding = stopBinding != nil
+        if let old = stopTracker.task, !old.isFresh(at: date(), uptime: uptime()) { retireStop() }
+        if let job {
+            guard let checked = job.forStop(raw) else { retireStop(); return }
+            stopTracker.consume(checked, session: generation, serialSHA256: serialSHA256(endpoint.serial),
+                                receivedAt: receipt.receivedAt, receivedUptime: receipt.receivedUptime)
+        } else if raw["msg"]?.integer != 1 {
+            retireStop(); return // Even a full report with no job fields retires authority.
+        }
+        guard let task = stopTracker.task, task.isFresh(at: date(), uptime: uptime()),
+              task.state == control.state else {
+            retireStop()
+            if hadBinding { recheckStopIdentity() }
+            return
+        }
+        if let attempt = stopAttempt {
+            if task.fingerprint == attempt.target.fingerprint {
+                let sent = attempt.permit.publishedAt
+                // A matching old PAUSE still describes the original job.
+                // It cannot confirm the Stop or re-arm its consumed question.
+                if !attempt.terminal, task.state == attempt.target.state,
+                   sent != nil || StudioPrintControlRules.gate(.stop, control) == .confirm { return }
+                if task.state == "FAILED", let sent, receipt.arrived(after: sent),
+                   attempt.terminal || uptime() - sent.receivedUptime < StudioPrintControlExpectation.waitLimit {
+                    if !attempt.terminal && task.receivedUptime == receipt.receivedUptime { stopAttempt?.terminal = true }
+                    return
+                }
+            }
+            retireStopAttempt()
+        }
+        guard StudioPrintControlRules.gate(.stop, control) == .confirm else { retireStop(); return }
+        if stopBinding?.fingerprint != task.fingerprint || stopBinding?.state != task.state { bindStop(task) }
+    }
+
+    func stopConfirmedPrint(_ fields: [String: Any], expected: StopTarget, timeout: TimeInterval = 10) async throws -> [String: Any] {
+        guard fields["command"] as? String == "stop", currentStopTarget == expected else {
             throw StudioProblem.message("The print changed. Nothing was sent.")
         }
-        return try await sendControlCommand(fields, expectedSession: current.transportSessionID, expectedStop: expected)
+        do {
+            let reply = try await sendControlCommand(fields, timeout: timeout, expectedSession: expected.session, expectedStop: expected)
+            guard let attempt = stopAttempt, attempt.target == expected, let task = stopTracker.task,
+                  attempt.permit.publishedAt != nil, uptime() - attempt.permit.requested.receivedUptime < timeout,
+                  (reply["result"] as? String)?.lowercased() == "success",
+                  reply["job_id"].map({ PrinterJSON($0).integerTokenText == (task.jobID ?? "0") }) ?? true,
+                  reply["task_id"].map({ PrinterJSON($0).integerTokenText == (task.taskID ?? "0") }) ?? true else {
+                throw StudioFilamentCommandError.unconfirmed
+            }
+            stopAttempt?.answered = true
+            return reply
+        } catch {
+            if stopAttempt?.target == expected { retireStop() }
+            throw error
+        }
     }
 
     /// Neither retained UI values nor a delta with just a repeated error can
@@ -1335,10 +1501,17 @@ import PrinterFileTransfer
 
     /// A reply to one of our commands, consumed before status parsing. The
     /// reply's shape was read off the main actor; the match happens here.
-    private func consumeCommandReply(_ reply: StudioPrinterReportPipeline.CommandReply?) -> Bool {
+    private func consumeCommandReply(_ reply: StudioPrinterReportPipeline.CommandReply?, receipt: TransportReceipt) -> Bool {
         // The reply must answer the command we sent under that ID.
         guard !commandWaiters.isEmpty, let reply, let sequence = reply.sequence,
               commandWaiters[sequence] != nil, commandNames[sequence] == reply.route else { return false }
+        if let permit = stopAttempt?.permit, permit.sequence == sequence {
+            // Even the right sequence cannot answer an unpublished Stop.
+            // Ignore stale replies and keep waiting for a real answer.
+            guard let sent = permit.publishedAt, receipt.arrived(after: sent),
+                  receipt.receivedUptime <= uptime(), receipt.receivedAt <= date(),
+                  receipt.receivedUptime - permit.requested.receivedUptime < permit.timeout else { return true }
+        }
         finishCommand(sequence, .success(reply))
         return true
     }
@@ -1368,6 +1541,66 @@ import PrinterFileTransfer
         guard acceptedSubscription, phase == .connected || phase == .stale, let transport else { completion?(nil); return }
         if let completion { transport.requestFullStatus(completion: completion) }
         else { transport.requestFullStatus() }
+    }
+
+    /// Narrow exception for a read, never a substitute for projectPrinterModel
+    /// or command admission. The model must come from this very subscription.
+    var directPrintReadSession: UUID? {
+        // A quiet but still authenticated subscription can answer a foreground
+        // read. It cannot grant command admission or resume a background send.
+        let quiet = phase == .stale && !sceneIsBackgrounded && !foregroundAuthorityBlocked
+        guard mayReadPrintReviewInventory || quiet, acceptedSubscription, !connectionUsesRemoteAccess,
+              transport != nil, activeAccessCode != nil,
+              let binding = currentH2CBinding, let inventory = observedPrinterSyncInventory, inventory.binding == binding,
+              let code = inventory.modelCode, ["C12", "N7"].contains(code),
+              let snapshot = currentSnapshot,
+              !StudioPrinterIdentityPolicy.hasConflictingProduct(model: code, product: snapshot.productName),
+              modelHistory.state(for: binding.deviceKey) == .clear,
+              snapshot.printerModel == code || (snapshot.printerModel == nil && inventory.usesVersionIdentity) else { return nil }
+        return generation
+    }
+
+    func requestDirectPrintStatus(_ read: StudioStatusRequestLimiter.PrintRead, session: UUID) -> StudioStatusRequestLimiter.Decision? {
+        guard session == directPrintReadSession, let endpoint, let transport,
+              read == .review ? !sceneIsBackgrounded : existingLocalPrintSession() == session else { return nil }
+        return transport.requestPrintStatus(read, serial: endpoint.serial)
+    }
+
+    /// Check what the full report itself contained, independently of later
+    /// deltas. Identical re-reports are harmless. The sheet also checks the
+    /// current selection against the original reviewed plate before sending.
+    func hasFullDirectPrintReview(useAMS: Bool, feeds: [StudioFeedReview.Feed]) -> Bool {
+        guard let receipt = printFullReceipt, let full = directFullInventory,
+              let live = observedPrinterSyncInventory, live.binding == currentH2CBinding,
+              full.binding == live.binding, full.modelCode == live.modelCode else { return false }
+        let stamp = StudioH2CObservationReceipt(receivedAt: receipt.receivedAt, receivedUptime: receipt.receivedUptime)
+        guard full.nozzleReceipt == stamp,
+              full.legacyNozzle?.value != nil || (full.modernNozzles?.value != nil && full.extruders?.receipt == stamp),
+              full.legacyNozzle?.value == live.legacyNozzle?.value,
+              full.modernNozzles?.value == live.modernNozzles?.value,
+              full.modernNozzles == nil || full.extruders?.value == live.extruders?.value else { return false }
+        if !useAMS {
+            guard let holder = verifiedExternalHolder else { return false }
+            return full.currentExternalHolder(now: stamp) == holder
+        }
+        guard full.ams?.receipt == stamp, let units = full.ams?.value, let current = live.ams?.value,
+              let physical = feeds.first?.physical, feeds.allSatisfy({ $0.physical == physical }) else { return false }
+        // A legacy C12 may omit info. An explicit unbound value (0xE) also
+        // decodes to nil, but never qualifies for the single-tool fallback.
+        func validBinding(_ unit: StudioPrinterSyncObservedInventory.Unit) -> Bool {
+            !unit.present || unit.binding == physical ||
+                (full.modelCode == "C12" && !unit.explicitInfo && unit.binding == nil)
+        }
+        guard units.allSatisfy(validBinding), current.allSatisfy(validBinding) else { return false }
+        return feeds.allSatisfy { feed in
+            guard let unit = units.first(where: { $0.id == feed.ams_id && $0.present }),
+                  let other = current.first(where: { $0.id == unit.id && $0.present }),
+                  unit.explicitInfo == other.explicitInfo, unit.binding == other.binding, unit.type == other.type,
+                  let tray = unit.trays.first(where: { $0.id == feed.slot_id && $0.present }),
+                  !tray.material.isEmpty, tray.material == feed.material, let color = tray.color,
+                  StudioPrinterSync.normalizedColor(color) == feed.color else { return false }
+            return other.trays.contains(tray)
+        }
     }
 
     /// Read-only recovery after a control response. A delayed response from an
@@ -1552,16 +1785,18 @@ import PrinterFileTransfer
 
     private func connect(_ client: any StudioLANTransport, to endpoint: StudioPrinterEndpoint, accessCode: String,
                          leg: StudioConnectionRoute?, token: UUID) {
-        let captureReceipt = receiptClock
+        let captureReceipt = receiptClock, fence = stopFence
         // The transport delivers on one serial queue. Its reports are parsed
         // and reduced there, and the main actor applies the finished results
         // in that same order (FIFO, including SUBACK before reports).
         let pipeline = StudioPrinterReportPipeline { [weak self] items in
+            defer { fence.applied(items.count) }
             self?.deliver(items, leg: leg, token: token)
         }
         client.connect(host: endpoint.host, serial: endpoint.serial, accessCode: accessCode) { event in
             // Record at the existing transport callback boundary, before decoding
             // and the main-queue hop. A busy UI must not make an older report look new.
+            fence.received()
             pipeline.receive(event, receipt: captureReceipt())
         }
     }
@@ -1805,7 +2040,7 @@ import PrinterFileTransfer
             // A message over the parse bounds was not parsed off the main actor:
             // the reply check keeps its original unbounded parse (rare).
             let unbounded = report.exceedsBounds && !commandWaiters.isEmpty ? Self.unboundedObject(data) : nil
-            if consumeCommandReply(unbounded.flatMap(StudioPrinterReportPipeline.commandReply) ?? report.reply) {
+            if consumeCommandReply(unbounded.flatMap(StudioPrinterReportPipeline.commandReply) ?? report.reply, receipt: receipt) {
                 // A get_version answer is also version metadata for the whole app.
                 guard unbounded.map(StudioPrinterReportPipeline.isVersionReply) ?? report.isVersionReply else { return }
             }
@@ -1823,7 +2058,7 @@ import PrinterFileTransfer
             backgroundFullReceipt = nil
             invalidateObservedH2CEvidence()
             clearLoadedFilamentEvidence()
-            taskTracker.reset(); phoneAlert = nil
+            taskTracker.reset(); phoneAlert = nil; retireStop()
             if skipObjectsObservation != nil { skipObjectsObservation = nil }
             jobTrace?.record(report: nil, marker: traceRejection(error),
                 receivedAt: receipt.receivedAt, receivedUptime: receipt.receivedUptime)
@@ -1837,7 +2072,6 @@ import PrinterFileTransfer
         // Receipt freshness, task identity and command replies are independent.
         if let update = result.update {
             if result.acceptedStatusUpdate, result.h2cEvent?.report?.kind == .full, let endpoint {
-                if h2cReceiptAccepted { printFullReceipt = receipt }
                 transport?.observeFullPrinterModel(update.snapshot.printerModel, serial: endpoint.serial, receivedUptime: receipt.receivedUptime)
             }
             if h2cReceiptAccepted && (result.acceptedStatusUpdate || report.isVersionReply) { observePrinterIdentity(update.snapshot) }
@@ -1876,13 +2110,18 @@ import PrinterFileTransfer
         }
         if h2cReceiptAccepted, result.h2cEvent?.report != nil || report.isVersionReply, let tree = report.tree {
             consumeObservedPrinterSyncData(tree, report: result.h2cEvent?.report, receipt: receipt)
+            if result.acceptedStatusUpdate, result.h2cEvent?.report?.usableFull == true {
+                printFullReceipt = receipt
+                let code = observedPrinterSyncInventory?.modelCode
+                directFullInventory = !connectionUsesRemoteAccess && (code == "C12" || code == "N7") ? observedPrinterSyncInventory : nil
+            }
         }
         if let job = result.jobReport, let endpoint {
             // A temperature/inventory delta does not make an older
             // gcode_state new. Explicit invalid state retires it.
             if job.presentFields.contains(.state) {
                 lastDisplayState = h2cReceiptAccepted
-                    ? job[.state].map { (value: $0, uptime: receipt.receivedUptime) } : nil
+                    ? job[.state].map { (value: $0, uptime: receipt.receivedUptime, receivedAt: receipt.receivedAt) } : nil
             }
             latestJobObservation = .init(transportSessionID: generation,
                 printerSerialSHA256: serialSHA256(endpoint.serial),
@@ -1924,17 +2163,16 @@ import PrinterFileTransfer
             establishedMonitoring = true
             lastStatusUptime = uptime(); lastStatusDate = date()
             staleStatusRecovery = nil
-            let newlyConnected = phase != .connected
             setPhase(.connected)
             if reconnectUsage != nil, statusIsFresh, h2cReceiptAccepted, result.h2cEvent?.report?.kind == .full {
                 finishReconnectUsage(fresh: true)
             }
-            if newlyConnected, h2cReceiptAccepted, result.h2cEvent?.report?.kind == .full {
-                StudioUsageMilestones.shared.record(connectionUsesRemoteAccess ? .companionConnection : .localConnection,
-                                                   startedAt: receipt.receivedAt)
-            }
             recordPhoneFreshStatus(receipt: receipt)
             setMessage(persistenceWarning)
+        }
+        if !h2cReceiptAccepted { retireStop() }
+        else if let raw = report.tree?["print"]?.object, raw["command"]?.text == "push_status" {
+            observeStop(result.jobReport, raw: raw, receipt: receipt)
         }
         if h2cReceiptAccepted, result.acceptedStatusUpdate, result.hasFullStatus, let snapshot = result.update?.snapshot {
             observeDryingStatusCheck(report.tree, snapshot: snapshot, receipt: receipt)
@@ -1964,6 +2202,14 @@ import PrinterFileTransfer
 
     func checkFreshness() {
         guard !setupRecoveryRequired else { return }
+        if stopReadUntil != nil, !checkingStopIdentity { stopReadUntil = nil }
+        if let attempt = stopAttempt, observedStoppedPrint == nil,
+           uptime() - (attempt.permit.publishedAt ?? attempt.permit.requested).receivedUptime >= StudioPrintControlExpectation.waitLimit {
+            retireStop()
+        } else if stopBinding != nil, currentStopTarget == nil {
+            retireStop()
+            recheckStopIdentity()
+        }
         expireLoadedFilamentEvidence(now: uptime())
         expireDryingCommands(now: uptime())
         if var check = dryingStatusCheck, check.pending, uptime() >= check.deadline {
@@ -2300,6 +2546,7 @@ import PrinterFileTransfer
     }
 
     private func invalidateObservedH2CEvidence() {
+        directFullInventory = nil
         if observedPrinterSyncInventory?.binding == currentH2CBinding { try? observedPrinterSyncInventory?.invalidate() }
         else { observedPrinterSyncInventory = currentH2CBinding.map { .init(binding: $0) } }
         guard let binding = currentH2CBinding, var inventory = observedH2CInventory,
@@ -2315,14 +2562,20 @@ import PrinterFileTransfer
 
     private func invalidateTransport() {
         // Cancellation, backgrounding and replacement are not connection failures.
+        retireStop()
         reconnectUsage = nil
         savedCredentialRecovery = nil
         revokeIdentityDeleteLeases()
         printerIdentity = .monitoring
+        printFullReceipt = nil
+        directFullInventory = nil
         backgroundFullReceipt = nil
         jobTrace?.retire(reason: .localInvalidation, receivedAt: date(), receivedUptime: uptime())
         latestJobObservation = nil
         taskTracker.reset()
+        stopReceipt = nil
+        stopFence = StudioStopPublicationFence()
+        if stopReadUntil != nil { stopReadUntil = nil }
         if skipObjectsObservation != nil { skipObjectsObservation = nil }
         skipObjects.close()
         // All transport/selection/background paths already pass this seam.

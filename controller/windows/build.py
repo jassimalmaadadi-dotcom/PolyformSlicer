@@ -25,9 +25,9 @@ if __package__ in (None, ""):
 from controller.release_version import release_version
 
 NAME = "Polyform Slicer Companion"
-WINDOWS_BUILD = "124.74"
+WINDOWS_BUILD = "124.76"
 WINDOWS_REVISION = WINDOWS_BUILD.replace(".", "")
-WINDOWS_TAG = f"v1.1.3-companion.{WINDOWS_REVISION}"
+WINDOWS_TAG = f"v1.1.4-companion.{WINDOWS_REVISION}"
 OPENSSL_VERSION = "3.5.9"
 WIN_RUNTIME_IGNORES = shutil.ignore_patterns("*.pdb", "*.pyc", "__pycache__", "pip", "pip-*.dist-info",
                                              "Scripts", "test", "tests", "idlelib", "ensurepip")
@@ -140,7 +140,7 @@ def copy_source(root):
         destination = root / relative
         destination.mkdir(parents=True, exist_ok=True)
         for path in sorted(source.glob("*.py")):
-            if path.name not in {"build.py", "build_installer.py", "release_version.py"}:
+            if path.name not in {"build.py", "build_installer.py", "build_update.py", "release_version.py"}:
                 shutil.copy2(path, destination / path.name)
     shutil.copy2(WINDOWS / "launch.pyw", root)
     shutil.copy2(NATIVE / "controller/printer-link/Resources/printer.cer", root / "controller/windows")

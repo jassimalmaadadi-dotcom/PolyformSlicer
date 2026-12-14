@@ -653,7 +653,13 @@ private enum StudioRecoveryProject {
     /// in the smaller, atomically published translation journal.
     private var durableTranslationRevision: UInt64?
     @Published private(set) var historyProjectID = UUID() {
-        didSet { if oldValue != historyProjectID { syncedFilamentOrigin = nil; invalidateSliceArtifacts() } }
+        didSet {
+            if oldValue != historyProjectID {
+                importedStockPrinter = nil
+                syncedFilamentOrigin = nil; automaticPrinterOrigin = nil
+                invalidateSliceArtifacts()
+            }
+        }
     }
     /// The Process tab's pending edits. Desktop applies an edit straight away,
     /// so Slice, Print and export apply a clean draft first; a draft with
@@ -1100,12 +1106,12 @@ private enum StudioRecoveryProject {
         lane.workingChanged = { [weak self] working in self?.working = working }
     }
 
-    private func command(_ request: [String: Any], didSucceed: (() -> Void)? = nil) async throws -> [String: Any] {
+    private func command(_ request: [String: Any], automaticGrouping: Bool = false,
+                         didSucceed: (() -> Void)? = nil) async throws -> [String: Any] {
         try requireResolvedOpenCommit()
         if let kind = request["command"] as? String, ["slice", "slice_package", "slice_all_package"].contains(kind),
            let sliceStartedAt, let sliceOperation {
             // Cache revalidation and selecting a preview never count as a fresh attempt.
-            StudioUsageMilestones.shared.record(.sliceAttempt, startedAt: sliceStartedAt)
             // Slice All issues one command per uncached plate. It is one operation,
             // successful only after every requested result passes verification.
             if usageSliceOperation != sliceOperation {
@@ -1227,9 +1233,21 @@ private enum StudioRecoveryProject {
         }
         var sliceInvalidated = false
         if let name = value["command"] as? String, mutations.contains(name), Self.jsonBoolean(result["changed"]) != false {
+            importedStockPrinter = nil
             if !Self.retainsRecoveryCheckpoint(value) { translationCheckpoint = nil; durableTranslationRevision = nil }
             // A fresh open is the new baseline (open(url:) clears the flag).
-            if name != "open" && name != "new_project" && name != "restore_empty_project" && name != "restore_translated_project" { changedSinceExport = true }
+            // Printer defaults on a new, empty plate are still defaults. A
+            // hardware-only report may precede the first complete AMS report.
+            // Never clear an existing unsaved flag or exempt a manual edit.
+            let startupDefaults = !initialized && name == "profiles" && !hasObjects && !changedSinceExport
+            let seeding = startupDefaults || (StudioAutomaticPrinterSync.applying &&
+                (name == "profiles" || name == "routing") && isUntouchedPrinterProject)
+            if seeding {
+                seededPrinterProject = historyProjectID
+            } else if name != "open" && name != "new_project" && name != "restore_empty_project" && name != "restore_translated_project" {
+                seededPrinterProject = nil
+                changedSinceExport = true
+            }
             var history = undoHistory
             if name == "simplify_discard" {
                 // The step went without a Redo, and its name with it.
@@ -1249,6 +1267,10 @@ private enum StudioRecoveryProject {
         }
         // Settings must never be reapplied as a recovery retry.
         didSucceed?()
+        if initialized, let name = value["command"] as? String, ["profiles", "routing"].contains(name),
+           Self.jsonBoolean(result["changed"]) != false, !StudioAutomaticPrinterSync.applying {
+            printerSync.projectChoicesDidChange()
+        }
         if let document = result["document"] as? [String: Any] {
             let includesMesh = Self.jsonBoolean(document["mesh_included"]) ?? (value["mesh"] as? Bool ?? true)
             var preparedMeshes = replacementMeshes
@@ -1263,6 +1285,9 @@ private enum StudioRecoveryProject {
                     invalidateSliceArtifacts(); needsDocumentRefresh = true; geometryToken = nil
                     throw error
                 }
+            }
+            if !automaticGrouping, Self.exactRevision(document["revision"]) != revision {
+                printerReviewEditID = UUID()
             }
             do { try apply(document, includesMesh: includesMesh, preparedMeshes: preparedMeshes, sliceInvalidated: sliceInvalidated) }
             catch { invalidateSliceArtifacts(); needsDocumentRefresh = true; throw error }
@@ -1387,6 +1412,8 @@ private enum StudioRecoveryProject {
     private func committedProjectReplacement() {
         autosaveTimer?.cancel(); autosaveTimer = nil; autosaveSchedule.reset(); pendingRecoveryRequiresFull = false; autosaveFailure = nil
         lane.projectReplaced()
+        automaticPrinterOrigin = nil
+        printerSync.projectDidLoad()
         selectedObjectID = nil; focusedVolumeID = nil; focusedRangeID = nil
         multiSelectMode = false; canvasMode = .select; notice = nil
     }
@@ -2010,6 +2037,144 @@ private enum StudioRecoveryProject {
         return StudioPresetEdits(value, definitions: settingDefinitions)
     }
 
+    /// Native per-plate usage includes painted regions and global feature
+    /// assignments. Keep its one-based filament convention and fail closed
+    /// on a missing plate, unknown row, or a different document revision.
+    func printerSyncPartFilaments() async -> Set<Int>? {
+        let expected = revision
+        guard initialized, !needsDocumentRefresh else { return nil }
+        return try? await lane.run(.read, label: "Checking project materials…") { () -> Set<Int> in
+            guard revision == expected else { throw StudioPrinterSyncError.changed }
+            let response = try await command(["command": "custom_gcode", "mesh": false])
+            guard let report = response["custom_gcode"] as? [String: Any],
+                  let plates = report["plates"] as? [[String: Any]], !plates.isEmpty,
+                  plates.count == plateLayout.plates.count, revision == expected else { throw StudioPrinterSyncError.changed }
+            var used = Set<Int>()
+            for (index, plate) in plates.enumerated() {
+                guard Self.exactRevision(plate["plate"]) == UInt64(index),
+                      let ids = plate["plate_filaments"] as? [Any] else { throw StudioPrinterSyncError.changed }
+                for id in ids {
+                    guard let value = Self.exactRevision(id), value > 0,
+                          value <= UInt64(appliedSelection.filaments.count) else { throw StudioPrinterSyncError.changed }
+                    used.insert(Int(value))
+                }
+            }
+            return used
+        }
+    }
+
+    /// A stock machine embedded by an older Bambu Studio may differ from
+    /// today's bundled machine in dozens of printer options. Only the file's
+    /// own, unedited preset group can establish their provenance. Never infer
+    /// it from individual setting names or apply them to another printer.
+    private struct ImportedPrinterSource: Decodable, Sendable {
+        let printer_settings_id: String
+        let printer_model: String
+        let printer_variant: String
+        let print_settings_id: String
+        let filament_settings_id: [String]
+        let different_settings_to_system: [String]
+        let inherits_group: [String]?
+
+        /// The composed config flattens nested lists with semicolons. Read
+        /// the typed array instead, once from the same private staged copy.
+        nonisolated static func read(_ url: URL, entries: [String]) -> Self? {
+            let name = "Metadata/project_settings.config"
+            guard entries.filter({ $0.caseInsensitiveCompare(name) == .orderedSame }) == [name],
+                  !entries.contains(where: { $0.lowercased().hasPrefix("metadata/machine_settings") }),
+                  let data = try? StudioImportFile.zipEntry(name, in: url), data.count <= 2 * 1024 * 1024,
+                  let source = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+            let count = source.filament_settings_id.count
+            let groups = source.different_settings_to_system
+            guard (1...32).contains(count), groups.count == count + 2, groups.last == "",
+                  groups.allSatisfy({ $0.utf8.count <= 65_536 }) else { return nil }
+            if let parents = source.inherits_group, !parents.isEmpty {
+                guard parents.count == groups.count, parents.last == "" else { return nil }
+            }
+            return source
+        }
+    }
+
+    private struct ImportedStockPrinter {
+        let project: UUID
+        let generation: Int
+        let difference: StudioPresetDifference.Scope
+        let authored: [Set<String>]
+    }
+    private var importedStockPrinter: ImportedStockPrinter?
+
+    private func captureImportedPrinter(_ source: ImportedPrinterSource) {
+        importedStockPrinter = nil
+        let candidates = catalog.printers.filter { $0.name == appliedSelection.printer }
+        guard candidates.count == 1, let printer = candidates.first,
+              printer.system == true, printer.origin == .system, !usesOfflinePrinter,
+              !printer.printerModel.isEmpty, source.printer_model == printer.printerModel,
+              source.printer_variant == printer.printerVariant, source.printer_settings_id == printer.name,
+              source.print_settings_id == appliedSelection.process,
+              source.filament_settings_id == appliedSelection.filaments,
+              presetDifference.revision == revision, presetDifference.printer.preset == printer.name else { return }
+        let authored = source.different_settings_to_system.map { Set($0.split(separator: ";").map(String.init)) }
+        importedStockPrinter = .init(project: historyProjectID, generation: lane.generation,
+                                     difference: presetDifference.printer, authored: authored)
+    }
+
+    /// An automatic switch has no confirmation dialog to recover from an
+    /// incomplete comparison. Unlike a user edit this read must never stop a slice.
+    func checkedPrinterPresetEdits(for proposed: ProfileSelection) async throws -> StudioPresetEdits {
+        guard initialized else { throw StudioPrinterSyncError.changed }
+        guard proposed.process != selection.process || proposed.filaments != selection.filaments ||
+              proposed.printer != selection.printer else { return StudioPresetEdits() }
+        let imported = importedStockPrinter.flatMap { original in
+            original.project == historyProjectID && original.generation == lane.generation ? original : nil
+        }
+        let result = try await lane.run(.read, label: "Checking print settings…") {
+            if proposed.printer != appliedSelection.printer {
+                // preset_edits only compares process and filament overrides.
+                // Device-specific overrides cannot be transplanted safely.
+                let report = try await command(["command": "preset_diff", "selection": appliedSelection.commandValue])
+                guard let difference = report["preset_diff"] as? [String: Any],
+                      Self.exactRevision(difference["revision"]) == revision,
+                      let scope = difference["printer"] as? [String: Any],
+                      scope["preset"] as? String == appliedSelection.printer,
+                      let rows = scope["keys"] as? [[String: Any]],
+                      rows.allSatisfy({ ($0["key"] as? String)?.isEmpty == false &&
+                          $0["value"] is String && $0["preset_value"] is String }) else {
+                    throw StudioProblem.message("Your printer settings couldn’t be checked. The project hasn’t changed.")
+                }
+                if !rows.isEmpty {
+                    let target = catalog.printers.filter { $0.name == proposed.printer }
+                    guard let original = imported,
+                          original.difference == StudioPresetDifference(difference).printer,
+                          original.difference.entries.count == rows.count,
+                          target.count == 1, target.first?.origin == .system, target.first?.system == true else {
+                        throw StudioProblem.message("Your custom printer settings were kept. Changing printers or nozzles would replace them.")
+                    }
+                }
+            }
+            return try await command(["command": "preset_edits", "selection": appliedSelection.commandValue,
+                                      "proposed": proposed.commandValue])
+        }
+        guard let value = result["preset_edits"] as? [String: Any],
+              let rows = value["edits"] as? [[String: Any]], value["keep"] is [String: String],
+              rows.allSatisfy({ ($0["key"] as? String)?.isEmpty == false &&
+                  $0["yours"] is String && $0["preset"] is String }) else {
+            throw StudioProblem.message("Your custom settings couldn’t be checked. The project hasn't changed.")
+        }
+        let edits = StudioPresetEdits(value, definitions: settingDefinitions)
+        if let imported {
+            // Only authored process/filament changes may override the new
+            // stock preset. The native profiles edit installs its machine,
+            // including its own G-code, in the same undoable transaction.
+            let printerKeys = Set(imported.difference.keys)
+            guard printerKeys.isDisjoint(with: edits.keep.keys) else {
+                throw StudioProblem.message("The printer’s custom commands could not be separated from the print settings.")
+            }
+            return try edits.checkedImport(authored: imported.authored, source: appliedSelection.filaments,
+                                           target: proposed.filaments, values: effectiveSettings, definitions: settingDefinitions)
+        }
+        return edits
+    }
+
     func applyX2DUSBAMS(_ setup: StudioNozzleGrouping.X2DUSBAMS, routing: ProfileSelection,
                         expectedRevision: UInt64, plate: Int) async -> Bool {
         var applied = false
@@ -2376,6 +2541,16 @@ private enum StudioRecoveryProject {
             colors: colors, inventory: current, observation: observation, slotsByIndex: retained) else { return }
         objectWillChange.send()
         syncedFilamentOrigin = origin
+    }
+
+    func recordAutomaticPrinterSlots(project: UUID, selection expected: ProfileSelection, colors: [String],
+                                     inventory: StudioPrinterSyncInventory?, slots: [Int: StudioPrinterSyncSlot],
+                                     device: StudioDeviceStore) {
+        guard project == historyProjectID, selection == expected else { return }
+        syncedFilamentOrigin = nil
+        guard let inventory, let first = slots.keys.min() else { return }
+        recordChosenFilamentSlots(project: project, selection: expected, colors: colors,
+                                  inventory: inventory, slots: slots, chosenIndex: first, device: device)
     }
 
     /// Only current reports for the same printer and project can supply a preferred physical spool.
@@ -3858,6 +4033,8 @@ private enum StudioRecoveryProject {
     /// names (an OBJ's MTL, a glTF's .bin) are copied beside it. A sliced
     /// project (.gcode.3mf) shows its print in the G-code viewer instead.
     @discardableResult func importFiles(_ urls: [URL], append: Bool) async -> StudioImportResult {
+        importingForPrinterSync += 1
+        defer { importingForPrinterSync -= 1; printerSync.resumeIfDeferred() }
         if urls.contains(where: { StudioProjectHistory.isPoseArchive($0) }) {
             error = "Open this snapshot from Project history in the project menu to keep its object positions. Use Save project copy to make a normal 3MF."
             return .failed
@@ -3949,26 +4126,27 @@ private enum StudioRecoveryProject {
         }
         let folder = root.appendingPathComponent("Imports/\(UUID().uuidString)", isDirectory: true)
         let label = (append ? "Adding " : "Opening ") + url.lastPathComponent + "…"
-        let staged: (url: URL, missing: [String], recent: StudioRecentProject?, link: StudioProjectFileLink?)
+        let staged: (url: URL, missing: [String], recent: StudioRecentProject?, link: StudioProjectFileLink?, printer: ImportedPrinterSource?)
         let unsavable = unsavableFolders
         do {
             // Through the lane, so a slow copy (a file still in iCloud) shows
             // progress and waits its turn; no question is asked while it runs.
             staged = try await lane.run(append ? .importEdit : .document, label: label) {
                 try await Task.detached(priority: .userInitiated) {
-                    () -> (url: URL, missing: [String], recent: StudioRecentProject?, link: StudioProjectFileLink?) in
+                    () -> (url: URL, missing: [String], recent: StudioRecentProject?, link: StudioProjectFileLink?, printer: ImportedPrinterSource?) in
                     let copy = try StudioImportFile.stage(url, companions: companions, into: folder)
-                    guard !append else { return (copy.url, copy.missing, nil, nil) }
+                    guard !append else { return (copy.url, copy.missing, nil, nil, nil) }
                     // A project opened from Files joins the recent list (a bookmark, while access is open),
                     // and a 3MF project keeps a link for plain Save.
                     let granted = url.startAccessingSecurityScopedResource()
                     defer { if granted { url.stopAccessingSecurityScopedResource() } }
                     // Plain Save writes a Bambu project, so it may only replace a Bambu
                     // project: another slicer's 3MF (Prusa, Cura…) gets Save a copy instead.
-                    let bambuProject = (try? StudioImportFile.zipEntryNames(copy.url))?
-                        .contains("Metadata/project_settings.config") == true
+                    let entries = (try? StudioImportFile.zipEntryNames(copy.url)) ?? []
+                    let bambuProject = entries.contains("Metadata/project_settings.config")
+                    let printer = kind == .threeMF && bambuProject ? ImportedPrinterSource.read(copy.url, entries: entries) : nil
                     return (copy.url, copy.missing, StudioRecentProjects.entry(for: url, localCopy: copy.url),
-                            bambuProject ? StudioProjectFileLink.make(for: url, unsavable: unsavable) : nil)
+                            bambuProject ? StudioProjectFileLink.make(for: url, unsavable: unsavable) : nil, printer)
                 }.value
             }
             if status == label { setStatus(restingStatus) }
@@ -4089,10 +4267,16 @@ private enum StudioRecoveryProject {
             modelAdvice = StudioModelAdvice.advice(for: append ? objects.filter { !existing.contains($0.id) } : objects)
             // Imported source files can be temporary or security scoped; make
             // Studio's owned copy durable before releasing that source.
-            workspace = .prepare; try await reloadSettings(); try await saveRecoveryNow()
+            workspace = .prepare
+            try await reloadSettings()
+            if let source = staged.printer { captureImportedPrinter(source) }
+            try await saveRecoveryNow()
             imported = true
         }
-        if imported { return true }
+        if imported {
+            if append { printerSync.projectDidLoad() }
+            return true
+        }
         if !committed && !openCommitUnresolved { try? FileManager.default.removeItem(at: folder) }
         // Stopped: nothing to say, and the status no longer says "Canceling…".
         if error == nil { setStatus(restingStatus) }
@@ -4326,7 +4510,7 @@ private enum StudioRecoveryProject {
         guard environment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] == "cube" else { return }
         #if targetEnvironment(simulator)
         var setup = environment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] == "native-package-workflow-no-owner" ||
-            StudioDeviceUIFixture.activeName == "print-hotends"
+            ["print-hotends", "print-hotends-away"].contains(StudioDeviceUIFixture.activeName ?? "")
             ? StudioPackageUITestFixture.controllerH2CSetup : StudioPackageUITestFixture.singleNozzleSetup
         if let fixture = StudioDeviceUIFixture.activeName, fixture.hasPrefix("sync-h3c-rack") || fixture.hasPrefix("sync-p3c-rack") {
             let rack: StudioRackPrinter = fixture.hasPrefix("sync-h3c-rack") ? .h3c : .p3c
@@ -5548,8 +5732,31 @@ private enum StudioRecoveryProject {
         }
     }
 
+    // Only the iPad workspace binds automatic project sync. The coordinator
+    // observes committed imports, never speculative opens or cancelled sheets.
+    let printerSync = StudioAutomaticPrinterSync()
+    var automaticPrinterOrigin: StudioPrinterSyncAction.AutomaticOrigin?
+    private var importingForPrinterSync = 0
+    private var seededPrinterProject: UUID?
+    var isUntouchedPrinterProject: Bool {
+        !hasObjects && projectFile == nil && gcodeViewer == nil && !dirty && !changedSinceExport &&
+            recoveryRecord?["projectID"] != historyProjectID.uuidString &&
+            !libraryProjects.contains(where: { $0.id == historyProjectID }) &&
+            (!canUndo || seededPrinterProject == historyProjectID) && !canRedo && !previewHasPendingEdits
+    }
+    var canAutomaticallySyncPrinter: Bool {
+        guard initialized, !busy, !slicing, !preparingPackage, !previewHasPendingEdits,
+              !needsDocumentRefresh, !settingsRefreshPending, !openCommitUnresolved,
+              importingForPrinterSync == 0, importQuestion == nil, importStopLabel == nil,
+              gcodeViewer == nil, lane.waitingKinds.isEmpty else { return false }
+        // selectProfiles rechecks this inside its own serialized edit.
+        return lane.running == nil || (lane.ownedByCurrentTask && lane.running?.kind == .edit)
+    }
+
     // The workspace binds this once; no sidebar lifetime controls safety.
     private weak var groupingDevice: StudioDeviceStore?
+    private var groupingBinding: UInt64 = 0
+    private var printerReviewEditID = UUID()
     private var groupingUsedLiveContext = false
     private var groupingAppliedGeneration: Int?
     private var groupingNeedsSettingsReload = false
@@ -5568,6 +5775,7 @@ private enum StudioRecoveryProject {
         groupingSubscriptions.removeAll()
         groupingExpiryTask?.cancel()
         groupingDevice = device
+        groupingBinding &+= 1
         groupingCompletedKey = nil; groupingRetryKey = nil; groupingRetryCount = 0; groupingRetryAt = 0
         let wake: () -> Void = { [weak self] in
             Task { @MainActor [weak self] in self?.requestGroupingReconcile() }
@@ -5590,6 +5798,7 @@ private enum StudioRecoveryProject {
                 guard !Task.isCancelled else { break }
                 guard let self else { return }
                 self.requestGroupingReconcile()
+                self.printerSync.checkFreshness()
             }
         }
         requestGroupingReconcile()
@@ -5617,6 +5826,32 @@ private enum StudioRecoveryProject {
         let key = device.activitySessionID.uuidString + "/\(lane.generation)/" +
             (inventory == nil ? "unavailable/" : "fresh/") + String(decoding: bytes, as: UTF8.self)
         return (key, inventory, payload)
+    }
+
+    /// Only for the initial review. The workspace owns the binding and the
+    /// automatic machine-filament edit. Opening Printers never starts either.
+    /// After this succeeds the sheet pins the exact revision, as usual.
+    func waitForPrinterGrouping(device: StudioDeviceStore) async -> Bool {
+        let project = historyProjectID, generation = lane.generation
+        let session = device.activitySessionID, edit = printerReviewEditID
+        let binding = groupingDevice === device ? groupingBinding : groupingBinding &+ 1
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            guard initialized, !busy, !needsDocumentRefresh, !lane.ownedByCurrentTask,
+                  historyProjectID == project, lane.generation == generation,
+                  session == device.activitySessionID, edit == printerReviewEditID else { return false }
+            if groupingBinding == binding {
+                guard groupingDevice === device else { return false }
+                if !working, groupingReconcileTask == nil,
+                   selection.filamentMapMode != .convenience || groupingReconciliationIsCurrent {
+                    return true
+                }
+            } else if groupingBinding &+ 1 != binding { return false }
+            // A view task may precede the workspace's onChange. Don't wait
+            // indefinitely on a queued native action or block cancellation.
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return false
     }
 
     // Read-only diagnostics for the serialized reconciliation tests.
@@ -5651,7 +5886,7 @@ private enum StudioRecoveryProject {
                 continue
             }
             let generation = lane.generation
-            let applied = await setMachineFilaments(desired.payload, validate: { [weak self] in
+            let applied = await updateMachineFilaments(desired.payload, automaticGrouping: true, validate: { [weak self] in
                 guard let self, self.lane.generation == generation, let current = self.desiredGroupingContext() else { return false }
                 return current.key == desired.key && current.inventory == desired.inventory
             })
@@ -5760,11 +5995,17 @@ private enum StudioRecoveryProject {
     /// the core already had it, nil when it couldn't be handed over now.
     @discardableResult
     func setMachineFilaments(_ extruders: [[[String: Any]]], validate: (() -> Bool)? = nil) async -> Bool? {
+        await updateMachineFilaments(extruders, automaticGrouping: false, validate: validate)
+    }
+
+    private func updateMachineFilaments(_ extruders: [[[String: Any]]], automaticGrouping: Bool,
+                                        validate: (() -> Bool)?) async -> Bool? {
         guard initialized else { return nil }
         return try? await lane.run(.read, label: "Reading the printer's filaments…") { () -> Bool in
             if let validate, !validate() { throw StudioPrinterSyncError.changed }
             groupingNeedsSettingsReload = true
-            let result = try await command(["command": "machine_filaments", "extruders": extruders, "mesh": false])
+            let result = try await command(["command": "machine_filaments", "extruders": extruders, "mesh": false],
+                                           automaticGrouping: automaticGrouping)
             groupingUsedLiveContext = groupingDevice != nil && !extruders.isEmpty
             groupingAppliedGeneration = lane.generation
             let changed = Self.jsonBoolean(result["changed"]) == true
@@ -5779,6 +6020,17 @@ private enum StudioRecoveryProject {
     /// Stops a running or waiting grouping estimate (its sheet closed).
     func stopQuietWork() async { lane.stopEstimates() }
 
+    /// Undoing geometry while a printer reports for the first time must
+    /// not mark its settings handled. Compare applied values, never a draft.
+    private func reloadHistorySettings() async throws {
+        let prior = appliedSelection, colors = appliedColors
+        try await reloadSettings()
+        if prior != appliedSelection || colors != appliedColors {
+            automaticPrinterOrigin = nil
+            printerSync.projectChoicesDidChange()
+        }
+    }
+
     /// Each tap is one step, in order: three quick taps undo three edits.
     /// The status names the step ("Undid Clone Cube").
     func undo() async {
@@ -5792,7 +6044,7 @@ private enum StudioRecoveryProject {
                 confirmation = "Undid " + name
                 setStatus("Undid " + name)
             }
-            try await reloadSettings(); try await saveRecovery()
+            try await reloadHistorySettings(); try await saveRecovery()
         }
     }
 
@@ -5807,7 +6059,7 @@ private enum StudioRecoveryProject {
                 confirmation = "Redid " + name
                 setStatus("Redid " + name)
             }
-            try await reloadSettings(); try await saveRecovery()
+            try await reloadHistorySettings(); try await saveRecovery()
         }
     }
     /// A draft submission is acknowledged at the native commit boundary,
@@ -6335,8 +6587,7 @@ private enum StudioRecoveryProject {
                 try? await Task.detached { try FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }.value
                 throw error
             }
-            if let sliceStartedAt, sliceOperation == token, Self.jsonBoolean(result["reused"]) != true {
-                StudioUsageMilestones.shared.record(.slice, startedAt: sliceStartedAt)
+            if sliceStartedAt != nil, sliceOperation == token, Self.jsonBoolean(result["reused"]) != true {
                 recordSliceSuccess(token)
             }
             // Preserve the selected plate, its preview and its printable cache.
@@ -6643,9 +6894,6 @@ private enum StudioRecoveryProject {
             } else {
                 warningTargets[message] = target
             }
-        }
-        if Self.jsonBoolean(result["reused"]) != true, let sliceStartedAt, sliceOperation == token {
-            StudioUsageMilestones.shared.record(.slice, startedAt: sliceStartedAt)
         }
         return StudioPreparedSlice(preview: preparedPreview, previewURL: previewURL, reducedOverviewForUITest: reduceOverview,
             summary: SliceSummary(estimatedSeconds: estimate.doubleValue, layers: loaded.layerHeights.count, toolCount: tools.count,
@@ -7072,6 +7320,10 @@ private enum StudioRecoveryProject {
     /// Ordinary edits can coalesce their expensive full recovery writes. The
     /// lane remains the only owner of native saves and project replacement.
     private func saveRecovery() async throws {
+        // No user document exists yet. A coalesced save would mark default
+        // setup dirty until the timer fires, preventing a later AMS seed.
+        if StudioAutomaticPrinterSync.applying, seededPrinterProject == historyProjectID,
+           isUntouchedPrinterProject { return }
         if lane.running?.kind == .edit && autosaveSchedule.policy != .immediate {
             if scheduleRecovery() { return }
             try await saveRecoveryNow(); return
@@ -7617,7 +7869,7 @@ private enum StudioRecoveryProject {
             try applied.readMappings(from: active)
             let issue: String?
             if applied.filamentMapMode == .convenience && !routingState.machineContext {
-                issue = "Convenience needs a current filament report. Check Device, then tap Sync in Prepare, or choose another grouping mode."
+                issue = "Convenience needs a current filament report. Check the connection in Printers or choose another grouping mode."
             } else if applied.filamentMapMode == .quality,
                       Set((active["extruder_type"] ?? "").split(separator: ",")).count < 2 {
                 issue = "Quality Mode needs two different nozzle types. Pick another grouping mode."
@@ -8064,6 +8316,50 @@ struct StudioPresetEdits: Equatable {
                         yours: row["yours"] as? String ?? "", preset: row["preset"] as? String ?? "")
         }
         keep = (value["keep"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
+    }
+
+    /// Native comparison omits expanded vectors and its keep value combines
+    /// *all* source differences, including unedited older defaults. Rebuild
+    /// each supported vector from target cells and explicitly authored rows.
+    func checkedImport(authored: [Set<String>], source: [String], target: [String],
+                       values: [String: String], definitions: [StudioSettingDefinition]) throws -> Self {
+        let conflict = StudioProblem.message("Your custom filament settings were kept. The new printer’s filament rows couldn’t be matched safely.")
+        guard authored.count == source.count + 2, authored.last?.isEmpty == true else { throw conflict }
+        var result = Self()
+        result.edits = edits.filter { $0.filament == nil && authored[0].contains($0.key) }
+        let process = Set(result.edits.map(\.key))
+        result.keep = keep.filter { process.contains($0.key) }
+        guard source != target else { return result }
+
+        var requested: [String: Set<Int>] = [:]
+        for row in source.indices {
+            for key in authored[row + 1] { requested[key, default: []].insert(row) }
+        }
+        for (key, desired) in requested {
+            // Text, scripts, unaligned rows and unverified variants stay
+            // untouched. One scalar per project material is required.
+            guard !process.contains(key), source.count == target.count,
+                  let definition = definitions.first(where: { $0.key == key }),
+                  definition.scalarElementDefinition != nil, !definition.isMaterialTextVector,
+                  let raw = values[key], let merged = keep[key] else { throw conflict }
+            let original = raw.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            let evidence = merged.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            guard original.count == source.count, evidence.count == target.count else { throw conflict }
+            var next = Array(repeating: "", count: target.count)
+            var seen = Set<Int>()
+            for edit in edits where edit.key == key {
+                guard let row = edit.filament, source.indices.contains(row), source[row] != target[row],
+                      seen.insert(row).inserted, !edit.yours.isEmpty, original[row] == edit.yours,
+                      evidence[row] == edit.yours, !edit.preset.isEmpty, !edit.preset.contains(",") else { throw conflict }
+                if desired.contains(row) {
+                    result.edits.append(edit)
+                    next[row] = original[row]
+                } else { next[row] = edit.preset }
+            }
+            guard seen.count == target.count else { throw conflict }
+            result.keep[key] = next.joined(separator: ",")
+        }
+        return result
     }
 
     var question: String { edits.count == 1 ? "Keep your change?" : "Keep your \(edits.count) changes?" }

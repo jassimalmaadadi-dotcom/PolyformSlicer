@@ -45,7 +45,7 @@ private struct StudioFilamentNativeColorWell: UIViewRepresentable {
 /// Actions the sidebar hands back to the workspace, which owns the sheets.
 struct StudioSidebarActions {
     var openProfiles: (_ section: StudioProfileSection, _ materialIndex: Int, _ adding: Bool, _ printer: String?) -> Void
-    var openSync: (StudioPrinterSyncKind) -> Void
+    var openPrinters: () -> Void
     var openSettings: (StudioSettingsScope, Int) -> Void
     var openTransform: (StudioTransformTool) -> Void
     var duplicate: () -> Void
@@ -53,7 +53,7 @@ struct StudioSidebarActions {
     /// Opens the full settings sheet (every scope) with its search focused.
     /// Nil: the sidebar opens All settings and asks the sheet to focus search.
     var openSettingsSearch: (() -> Void)? = nil
-    var openPrinterSetup: (() -> Void)? = nil
+    var reviewingPreset: (Bool) -> Void = { _ in }
     var resizeSidebar: (() -> Void)? = nil
     var sidebarExpanded = false
 }
@@ -654,6 +654,7 @@ private struct StudioSidebarPrinterStatus: View {
     @ObservedObject var signal: StudioSidebarPrinterStatusSignal
     var identifier = "printer.status"
     var projectProfile: String
+    var compact: Bool
 
     var body: some View {
         let status = signal.status
@@ -670,6 +671,8 @@ private struct StudioSidebarPrinterStatus: View {
                     .foregroundStyle(StudioColor.textPrimary)
                     .accessibilityLabel("Project profile, " + projectProfile)
                 Text(status.text).studioFont(.caption).foregroundStyle(StudioColor.textSecondary)
+                    .truncationMode(compact ? .middle : .tail)
+                    .minimumScaleFactor(compact ? 0.85 : 1)
             }
             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -757,16 +760,8 @@ struct StudioSidebar: View {
     /// where the delete happened.
     @State private var undoNotice: StudioUndoNotice?
     private enum UndoArea { case printer, filaments, objects }
-    /// One-tap Sync (StudioPrinterSyncAction): running, its inline answer,
-    /// and the nozzle sizes to pick from when the report doesn't decide.
-    @State private var syncing = false
-    @State private var syncMessage: SyncMessage?
-    @State private var syncNozzleChoice: StudioPrinterSyncAction.NozzleChoice?
-    @State private var syncNozzles = true
-    /// When Sync last applied or confirmed the printer's setup (status line).
     /// The folded large-text printer summary, opened by a tap.
     @State private var printerUnfolded = false
-    private enum SyncMessage: Equatable { case connect, info(String), failure(String) }
     @State private var editingRange: StudioOwnSettingsTarget?
     // The inspector's tabs choose what is shown; nothing folds any more.
     private var printerCollapsed: Bool { false }
@@ -818,6 +813,8 @@ struct StudioSidebar: View {
     /// The page tabs the Process rows show, for the pinned header.
     @StateObject private var tabsSignal = StudioSettingsTabsSignal()
     @State private var settingsLayoutCache = StudioSettingsPanelCache()
+    @State private var compactWidth = false
+    private var compactPanel: Bool { compactWidth && dynamicTypeSize <= .large }
 
     init(model: StudioModel, device: StudioDeviceStore, controller: StudioControllerStore? = nil, draft: StudioSettingsDraft,
          presentation: StudioSettingsPresentation,
@@ -830,17 +827,21 @@ struct StudioSidebar: View {
         self.actions = actions
     }
 
+    private var editingProfile: Bool {
+        presetSwitch != nil || mixedRequest != nil || filamentColourSheet != nil || savingPreset != nil ||
+            comparingPresets != nil || importingPresets || presetImport != nil || groupingEditorOpen || !colorTasks.isEmpty
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-        inspectorTabs
-        statusStrip
-        // The Process header stays put above its own scroll view: nothing is
-        // pinned inside the scrolling rows any more.
-        if tab == .process || tab == .objects {
-            processHeader(onPageSelected: {
-                pageScrollRequest = .init(category: presentation.category)
-            })
-        }
+        sidebarContent
+            .onGeometryChange(for: Bool.self) { $0.size.width <= 400 } action: { compactWidth = $0 }
+            .onChange(of: editingProfile, initial: true) { _, pending in actions.reviewingPreset(pending) }
+            .onDisappear { if editingProfile { actions.reviewingPreset(false) } }
+    }
+
+    // Bound the optimized sidebar's stack use at stable view boundaries.
+    // Keep the reader, lazy rows and their scroll targets together.
+    private var sidebarScroll: AnyView {
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -904,6 +905,20 @@ struct StudioSidebar: View {
             }
             .onDisappear { pageScrollRequest = nil }
         }
+        .studioErased()
+    }
+
+    private var sidebarContent: some View {
+        VStack(spacing: 0) {
+            inspectorTabs
+            statusStrip
+            // The Process header stays put above its own scroll view.
+            if tab == .process || tab == .objects {
+                processHeader(onPageSelected: {
+                    pageScrollRequest = .init(category: presentation.category)
+                })
+            }
+            sidebarScroll
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -917,25 +932,14 @@ struct StudioSidebar: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background(StudioColor.surface)
-        // One Undo notice for the whole inspector, on every tab (Sync on the Printer tab also
-        // changes the filaments). It floats over the panel's bottom edge: no row moves for it.
+        // One Undo notice for the whole inspector, floating above the bottom edge.
         .overlay(alignment: .bottom) {
             if undoNotice != nil {
                 undoBanner.padding(.horizontal, Self.inset).padding(.bottom, StudioSpace.x12)
             }
         }
-        // Sync's answer when nothing changed, it failed or no printer is connected: the thin bar.
-        .studioNotice(syncNoticeText, tone: syncNoticeTone,
-                      identifier: "sync.result", dismissIdentifier: "sync.result.dismiss",
-                      action: syncMessage == .connect ? StudioNoticeHost.Action(title: "Connect", identifier: "sync.connect") { connectForSync() } : nil,
-                      dismiss: { syncMessage = nil })
-        .task(id: syncMessage) {
-            // A plain note ("Already matches the printer") clears itself.
-            guard case .info(let text) = syncMessage, !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isSwitchControlRunning else { return }
-            try? await Task.sleep(for: .seconds(5))
-            if !Task.isCancelled, syncMessage == .info(text) { syncMessage = nil }
-        }
         .disabled(!model.initialized)
+        .studioErased()
         .confirmationDialog("Merge into a single part?", isPresented: Binding(get: { mergePartsReview != nil },
             set: { if !$0 { mergePartsReview = nil } }), titleVisibility: .visible) {
             Button("Merge parts") {
@@ -1009,6 +1013,7 @@ struct StudioSidebar: View {
             Text(result.message)
         }
         .presetSwitchConfirmation($presetSwitch, model: model)
+        .studioErased()
         .onChange(of: settingsDraftInput) { _, _ in refreshDraft() }
         .onChange(of: model.settingDefinitions.count) { _, _ in refreshDraft() }
         .onChange(of: model.selectedObjectID) { _, _ in flushOwnEdits() }
@@ -1095,22 +1100,34 @@ struct StudioSidebar: View {
     private static let iconTrail = StudioSpace.sidebarInset - StudioSpace.x12
 
     /// Section headers in the sidebar's inset (spec: section gap 24, no band).
-    private func sidebarHeader<Trailing: View>(_ title: String, symbol: String, collapsed: Binding<Bool>,
-                                               @ViewBuilder trailing: () -> Trailing) -> some View {
+    @ViewBuilder private func sidebarHeader<Trailing: View>(_ title: String, symbol: String, collapsed: Binding<Bool>,
+                                                            shortTitle: String? = nil, @ViewBuilder trailing: () -> Trailing) -> some View {
         // The tab names the section; the header keeps its actions and a quiet label.
-        StudioSectionHeader(title, symbol: symbol, style: .plain, collapsed: nil,
-                            displayTitle: title.uppercased(), trailing: trailing)
-            .padding(.leading, Self.headerLead)
+        if compactPanel, let shortTitle {
+            HStack(spacing: 0) {
+                Text(shortTitle.uppercased()).studioFont(.sectionHeader).foregroundStyle(StudioColor.textSecondary)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel(title).accessibilityAddTraits(.isHeader)
+                trailing()
+            }
+            .padding(.leading, Self.inset).padding(.trailing, Self.iconTrail)
+            .frame(minHeight: StudioSize.sectionHeader)
+        } else {
+            StudioSectionHeader(title, symbol: symbol, style: .plain, collapsed: nil,
+                                displayTitle: title.uppercased(), trailing: trailing)
+                .padding(.leading, Self.headerLead)
+        }
     }
 
     // MARK: - Tabs and status strip
 
-    private var inspectorTabs: some View {
+    private var inspectorTabs: AnyView {
         HStack(spacing: 0) {
             ForEach(StudioInspectorTab.shown, id: \.self) { item in
                 let selected = tab == item
                 Button { select(item) } label: {
-                    Text(item.title)
+                    Text(compactPanel && item == .printer ? "Printer" : item.title)
                         .studioFont(.rowLabel, weight: selected ? .semibold : nil)
                         .foregroundStyle(selected ? StudioColor.accentText : StudioColor.textSecondary)
                         .lineLimit(1).minimumScaleFactor(0.8)
@@ -1135,19 +1152,20 @@ struct StudioSidebar: View {
         .overlay(alignment: .bottom) { Rectangle().fill(StudioColor.divider).frame(height: 0.5).accessibilityHidden(true) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Inspector")
+        .studioErased()
     }
 
     /// Always in view under the tabs: the printer's state and the project's
     /// filament colors. Tapping either side opens its tab.
-    private var statusStrip: some View {
+    private var statusStrip: AnyView {
         let colors = StudioMaterialColors(serialized: model.effectiveSettings["filament_colour"])
         let count = model.selection.filaments.count
-        let shown = min(count, 6)
+        let shown = min(count, compactPanel ? 3 : 6)
         let profile = currentPrinter?.printerGroupTitle ?? model.selection.printer
-        return HStack(spacing: StudioSpace.x8) {
+        return HStack(spacing: compactPanel ? StudioSpace.x4 : StudioSpace.x8) {
             Button { select(.printer) } label: {
                 StudioSidebarPrinterStatus(signal: printerStatusSignal, identifier: "inspector.status",
-                                           projectProfile: Self.shortPrinterName(profile))
+                                           projectProfile: Self.shortPrinterName(profile), compact: compactPanel)
             }
             .buttonStyle(.plain)
             .accessibilityHint("Shows printer, plate, nozzle and filament settings.")
@@ -1158,7 +1176,7 @@ struct StudioSidebar: View {
                     ForEach(0..<shown, id: \.self) { index in
                         StudioFilamentChip(number: index + 1, color: colors.value(at: index), size: StudioSize.swatchMedium)
                     }
-                    if count == 1 && dynamicTypeSize < .xxLarge {
+                    if count == 1 && !compactPanel && dynamicTypeSize < .xxLarge {
                         Text(filamentName(0)).studioFont(.footnote)
                             .foregroundStyle(StudioColor.textPrimary)
                             .lineLimit(2).truncationMode(.middle).frame(maxWidth: 100, alignment: .leading)
@@ -1182,23 +1200,26 @@ struct StudioSidebar: View {
                     .accessibilityValue(actions.sidebarExpanded ? "Expanded" : "Compact")
             }
         }
-        .padding(.horizontal, Self.inset)
+        .padding(.leading, Self.inset)
+        .padding(.trailing, compactPanel ? Self.iconTrail : Self.inset)
         .frame(minHeight: 36)
         .background(StudioColor.surfaceHeader)
         .overlay(alignment: .bottom) { Rectangle().fill(StudioColor.divider).frame(height: 0.5).accessibilityHidden(true) }
+        .studioErased()
     }
 
     private var printerSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             sidebarHeader("Printer", symbol: "printer", collapsed: .constant(false)) {
-                // Folded to one line (large text), the Sync info tile is not shown: Sync stays here.
-                if foldsPrinter && !printerUnfolded { syncHeaderButton }
+                // Keep Printers reachable when large text folds the setup tiles.
+                if foldsPrinter && !printerUnfolded { printersButton }
                 StudioIconButton("Printer settings", symbol: "gearshape", tint: StudioColor.textSecondary, reason: busyReason,
                                  identifier: "settings.printer.open") {
                     actions.openSettings(.printer, 0)
                 }
             }
             if !printerCollapsed {
+                RestorePrinterButton(sync: model.printerSync, working: model.workingState, device: device)
                 if foldsPrinter && !printerUnfolded {
                     printerSummary
                         .padding(.horizontal, Self.inset).padding(.bottom, StudioSpace.x8)
@@ -1206,7 +1227,7 @@ struct StudioSidebar: View {
                     // UX #18 / calm spec: one printer row, the plate, a tile per
                     // nozzle and one status line, instead of three 116 pt cards.
                     // Laid out as Bambu Studio 2.9.1 lays it out (owner's screenshot,
-                    // 12 Nov 2026): printer, plate and Sync info as three tiles, then
+                    // 12 Nov 2026): profile, plate and Printers as three tiles, then
                     // the Nozzle box.
                     VStack(alignment: .leading, spacing: StudioSpace.x8) {
                         printerTiles
@@ -1216,6 +1237,43 @@ struct StudioSidebar: View {
                     .padding(.horizontal, Self.inset)
                     .padding(.bottom, StudioSpace.x12)
                 }
+            }
+        }
+    }
+
+    /// Observe only the sync decision here. Telemetry must not invalidate
+    /// the whole inspector or change the preset menu's layout.
+    private struct RestorePrinterButton: View {
+        @ObservedObject var sync: StudioAutomaticPrinterSync
+        @ObservedObject var working: StudioWorkingState
+        let device: StudioDeviceStore
+
+        var body: some View {
+            if let target = sync.restoreTarget(for: device) {
+                let syncing = sync.state == .syncing
+                let name = StudioSidebar.shortPrinterName(target)
+                let title = syncing ? "Syncing to " + name + "…" : "Sync to " + name
+                VStack(alignment: .leading, spacing: StudioSpace.x4) {
+                    Button { sync.syncNow(for: device) } label: {
+                        Label(title, systemImage: "arrow.triangle.2.circlepath")
+                            .studioFont(.rowLabel, weight: .semibold)
+                            .foregroundStyle(StudioColor.accentText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: StudioSize.minimumTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(StudioPressStyle(fill: StudioButtonFill(normal: StudioColor.raised, pressed: StudioColor.selectedRow),
+                                                  radius: StudioRadius.control))
+                    .accessibilityLabel(title)
+                    .accessibilityHint("Updates this project with the connected printer’s nozzles and available AMS filaments and colors.")
+                    .accessibilityIdentifier("profiles.printer.syncNow")
+                    .disabled(working.working || !sync.canSyncNow)
+                    if case .blocked(let message) = sync.state {
+                        Text(message).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, StudioSidebar.inset).padding(.bottom, StudioSpace.x8)
             }
         }
     }
@@ -1279,12 +1337,17 @@ struct StudioSidebar: View {
 
     private static let tileHeight: CGFloat = 92
 
-    /// Printer, plate and Sync info side by side.
+    /// Project profile, plate type and printer management side by side.
     private var printerTiles: some View {
-        HStack(spacing: StudioSpace.x8) {
-            printerTile
-            plateTile.frame(width: 112)
-            syncTile.frame(width: 88)
+        GeometryReader { row in
+            // Reserve the cover, its two insets and both gaps before sizing the other tiles.
+            let remaining = row.size.width - Self.coverSize - 4 * StudioSpace.x8
+            let scale = min(1, max(0.5, remaining / (112 + 88)))
+            HStack(spacing: StudioSpace.x8) {
+                printerTile
+                plateTile.frame(width: 112 * scale)
+                printersTile.frame(width: 88 * scale)
+            }
         }
         .frame(height: Self.tileHeight)
     }
@@ -1478,31 +1541,17 @@ struct StudioSidebar: View {
         return SidebarMenu(entries: [.group(id: "plate.choices", title: title, inline: true, children: choices)], actions: handlers)
     }
 
-    /// Sync in the Printer header: a neutral capsule (calm spec), one tap.
-    /// Sync as a small header button, for the folded section only.
-    private var syncHeaderButton: some View {
-        let review = printerSyncReview
-        let target = syncTargetModel(review.printerModel)
-        return Button { syncNow(nozzles: true, reviewed: review) } label: {
-            HStack(spacing: StudioSpace.x8) {
-                if syncing && syncNozzles {
-                    ProgressView().controlSize(.small).tint(StudioColor.textSecondary)
-                } else {
-                    StudioSymbol("arrow.triangle.2.circlepath", size: 14, relativeTo: .footnote, weight: .semibold)
-                }
-                Text(target.map { "Use " + $0 } ?? "Sync")
-            }
+    private var printersButton: some View {
+        Button { actions.openPrinters() } label: {
+            Label("Printers", systemImage: "printer")
+                .studioFont(.footnote, weight: .semibold)
+                .frame(minHeight: StudioSize.minimumTarget)
         }
-        .buttonStyle(StudioCapsuleButtonStyle(kind: .secondary, height: 32))
-        .accessibilityLabel(target.map { "Use " + $0 } ?? "Sync printer information")
-        .accessibilityValue(syncing ? "Syncing" : "")
-        .help("Sync the printer's nozzles and AMS filaments into this project")
+        .accessibilityHint("Choose a printer, manage its connection or see automatic project settings.")
         .accessibilityIdentifier("profiles.printer.sync")
         .studioDisabledReason(busyReason)
-        .popover(isPresented: nozzleSizeChoicePresented) { nozzleSizeChoice }
     }
 
-    /// "Sync info": the printer's nozzles and AMS filaments into this project.
     private func syncTargetModel(_ reportedModel: String?) -> String? {
         let current = model.catalog.printers.first { $0.name == model.selection.printer }?.printerModel
         guard let current, !current.isEmpty, let connected = reportedModel,
@@ -1510,120 +1559,29 @@ struct StudioSidebar: View {
         return connected.replacingOccurrences(of: "Bambu Lab ", with: "")
     }
 
-    private var printerSyncReview: StudioPrinterSyncAction.Review {
-        .init(model: model, device: device, hardware: try? device.printerSyncInventory(.printer, catalog: model.catalog))
-    }
-
-    private var syncTile: some View {
-        let offline = device.endpoint == nil
-        let review = printerSyncReview
-        let target = syncTargetModel(review.printerModel)
-        return Button { syncNow(nozzles: true, reviewed: review) } label: {
+    private var printersTile: some View {
+        Button { actions.openPrinters() } label: {
             VStack(spacing: StudioSpace.x8) {
-                if syncing && syncNozzles {
-                    ProgressView().controlSize(.small).tint(StudioColor.accent)
-                } else {
-                    StudioSymbol("arrow.triangle.2.circlepath", size: 20, relativeTo: .body, weight: .medium,
-                                 color: offline ? StudioColor.textSecondary : StudioColor.accent)
-                }
-                Text(target.map { "Use " + $0 } ?? "Sync setup").studioFont(.rowLabel, weight: .semibold)
-                    .foregroundStyle(offline ? StudioColor.textSecondary : StudioColor.accentText)
+                StudioSymbol("printer", size: 20, relativeTo: .body, weight: .medium, color: StudioColor.accent)
+                Text("Printers").studioFont(.rowLabel, weight: .semibold).foregroundStyle(StudioColor.accentText)
                     .lineLimit(1).minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(StudioColor.surface, in: RoundedRectangle(cornerRadius: StudioRadius.tile, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: StudioRadius.tile, style: .continuous)
-                .strokeBorder(offline ? StudioColor.fieldBorder : StudioColor.accent, lineWidth: offline ? 1 : 1.5))
+                .strokeBorder(StudioColor.fieldBorder, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(StudioPressStyle(fill: StudioButtonFill(normal: .clear, pressed: StudioColor.selectedRow), radius: StudioRadius.tile))
-        .accessibilityLabel(target.map { "Use " + $0 } ?? "Sync printer information")
-        .accessibilityValue(syncing ? "Syncing" : "")
-        .help("Sync the printer's nozzles and AMS filaments into this project")
+        .accessibilityLabel("Printers")
+        .accessibilityHint("Choose a printer, manage its connection or see automatic project settings.")
         .accessibilityIdentifier("profiles.printer.sync")
         .studioDisabledReason(busyReason)
-        .popover(isPresented: nozzleSizeChoicePresented) { nozzleSizeChoice }
-    }
-
-    private var nozzleSizeChoicePresented: Binding<Bool> {
-        Binding(get: { syncNozzleChoice != nil }, set: { if !$0 { syncNozzleChoice = nil } })
-    }
-    /// The only question Sync asks: which nozzle size, when the report
-    /// doesn't pick one preset (mixed sizes, or a size without a preset).
-    private var nozzleSizeChoice: some View {
-        VStack(alignment: .leading, spacing: StudioSpace.x8) {
-            Text("Which nozzle size?").studioFont(.bodyStrong).foregroundStyle(StudioColor.textPrimary)
-            if let choice = syncNozzleChoice {
-                Text("The printer reports " + choice.reported.map { String(format: "%g mm", $0) }.joined(separator: " and ") + ".")
-                    .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                ForEach(choice.sizes, id: \.self) { size in
-                    Button {
-                        guard syncNozzleChoice == choice else { return }
-                        syncNozzleChoice = nil
-                        syncNow(nozzles: true, diameter: size, reviewed: choice.review)
-                    } label: {
-                        Text(String(format: "%g mm", size)).studioFont(.body).foregroundStyle(StudioColor.textPrimary)
-                            .frame(maxWidth: .infinity, minHeight: StudioSize.minimumTarget, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("sync.nozzle.\(String(format: "%g", size))")
-                }
-                Button("Cancel", role: .cancel) { syncNozzleChoice = nil }
-                    .buttonStyle(.studioSecondary)
-                    .accessibilityIdentifier("sync.nozzle.cancel")
-            }
-        }
-        .padding(StudioSpace.x16)
-        .frame(width: 260)
-    }
-
-    /// Sync's answer when there is nothing to undo: why it couldn't, that nothing changed, or
-    /// "Connect to your printer to sync". (What changed shows with Undo, `showUndo`.)
-    private var syncNoticeText: String? {
-        switch syncMessage {
-        case .connect: return StudioPrinterSyncAction.connectText
-        case .info(let text), .failure(let text): return text
-        case nil: return nil
-        }
-    }
-
-    private var syncNoticeTone: StudioInlineStatus.Tone {
-        if case .failure = syncMessage { return .failure }
-        return .info
-    }
-
-    private func connectForSync() {
-        syncMessage = nil
-        if device.endpoint != nil, device.savedAccessCodeAvailable { _ = device.reconnectSavedConnection() }
-        else if let openSetup = actions.openPrinterSetup { openSetup() }
-        else { model.workspace = .device; device.showsConnection = true }
-    }
-
-    /// One tap: the printer's nozzles (the Sync card) and AMS filaments go
-    /// into the project as one undo step. Nothing is sent to the printer.
-    private func syncNow(nozzles: Bool, diameter: Double? = nil, reviewed: StudioPrinterSyncAction.Review? = nil) {
-        guard !syncing else { return }
-        syncing = true; syncNozzles = nozzles; syncMessage = nil
-        let review = reviewed ?? .init(model: model, device: device, hardware: nil)
-        Task {
-            defer { syncing = false }
-            switch await StudioPrinterSyncAction.run(model: model, device: device, nozzles: nozzles,
-                                                     diameter: diameter, reviewed: review) {
-            case .synced(let text): showUndo(text, in: nozzles ? .printer : .filaments)
-            case .unchanged(let text): syncMessage = .info(text)
-            case .needsConnection: syncMessage = .connect
-            case .chooseNozzle(let choice): syncNozzleChoice = choice
-            case .failed(let text): syncMessage = .failure(text)
-            }
-        }
     }
 
     /// Left / Right nozzle as raised tiles, "0.4 mm · Standard" (calm spec).
     /// One menu per nozzle holds its diameter and flow (backlog §17: full words).
-    /// Passive rack slots can be narrower than a tappable menu. An entire row
-    /// scrolls only when those minimum widths no longer fit in the panel.
+    /// Passive rack slots can be narrower than a tappable menu in a single row.
     private static let nozzleSlotWidth: CGFloat = 53
     private static let nozzleSlotMinimum: CGFloat = 38
 
@@ -1672,7 +1630,7 @@ struct StudioSidebar: View {
                 .studioDisabledReason(busyReason)
             }
             if sizes.count > 1 {
-                HStack(spacing: StudioSpace.x8) {
+                let sizeRow = HStack(spacing: StudioSpace.x8) {
                     ForEach(sizes) { size in
                         let selected = size.selected && !several
                         Button {
@@ -1705,16 +1663,19 @@ struct StudioSidebar: View {
                         .studioDisabledReason(busyReason)
                     }
                 }
-            }
-            // Three points leave room for two 44 pt menus and five rack slots in the compact panel.
-            let row = HStack(spacing: 3) {
-                ForEach(Array(slots.enumerated()), id: \.element.id) { position, slot in
-                    nozzleSlot(slot, position: position, of: slots)
+                ViewThatFits(in: .horizontal) {
+                    sizeRow
+                    ScrollView(.horizontal) { sizeRow }
                 }
             }
+            // Keep the whole rack visible, in order, even when it needs another row.
+            let rack = ForEach(Array(slots.enumerated()), id: \.element.id) { position, slot in
+                nozzleSlot(slot, position: position, of: slots)
+            }
             ViewThatFits(in: .horizontal) {
-                row.frame(maxWidth: .infinity, alignment: .leading)
-                ScrollView(.horizontal, showsIndicators: false) { row }
+                HStack(spacing: 3) { rack }.frame(maxWidth: .infinity, alignment: .leading)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: StudioSize.minimumTarget, maximum: Self.nozzleSlotWidth),
+                                             spacing: 3)], alignment: .leading, spacing: 3) { rack }
             }
             if let spools, nozzleCount == 2 {
                 HStack(spacing: StudioSpace.x12) {
@@ -2007,7 +1968,8 @@ struct StudioSidebar: View {
     /// rarer tools in its ⋯ menu, then one calm row per filament.
     private var filamentSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            sidebarHeader("This project's filaments", symbol: "circle.hexagongrid", collapsed: .constant(false)) {
+            sidebarHeader("This project's filaments", symbol: "circle.hexagongrid", collapsed: .constant(false),
+                          shortTitle: "Filaments") {
                 Menu { filamentToolsMenu } label: {
                     StudioSymbol("ellipsis.circle", size: 20, relativeTo: .body,
                                  color: model.busy ? StudioColor.textDisabled : StudioColor.textSecondary)
@@ -2138,7 +2100,7 @@ struct StudioSidebar: View {
                 inventory: $0, routing: model.completedRouting, syncedSlots: model.currentSyncedFilamentSlots(in: $0, device: device))
         }.map { StudioProjectPrinterPresence.ignoringMixes($0, mixed: mixedSlots) }
         return VStack(alignment: .leading, spacing: 0) {
-            // Sync would move the grouping to where the spools are.
+            // Identify a recoverable side mismatch without changing manual grouping.
             let followable = presence?.contains(where: \.isOnOtherSide) == true && inventory.flatMap {
                 StudioPrinterSyncAction.followedRoutes(selection: model.selection, colours: materialColors, catalog: model.catalog, inventory: $0)
             } != nil
@@ -2248,15 +2210,6 @@ struct StudioSidebar: View {
         .accessibilityIdentifier("profiles.filament.mix.add")
         Button("Import filament presets…", systemImage: "square.and.arrow.down") { importingPresets = true }
             .accessibilityIdentifier("profiles.filament.import")
-        Divider()
-        Button("Use AMS materials and colors", systemImage: "tray.and.arrow.down") {
-            if device.reportedSetupModel == StudioPrinterSyncObservedInventory.a1MiniModel
-                || device.observedPrinterSyncInventory?.modelConflict == true {
-                actions.openSync(.filaments)
-            } else { syncNow(nozzles: false) }
-        }
-            .disabled(model.busy)
-            .accessibilityIdentifier("profiles.filament.sync")
         if let purge = purgeDefinition {
             Picker("Purge mode", selection: Binding(
                 get: { model.effectiveSettings["prime_volume_mode"] ?? "" },
@@ -2546,6 +2499,7 @@ struct StudioSidebar: View {
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 guard !Task.isCancelled else { return }
                 _ = await target.apply(hex, to: model)
+                if !Task.isCancelled { colorTasks[index] = nil }
             }
         })
     }
@@ -2665,7 +2619,9 @@ struct StudioSidebar: View {
                                        title: slotBadge(slot) + "  " + (candidate?.displayName ?? slot.material),
                                        enabled: choice != nil,
                                        swatchHex: color)) {
-                        if let choice { choose(choice.presetName, index: index, color: slot.color, reported: choice) }
+                        if let choice {
+                            choose(choice.presetName, index: index, color: slot.color, reported: choice)
+                        }
                     }
                 }
                 entries.append(.group(id: prefix + "extruder.\(extruder)",
@@ -2935,8 +2891,9 @@ struct StudioSidebar: View {
         let edits = await model.presetEdits(for: proposed)
         do { try validateContext?() } catch { model.error = error.localizedDescription; return false }
         guard edits.isEmpty else {
-            presetSwitch = StudioPresetSwitch(proposed: proposed, colors: colors, expectedRevision: expectedRevision ?? model.profileRevision,
-                                             edits: edits, validateContext: validateContext, syncedFilamentColorIndices: syncedFilamentColorIndices, didApply: didApply)
+            let change = StudioPresetSwitch(proposed: proposed, colors: colors, expectedRevision: expectedRevision ?? model.profileRevision,
+                edits: edits, validateContext: validateContext, syncedFilamentColorIndices: syncedFilamentColorIndices, didApply: didApply)
+            presetSwitch = change
             return false
         }
         let success = await model.selectProfiles(proposed, expectedRevision: expectedRevision ?? model.profileRevision, materialColors: colors,
@@ -2964,7 +2921,7 @@ struct StudioSidebar: View {
 
     /// Two calm rows (drift C), so nothing clips: "Process" with search, then
     /// Global/Objects with the Advanced switch; then the preset and the tabs.
-    private func processHeader(onPageSelected: @escaping () -> Void) -> some View {
+    private func processHeader(onPageSelected: @escaping () -> Void) -> AnyView {
         VStack(spacing: 0) {
             if tab == .process {
                 presetBar
@@ -2993,6 +2950,7 @@ struct StudioSidebar: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("process.header")
+        .studioErased()
     }
 
     /// Process matches use the same editors and draft as the selected page.

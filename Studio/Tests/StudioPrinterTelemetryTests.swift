@@ -640,6 +640,36 @@ final class StudioPrinterTaskTrackerTests: XCTestCase {
     private func apply(_ fields: [StudioPrinterJobReport.Field: String], to tracker: inout StudioPrinterTaskTracker, at seconds: Double = 100) {
         tracker.consume(report(fields), session: session, serialSHA256: serial, receivedAt: date.addingTimeInterval(seconds), receivedUptime: seconds)
     }
+    func testStopNormalizationRequiresExactPositiveEvidenceWithoutChangingGeneralTracker() throws {
+        func tracked(_ ids: String, stop: Bool) throws -> StudioPrinterTaskIdentity? {
+            let data = Data(#"{"print":{"command":"push_status","msg":0,"gcode_state":"PAUSE","gcode_file":"bracket.gcode","subtask_name":"Bracket","subtask_id":"0",\#(ids)}}"#.utf8)
+            var reducer = StudioPrinterTelemetryReducer(), tracker = StudioPrinterTaskTracker()
+            _ = try reducer.consume(data)
+            let job = try XCTUnwrap(reducer.latestJobReport)
+            let raw = try XCTUnwrap(StudioPrinterTelemetryReducer.parse(data).tree["print"]?.object)
+            tracker.consume(stop ? job.forStop(raw) : job, session: session, serialSHA256: serial,
+                            receivedAt: date, receivedUptime: 100)
+            return tracker.task
+        }
+        for ids in [#""job_id":"0","task_id":"41027""#, #""job_id":0,"task_id":41027"#,
+                    #""job_id":"0","task_id":41027"#, #""task_id":41027"#] {
+            XCTAssertEqual(try tracked(ids, stop: true)?.taskID, "41027", ids)
+            XCTAssertNil(try tracked(ids, stop: false), ids)
+        }
+        for ids in [#""job_id":9007199254740993,"task_id":"0""#, #""job_id":"9007199254740993","task_id":0"#] {
+            XCTAssertEqual(try tracked(ids, stop: true)?.jobID, "9007199254740993")
+            XCTAssertNil(try tracked(ids, stop: false))
+        }
+        for ids in [#""job_id":"0","task_id":"0""#, #""job_id":0,"task_id":"opaque""#,
+                    #""job_id":0,"task_id":"0007""#, #""job_id":"00","task_id":"7""#,
+                    #""job_id":0,"task_id":1.5"#, #""job_id":-1,"task_id":"7""#,
+                    #""job_id":1,"task_id":false"#, #""job_id":1,"task_id":null"#,
+                    #""job_id":1,"task_id":"unknown""#, #""task_id":"9223372036854775808""#,
+                    #""job_id":1,"task_id":"1e2""#, #""job_id":0"#, #""task_id":"0""#,
+                    #""job_id":1,"result":"success""#] {
+            XCTAssertNil(try tracked(ids, stop: true), ids)
+        }
+    }
     func testSingleMessagePreservesExactIntegerIdentityAndStableStateIndependentFingerprint() throws {
         var tracker = StudioPrinterTaskTracker(); apply(current, to: &tracker)
         let running = try XCTUnwrap(tracker.task); XCTAssertEqual(running.jobID, "9223372036854775807")

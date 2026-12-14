@@ -18,6 +18,7 @@ struct StudioFileTransferRecord: Codable, Equatable, Identifiable {
     var remoteFile: String?
     var reason: String?
     var acknowledged = false
+    var printerScope: String? = nil
     var blocks: Bool { state == .uploading || (state == .uncertain && !acknowledged) }
 }
 
@@ -25,6 +26,7 @@ struct StudioFileTransferIdentity: Equatable {
     let printerSHA256: String
     let controllerID: UUID?
     let sessionID: UUID
+    var printerScope: String? = nil
 }
 
 struct StudioFileTransferReceipt: Equatable {
@@ -220,7 +222,7 @@ extension StudioFileSending {
         let id = UUID(), identity = sender.identity
         let record = StudioFileTransferRecord(id: id, createdAt: Date(), title: title,
             printerSHA256: identity.printerSHA256, controllerID: identity.controllerID, sessionID: identity.sessionID,
-            archiveSHA256: package.archiveSHA256, byteCount: size, state: .uploading)
+            archiveSHA256: package.archiveSHA256, byteCount: size, state: .uploading, printerScope: identity.printerScope)
         records.append(record)
         do { try persist() } catch { records.removeLast(); issue = StudioFileTransferError.history.localizedDescription; throw error }
         activeID = id; sentBytes = 0; progressAt = nil; self.sender = sender
@@ -268,11 +270,22 @@ extension StudioFileSending {
         guard activeID != id, records.first(where: { $0.id == id })?.controllerID == nil else { return }
         update(id) { if $0.state == .uncertain { $0.acknowledged = true } }
     }
-    func checkWithMac(controller: StudioControllerStore?, device: StudioDeviceStore, acknowledge: Bool = false) async {
-        guard activeID == nil, checkingID == nil, let record = latest, record.state == .uncertain,
-              let identity = StudioRemoteStorage.identity(controller: controller, device: device),
-              identity.controllerID == record.controllerID, identity.printerSHA256 == record.printerSHA256,
-              let api = controller?.remotePrintAPI else { return }
+    func checkWithMac(controller: StudioControllerStore?, device: StudioDeviceStore, acknowledge: Bool = false,
+                      expectedID: UUID? = nil) async {
+        guard activeID == nil, checkingID == nil, let record = blockingRecord,
+              record.state == .uncertain, record.controllerID != nil, expectedID == nil || expectedID == record.id else { return }
+        guard let (target, identity) = StudioRemoteStorage.recoveryTarget(record, controller: controller, device: device),
+              let api = target.remotePrintAPI else {
+            update(record.id) { $0.reason = "Select the original printer and reconnect to its Companion, then check the transfer again. No file was resent." }
+            return
+        }
+        let generation = target.recoveryConnectionGeneration
+        func stillCurrent() -> Bool {
+            guard blockingRecord?.id == record.id, generation == target.recoveryConnectionGeneration,
+                  let (current, refreshed) = StudioRemoteStorage.recoveryTarget(record, controller: controller, device: device)
+            else { return false }
+            return current === target && refreshed == identity && current.remotePrintAPI === api
+        }
         checkingID = record.id
         defer { checkingID = nil }
         do {
@@ -284,11 +297,13 @@ extension StudioFileSending {
                 catch StudioControllerError.notFound {
                     // Tombstone the unknown ID before allowing a new copy; a
                     // delayed original POST cannot start an unseen transfer.
+                    guard stillCurrent() else { throw StudioRemoteStorageError.stale }
                     result = try await api.settleStorageOperation(id: record.id, identity: identity, acknowledge: false)
                 }
             }
-            guard StudioRemoteStorage.identity(controller: controller, device: device) == identity else { throw StudioRemoteStorageError.stale }
+            guard stillCurrent() else { throw StudioRemoteStorageError.stale }
             guard let operation = result else {
+                guard !acknowledge else { throw StudioControllerError.invalidResponse }
                 update(record.id) { $0.state = .failed; $0.reason = "Your computer did not start this transfer. No print command was sent." }
                 return
             }

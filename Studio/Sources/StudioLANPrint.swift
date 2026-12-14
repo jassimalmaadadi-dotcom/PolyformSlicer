@@ -67,6 +67,9 @@ struct StudioLANPrintJob: Codable, Equatable, Identifiable {
     /// answer is never evidence about this job. nil on records written
     /// before the binding existed.
     var macControllerID: UUID?
+    /// nil is exclusively the original, unscoped controller route. Older
+    /// records must never be read or settled against a secondary ledger.
+    var macPrinterScope: String?
     /// Prior helpers combined RUNNING and FINISH into a single “printing”
     /// receipt. Never count that ambiguous historical outcome as RUNNING.
     var macReportsRunningOnly = false
@@ -106,7 +109,7 @@ struct StudioLANPrintJob: Codable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, createdAt, state, taskName, remoteFile, uploadedBytes, totalBytes, reason, acknowledged, commandAccepted
         case route, artifactID, macState, macStage, macUploadedBytes, macTotalBytes, macRecordMissing
-        case macControllerID, settledOnIPad, macReportsRunningOnly, pendingUsageRoute
+        case macControllerID, macPrinterScope, settledOnIPad, macReportsRunningOnly, pendingUsageRoute
     }
 
     var finished: Bool {
@@ -228,6 +231,10 @@ extension StudioLANPrintJob {
         macTotalBytes = try values.decodeIfPresent(Int.self, forKey: .macTotalBytes)
         macRecordMissing = try values.decodeIfPresent(Bool.self, forKey: .macRecordMissing) ?? false
         macControllerID = try values.decodeIfPresent(UUID.self, forKey: .macControllerID)
+        macPrinterScope = try values.decodeIfPresent(String.self, forKey: .macPrinterScope)
+        if let macPrinterScope, !StudioControllerReviewValidation.digest(macPrinterScope) {
+            throw DecodingError.dataCorruptedError(forKey: .macPrinterScope, in: values, debugDescription: "Invalid printer identity")
+        }
         macReportsRunningOnly = try values.decodeIfPresent(Bool.self, forKey: .macReportsRunningOnly) ?? false
         settledOnIPad = try values.decodeIfPresent(Bool.self, forKey: .settledOnIPad) ?? false
         // An unknown analytics value cannot make print history unreadable.
@@ -419,6 +426,18 @@ extension StudioLANStartWatch.Report {
     struct FeedEvidence: Equatable {
         let feeds: [StudioFeedReview.Feed]
         let tools: [StudioFeedReview.Tool]
+
+        func handoffTools(proof: StudioRemotePrintModelProof, lan: StudioControllerLanPrintStatus?) -> [StudioFeedReview.Tool]? {
+            guard proof.exactModel == StudioRemotePrintModelProof.h2cProduct else { return tools }
+            if proof.verifiedH2CProduct || lan?.h2c_tool_review == 1 {
+                guard !tools.isEmpty, tools.allSatisfy({ $0.nozzle_type != nil && $0.actual_id != nil }) else { return nil }
+                return tools
+            }
+            // Legacy helpers have a strict v1 shape and cannot resolve aliases.
+            guard lan?.h2c_tool_review == nil,
+                  tools.allSatisfy({ $0.actual_id == nil || $0.actual_id == $0.id }) else { return nil }
+            return tools.map { .init(id: $0.id, diameter_um: $0.diameter_um) }
+        }
     }
     struct Request {
         let package: StudioPrintPackage
@@ -659,6 +678,9 @@ extension StudioLANStartWatch.Report {
         guard let state = device.snapshot?.state?.uppercased(), Self.idleStates.contains(state) else {
             throw StudioLANPrintError.printerBusy
         }
+        // This requirement belongs to the reviewed printer. Losing identity
+        // evidence during upload must never turn it into a weaker fallback.
+        let needsDirectReview = device.directPrintReadSession == access.session
         let file = request.package.url
         guard let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber,
               size.intValue > 0 else { throw StudioLANPrintError.packageUnavailable }
@@ -670,9 +692,6 @@ extension StudioLANStartWatch.Report {
                                       totalBytes: size.intValue,
                                       pendingUsageRoute: !request.isCalibrationTask && usage.enabled ? .unknown : nil))
         do { try persist() } catch { jobs.removeLast(); throw StudioLANPrintError.recordUnavailable }
-        if !request.isCalibrationTask, let job = jobs.last {
-            StudioUsageMilestones.shared.record(.printAttempt, startedAt: job.createdAt)
-        }
         created(id)
         // Switching apps mid-send keeps the connection and borrows background
         // time until the print command has its answer (UX #20).
@@ -730,7 +749,7 @@ extension StudioLANStartWatch.Report {
             update(id) { $0.state = .failed; $0.reason = "The printer status is unavailable or no longer idle, so the print command wasn't sent." }
             return
         }
-        if request.feedEvidence != nil {
+        if let evidence = request.feedEvidence {
             // Require a complete new report on the retained session after
             // upload. A temperature delta cannot renew the reviewed sources.
             let boundary = device.printReviewBoundary()
@@ -738,15 +757,41 @@ extension StudioLANStartWatch.Report {
                 device.existingLocalPrintSession() == access.session &&
                     device.printFullReceipt?.arrived(after: boundary) == true
             }
-            device.refreshInventoryForSync()
-            let deadline = ContinuousClock.now + .seconds(10)
+            let reviewSeconds: TimeInterval = 10
+            let deadline = ContinuousClock.now + .seconds(reviewSeconds)
+            func requestReview() -> StudioStatusRequestLimiter.Decision? {
+                device.withExistingBackgroundPrintReview(id, session: access.session) {
+                    device.requestDirectPrintStatus(.afterUpload, session: access.session)
+                }
+            }
+            let admission = requestReview()
+            var retryReadAt: ContinuousClock.Instant?
+            if case .deferred(_, let delay) = admission {
+                // A second, explicitly started upload can finish during the
+                // cooldown. Admit at most one read, never another upload/send.
+                retryReadAt = .now + .seconds(delay)
+            } else if admission == nil {
+                device.refreshInventoryForSync()
+            }
             while !Task.isCancelled, !cancelledUploads.contains(id), !expiredUploads.contains(id),
                   device.existingLocalPrintSession() == access.session,
                   !freshReview(), ContinuousClock.now < deadline {
+                if let due = retryReadAt, ContinuousClock.now >= due {
+                    retryReadAt = nil
+                    _ = requestReview()
+                }
                 try? await Task.sleep(for: .milliseconds(200))
             }
-            guard !Task.isCancelled, !cancelledUploads.contains(id), !expiredUploads.contains(id), freshReview() else {
+            guard !Task.isCancelled, !cancelledUploads.contains(id), !expiredUploads.contains(id),
+                  freshReview(), device.printFullReceipt?.arrived(after: boundary, within: reviewSeconds) == true else {
                 update(id) { $0.state = .failed; $0.reason = "File uploaded. No fresh nozzle and filament report arrived. No print command was sent." }
+                return
+            }
+            if needsDirectReview || admission != nil, !device.withExistingBackgroundPrintReview(id, session: access.session, {
+                device.directPrintReadSession == access.session &&
+                    device.hasFullDirectPrintReview(useAMS: request.useAMS, feeds: evidence.feeds)
+            }) {
+                update(id) { $0.state = .failed; $0.reason = "File uploaded. The nozzle or filament changed, or the printer didn’t verify both together. Refresh and review the plate. No print command was sent." }
                 return
             }
         }
@@ -869,18 +914,17 @@ extension StudioLANStartWatch.Report {
         // 3. Watch the printer's own report for the start (read-only), in the
         // background so the sheet is free; no other print starts meanwhile.
         followLocalStart(id, file: uploadedFilename, taskName: request.taskName, baseline: baseline,
-                         session: access.session, device: device, a1Evidence: evidence, requiresTaskID: evidence != nil,
-                         recordRunning: !request.isCalibrationTask)
+                         session: access.session, device: device, a1Evidence: evidence, requiresTaskID: evidence != nil)
     }
 
     private func followLocalStart(_ id: UUID, file: String, taskName: String, baseline: StudioLANStartWatch.Report,
                                   session: UUID, device: StudioDeviceStore, a1Evidence: StudioA1StartObservation?,
-                                  requiresTaskID: Bool = false, recordRunning: Bool = true) {
+                                  requiresTaskID: Bool = false) {
         let watch = StudioLANStartWatch(marker: String(file.prefix { $0 != "." }), taskName: taskName, baseline: baseline)
         watchingJob = id
         watchTask = Task { [weak self] in
             await self?.watchStart(id, watch: watch, session: session, device: device,
-                                   a1Evidence: a1Evidence, requiresTaskID: requiresTaskID, recordRunning: recordRunning)
+                                   a1Evidence: a1Evidence, requiresTaskID: requiresTaskID)
             // A watch the owner stopped may finish after a newer one began.
             guard let self, self.watchingJob == id else { return }
             self.watchingJob = nil
@@ -894,7 +938,7 @@ extension StudioLANStartWatch.Report {
     /// only what the printer reported after the command counts
     /// (StudioLANStartWatch).
     private func watchStart(_ id: UUID, watch initial: StudioLANStartWatch, session: UUID, device: StudioDeviceStore,
-                            a1Evidence: StudioA1StartObservation?, requiresTaskID: Bool, recordRunning: Bool) async {
+                            a1Evidence: StudioA1StartObservation?, requiresTaskID: Bool) async {
         var watch = initial
         var sessionLostAt: ContinuousClock.Instant?
         let checkingUntil = ContinuousClock.now + .seconds(30)
@@ -925,9 +969,6 @@ extension StudioLANStartWatch.Report {
                     return
                 }
                 if a1Evidence.started {
-                    if let job = jobs.first(where: { $0.id == id }) {
-                        StudioUsageMilestones.shared.record(.printStarted, startedAt: job.createdAt)
-                    }
                     update(id, sawRunning: true) { $0.state = a1Evidence.completed ? .completed : .printing; $0.commandAccepted = true; $0.reason = nil }
                     return
                 }
@@ -955,9 +996,6 @@ extension StudioLANStartWatch.Report {
                 return
             case .printing(let newHMS)?:
                 let notices = Self.readableNotices(snapshot, codes: newHMS, serial: device.endpoint?.serial)
-                if recordRunning, let job = jobs.first(where: { $0.id == id }), job.commandAccepted {
-                    StudioUsageMilestones.shared.record(.printStarted, startedAt: job.createdAt)
-                }
                 update(id) { $0.state = .printing; $0.reason = notices }
                 return
             case .preparing?:
@@ -1241,6 +1279,7 @@ extension StudioLANPrinter {
     /// job is bound to the controller it was handed to, and is only ever
     /// read, voided or acknowledged on that controller.
     func startViaMac(_ request: Request, link: any StudioRemotePrintLink,
+                     h2cProductBinding: () -> StudioH2CObservationBinding? = { nil },
                      reviewProblem: () -> String? = { nil }, created: (UUID) -> Void = { _ in }) async throws {
         // The Mac's printer link carries no calibration-task fields: a
         // calibration print goes only on this iPad's own home-network session.
@@ -1260,7 +1299,9 @@ extension StudioLANPrinter {
             if let rack = request.rackPrintReview { return link.remoteRackPrintModelProof(for: rack.printer) }
             return link.remoteProjectPrintModelProof
         }
+        let printerScope = link.printerScopeDigest
         guard let modelProof = currentModelProof(),
+              printerScope == nil || printerScope == modelProof.printerSerialSHA256,
               modelProof.printerSerialSHA256 == request.printerSerialSHA256 else {
             throw StudioLANPrintError.otherLedger("Waiting for a verified supported printer model.")
         }
@@ -1276,22 +1317,38 @@ extension StudioLANPrinter {
         // update. Resolve that job on its bound controller before changing it.
         guard link.remotePrintStatus?.lan_print?.blocks != true else { throw StudioLANPrintError.blocked }
         var feedReview: StudioFeedReview?
+        var productBinding: StudioH2CObservationBinding?
+        let toolCapability = link.remotePrintStatus?.lan_print?.h2c_tool_review
         if request.rackPrintReview == nil {
             guard link.remotePrintStatus?.lan_print?.feed_review == 1 else {
                 throw StudioLANPrintError.otherLedger("Update Companion to verify the filament and nozzle before printing.")
             }
-            guard let code = modelProof.printerModel, let evidence = request.feedEvidence else {
+            guard let schema = modelProof.feedReviewVersion(link.remotePrintStatus?.lan_print),
+                  let evidence = request.feedEvidence, let tools = evidence.handoffTools(proof: modelProof, lan: link.remotePrintStatus?.lan_print) else {
                 throw StudioLANPrintError.otherLedger("Refresh the printer and review the filament and nozzle before printing.")
             }
-            let review = StudioFeedReview(schema_version: 1, printer_serial_sha256: modelProof.printerSerialSHA256,
-                printer_type: code, subscription_id: modelProof.printerSubscription.uuidString.lowercased(),
+            if schema == 2 {
+                guard let binding = h2cProductBinding(), binding.deviceKey == modelProof.printerSerialSHA256 else {
+                    throw StudioLANPrintError.otherLedger("Refresh the H2C to verify its hotends and AMS before printing.")
+                }
+                productBinding = binding
+            }
+            let review = StudioFeedReview(schema_version: schema, printer_serial_sha256: modelProof.printerSerialSHA256,
+                printer_type: modelProof.printerModel, subscription_id: modelProof.printerSubscription.uuidString.lowercased(),
                 artifact_sha256: request.package.archiveSHA256, plate_index: request.plateIndex,
-                feeds: evidence.feeds, tools: evidence.tools, nozzle_mapping: request.nozzleMapping ?? [])
+                feeds: evidence.feeds, tools: tools, nozzle_mapping: request.nozzleMapping ?? [],
+                product_name: schema == 2 ? modelProof.printerProduct : nil)
             guard review.matches(sha: request.package.archiveSHA256, plate: request.plateIndex, useAMS: request.useAMS,
                                  trays: request.amsMapping, slots: request.amsMapping2, mapping: request.nozzleMapping) else {
                 throw StudioLANPrintError.otherLedger("The reviewed feeders no longer match this plate.")
             }
             feedReview = review
+        }
+        func proofStillMatches() -> Bool {
+            guard link.printerScopeDigest == printerScope, currentModelProof() == modelProof,
+                  link.remotePrintStatus?.lan_print?.h2c_tool_review == toolCapability else { return false }
+            if let feedReview, modelProof.feedReviewVersion(link.remotePrintStatus?.lan_print) != feedReview.schema_version { return false }
+            return productBinding == nil || h2cProductBinding() == productBinding
         }
         guard controllerID == modelProof.controllerID, initialSession == modelProof.controllerSession else {
             throw StudioLANPrintError.macUnavailable(readiness.reason ?? "")
@@ -1306,12 +1363,9 @@ extension StudioLANPrinter {
         let id = UUID(), artifactID = UUID()
         jobs.append(StudioLANPrintJob(id: id, createdAt: Date(), state: .uploadingToMac, taskName: request.taskName,
                                       totalBytes: size.intValue, route: .viaMac, artifactID: artifactID,
-                                      macControllerID: controllerID, macReportsRunningOnly: link.remotePrintStatus?.lan_print?.feed_review == 1,
+                                      macControllerID: controllerID, macPrinterScope: printerScope, macReportsRunningOnly: link.remotePrintStatus?.lan_print?.feed_review == 1,
                                       pendingUsageRoute: usage.enabled ? .unknown : nil))
         do { try persist() } catch { jobs.removeLast(); throw StudioLANPrintError.recordUnavailable }
-        if !request.isCalibrationTask, let job = jobs.last {
-            StudioUsageMilestones.shared.record(.printAttempt, startedAt: job.createdAt)
-        }
         created(id)
 
         // 1. The package to the Mac on the existing artifact route. Nothing
@@ -1328,7 +1382,7 @@ extension StudioLANPrinter {
                 try package.prepareExport(in: exports, filename: "print.gcode.3mf")
             }.value
             defer { try? FileManager.default.removeItem(at: copy.deletingLastPathComponent()) }
-            guard currentModelProof() == modelProof else {
+            guard proofStillMatches(), reviewProblem() == nil else {
                 throw StudioLANPrintError.otherLedger("The printer connection changed. Review the print again.")
             }
             artifact = try await uploadAPI.uploadForStorage(file: copy, id: artifactID, sha256: package.archiveSHA256,
@@ -1354,8 +1408,7 @@ extension StudioLANPrinter {
         let current = link.remotePrintReadinessForPrinter(request.printerSerialSHA256)
         guard case .ready(let currentController, let sessionID) = current,
               currentController == controllerID, sessionID == modelProof.controllerSession,
-              feedReview == nil || link.remotePrintStatus?.lan_print?.feed_review == 1,
-              currentModelProof() == modelProof, let api = link.remotePrintAPI else {
+              proofStillMatches(), let api = link.remotePrintAPI else {
             update(id) {
                 $0.state = .failed
                 $0.reason = "Your computer stopped being ready after the upload, so the print wasn't handed over. Nothing was sent to the printer." +
@@ -1515,9 +1568,8 @@ extension StudioLANPrinter {
     /// controller that took it. Another controller's answer (a 404, a void,
     /// an acknowledgement) says nothing about this job, so it is never asked.
     private func macAPI(for job: StudioLANPrintJob, link: any StudioRemotePrintLink) -> (any StudioControllerAPI)? {
-        guard let bound = job.macControllerID, link.remotePrintStatusIsFresh,
-              link.remotePrintStatus?.controller_id == bound else { return nil }
-        return link.remotePrintAPI
+        guard let bound = job.macControllerID else { return nil }
+        return link.recoveryAPI(controllerID: bound, printerScope: job.macPrinterScope)
     }
 
     private func macUnreachable(_ job: StudioLANPrintJob, link: any StudioRemotePrintLink, _ tail: String) -> String {
@@ -1614,9 +1666,6 @@ extension StudioLANPrinter {
         if job.macState != nil, !job.macRecordMissing,
            StudioLANPrintJob.macProgress(next) < StudioLANPrintJob.macProgress(job.state) { return }
         missingOnMac.remove(id)
-        if next == .printing, job.state != .printing, job.macReportsRunningOnly {
-            StudioUsageMilestones.shared.record(.printStarted, startedAt: job.createdAt)
-        }
         update(id) {
             $0.state = next
             if duplicate { $0.pendingUsageRoute = nil }

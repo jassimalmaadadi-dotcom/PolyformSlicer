@@ -16,6 +16,7 @@ final class StudioRemoteDownloadJournal: @unchecked Sendable {
         let modified: Int64?
         let created: Double
         var file: StudioRemoteStorageOperation.File?
+        var printerScope: String? = nil
         func matches(controller: UUID, printer: String, path: String) -> Bool {
             version == 1 && self.controller == controller && self.printer == printer && self.path == path &&
             StudioControllerReviewValidation.digest(printer) && (1...1_073_741_824).contains(size) &&

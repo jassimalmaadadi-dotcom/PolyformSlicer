@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// Entirely offline Phase 3 journeys. The only camera bytes and storage
 /// listings come from the explicitly selected simulator protocol fakes.
@@ -39,7 +40,8 @@ import XCTest
     private func tap(_ id: String) {
         let value = element(id); wait("exists == true AND enabled == true", value); reveal(value); value.tap()
     }
-    private func launch(device: String, controller: String? = "phase3-camera-offline", light: Bool = true, large: Bool = false) throws {
+    private func launch(device: String, controller: String? = "phase3-camera-offline", light: Bool = true, large: Bool = false,
+                        layout: String = StudioDeviceLayoutChoice.value) throws {
         #if !targetEnvironment(simulator)
         throw XCTSkip("Simulator-only synthetic camera and storage fixtures")
         #else
@@ -50,7 +52,7 @@ import XCTest
             "STUDIO_CONTROLLER_TEST_CONFIGURATION": "0", "STUDIO_CONTROLLER_PACKAGE_TEST_METADATA": "0",
             "STUDIO_UI_TEST_KEYBOARD": "disconnected", "STUDIO_UI_TEST_APPEARANCE": light ? "Light" : "Dark",
             "STUDIO_UI_TEST_DEVICE_FIXTURE": device]
-        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = layout
         if let controller { app.launchEnvironment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] = controller }
         if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -60,7 +62,7 @@ import XCTest
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         app.buttons["workspace.device"].tap()
         if controller != nil {
-            tap("device.connection.open")
+            if controller != "phone-away-camera-h264" { tap("device.connection.open") }
             let connected = NSPredicate { _, _ in self.fields()["store_connected"] as? Bool == true }
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: connected, object: nil)], timeout: 20), .completed)
         }
@@ -178,6 +180,7 @@ import XCTest
         XCTAssertEqual(element("device.connection.route").label, "Companion reachable")
         app.buttons["app.settings.open"].tap()
         app.buttons["app.settings.connection"].tap()
+        tap("printers.connection")
         wait("exists == true", element("connection.headline"))
         XCTAssertEqual(element("connection.headline").label, "Not connected")
         XCTAssertEqual(element("connection.route").label, "Companion is reachable. Waiting for a printer report.")
@@ -320,6 +323,109 @@ import XCTest
         tap("camera.setup.done")
         wait("exists == false", element("camera.setup.sheet"))
         waitField("camera_starts", 0); waitField("camera_active_leases", 0)
+        assertNoPhysicalWork()
+    }
+
+    /// A decoder heartbeat or a Live badge cannot prove the display layer is visible.
+    /// Sample only the middle of the rendered picture, away from the status and controls.
+    private func assertCameraPixels(_ picture: XCUIElement, _ step: String,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        let colored = NSPredicate { _, _ in
+            guard picture.exists, picture.frame.width > 160, picture.frame.height > 90,
+                  let image = picture.screenshot().image.cgImage,
+                  let context = CGContext(data: nil, width: 12, height: 12, bitsPerComponent: 8,
+                                          bytesPerRow: 48, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 12, height: 12))
+            guard let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+            var vivid = 0
+            for row in 4...7 {
+                for column in 4...7 {
+                    let offset = (row * 12 + column) * 4
+                    let r = Int(pixels[offset]), g = Int(pixels[offset + 1]), b = Int(pixels[offset + 2])
+                    if max(r, g, b) > 100 && max(r, g, b) - min(r, g, b) > 60 { vivid += 1 }
+                }
+            }
+            return vivid >= 4
+        }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: colored, object: nil)], timeout: 8)
+        capture("ipad-h264-" + step)
+        XCTAssertEqual(result, .completed, "Expected visible H.264 color blocks at " + step, file: file, line: line)
+        let receipt = fields()
+        XCTAssertEqual(receipt["camera_starts"] as? Int, 1, step, file: file, line: line)
+        XCTAssertEqual(receipt["camera_active_leases"] as? Int, 1, step, file: file, line: line)
+        XCTAssertEqual(receipt["camera_releases"] as? Int, 0, step, file: file, line: line)
+    }
+
+    func testCompanionH264PixelsSurviveBoardRefreshAndFullscreen() throws {
+        try checkCompanionH264(layout: "2", name: "board")
+    }
+
+    func testAwayCompanionH264PixelsSurviveBoardFullscreen() throws {
+        try checkCompanionH264(layout: "2", name: "board-away", away: true)
+    }
+
+    func testCompanionH264PixelsSurviveStageAndClassicFullscreen() throws {
+        try checkCompanionH264(layout: "1", name: "stage")
+        try checkCompanionH264(layout: "0", name: "classic")
+    }
+
+    private func checkCompanionH264(layout: String, name: String, away: Bool = false) throws {
+        let controller = away ? "phone-away-camera-h264" : "phase3-camera-h264"
+        try launch(device: "phase3-remote-idle", controller: controller, layout: layout)
+        let board = layout == "2", checkRefresh = board && !away
+        if board {
+            wait("exists == true", element("device.board"))
+            wait("exists == true AND label == 'Ready'", element("device.job.state"))
+        } else {
+            wait("exists == true", element(layout == "1" ? "device.stage.tab.print" : "device.tab.status"))
+        }
+        wait("exists == true AND label == 'Printer via Companion'", element("device.connection.route"))
+        waitField("camera_starts", 0)
+        tap(away ? "device.camera.watchLive" : "device.camera.play")
+        let live = element("device.camera.live"), inline = element("device.camera.image")
+        let full = element("device.camera.fullScreen.image")
+        wait("exists == true", live)
+        assertCameraPixels(inline, name + "-inline")
+        if checkRefresh {
+            let receipt = fields()
+            let reads = try XCTUnwrap(receipt["status_reads"] as? Int)
+            let frames = try XCTUnwrap(receipt["camera_frames"] as? Int)
+            let refresh = NSPredicate { _, _ in
+                let next = self.fields()
+                return (next["status_reads"] as? Int ?? 0) > reads && (next["camera_frames"] as? Int ?? 0) > frames
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: refresh, object: nil)], timeout: 20), .completed)
+            assertCameraPixels(inline, name + "-refreshed")
+        }
+        defer { XCUIDevice.shared.orientation = .landscapeLeft }
+        for cycle in 1...(checkRefresh ? 2 : 1) {
+            tap("device.camera.fullScreen")
+            wait("exists == true", full)
+            assertCameraPixels(full, name + "-full-\(cycle)")
+            if checkRefresh && cycle == 1 {
+                tap("device.camera.fullScreen.zoom")
+                wait("exists == true", element("device.camera.fullScreen.scale"))
+                XCUIDevice.shared.orientation = .landscapeRight
+                assertCameraPixels(full, name + "-rotated-zoom")
+                tap("device.camera.fullScreen.fit")
+            }
+            tap("device.camera.fullScreen.done")
+            wait("exists == false", full)
+            wait("exists == true", live)
+            assertCameraPixels(inline, name + "-return-\(cycle)")
+        }
+        if away {
+            tap("device.camera.play") // Stop the live feed. Only an explicit Watch may reopen it.
+            wait("exists == true", element("device.camera.watchLive"))
+            XCTAssertFalse(live.exists)
+            XCTAssertFalse(inline.exists)
+            waitField("camera_active_leases", 0)
+        }
+        app.buttons["workspace.prepare"].tap()
+        waitField("camera_active_leases", 0)
+        waitField("camera_releases", 1)
+        XCTAssertEqual(fields()["camera_starts"] as? Int, 1)
         assertNoPhysicalWork()
     }
 

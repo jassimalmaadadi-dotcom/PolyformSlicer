@@ -4,7 +4,7 @@ import XCTest
 @MainActor final class StudioCustomerSupportUITests: XCTestCase {
     private var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
-    private func launch(configured: Bool, urlFixture: String? = nil) -> XCUIApplication {
+    private func launch(configured: Bool, urlFixture: String? = nil, analytics: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = phone ? .portrait : .landscapeLeft
         let app = XCUIApplication()
@@ -17,7 +17,9 @@ import XCTest
         ]
         if configured { app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "monitoring" }
         app.launchEnvironment["STUDIO_UI_TEST_SUPPORT_URL"] = urlFixture
-        app.launchEnvironment["STUDIO_USAGE_TEST_PORT"] = ProcessInfo.processInfo.environment["STUDIO_USAGE_TEST_PORT"]
+        if analytics {
+            app.launchEnvironment["STUDIO_USAGE_TEST_PORT"] = ProcessInfo.processInfo.environment["STUDIO_USAGE_TEST_PORT"]
+        }
         app.launch()
         if !phone {
             // Opening the fixture can still reposition the Device tab or Settings gear.
@@ -26,8 +28,8 @@ import XCTest
         return app
     }
 
-    private func openSettings(urlFixture: String? = nil) -> XCUIApplication {
-        let app = launch(configured: true, urlFixture: urlFixture)
+    private func openSettings(urlFixture: String? = nil, analytics: Bool = false) -> XCUIApplication {
+        let app = launch(configured: true, urlFixture: urlFixture, analytics: analytics)
         let settings = phone ? app.tabBars.buttons["Tools"] : app.buttons["app.settings.open"]
         XCTAssertTrue(settings.waitForExistence(timeout: 90))
         settings.tap()
@@ -59,14 +61,16 @@ import XCTest
         guard ProcessInfo.processInfo.environment["STUDIO_USAGE_TEST_PORT"] != nil else {
             throw XCTSkip("Requires isolated local analytics receiver.")
         }
-        let app = openSettings(urlFixture: "handled")
+        let app = openSettings(urlFixture: "handled", analytics: true)
         addTeardownBlock { @MainActor in app.terminate() }
-        let local = app.switches["app.settings.usage-consent"]
-        reveal(local, in: app)
-        local.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
         let sharing = app.switches["app.settings.usage-sharing"]
         reveal(sharing, in: app)
+        XCTAssertEqual(sharing.label, "Share Analytics")
         XCTAssertEqual(sharing.value as? String, "0")
+        assertNoLocalMeasurement(app)
+        let explanation = app.staticTexts["app.settings.sharing-explanation"]
+        reveal(explanation, in: app)
+        assertPlainLanguage(explanation.label)
         capture("sharing-off", app: app)
         func toggle() { sharing.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap() }
         toggle()
@@ -88,7 +92,20 @@ import XCTest
         toggle()
         XCTAssertTrue(sent.waitForNonExistence(timeout: 5))
         XCTAssertEqual(sharing.value as? String, "0")
-        XCTAssertEqual(local.value as? String, "1")
+        assertNoLocalMeasurement(app)
+    }
+
+    private func assertNoLocalMeasurement(_ app: XCUIApplication) {
+        XCTAssertFalse(app.switches["app.settings.usage-consent"].exists)
+        XCTAssertFalse(app.buttons["app.settings.usage-delete"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["app.settings.usage-report"].firstMatch.exists)
+    }
+
+    private func assertPlainLanguage(_ text: String) {
+        XCTAssertFalse(text.isEmpty)
+        for phrase in ["network", "ip address", "provider", "utc", "backup"] {
+            XCTAssertFalse(text.localizedCaseInsensitiveContains(phrase), text)
+        }
     }
 
     private func invitationApp(large: Bool = false) throws -> XCUIApplication {
@@ -114,10 +131,17 @@ import XCTest
 
     private func invite(_ app: XCUIApplication, large: Bool = false) {
         let title = app.staticTexts["usage.invitation.title"]
-        XCTAssertTrue(title.waitForExistence(timeout: 90))
+        // Startup and profile loading are variable. Start the bound at the
+        // first usable landing screen, or at the sheet if it covers that screen.
+        let ready = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ OR (identifier == %@ AND enabled == true)",
+            "usage.invitation.title", phone ? "phone.setup.start" : "home.open")).firstMatch
+        XCTAssertTrue(ready.waitForExistence(timeout: 90))
+        XCTAssertTrue(title.waitForExistence(timeout: 2), "Offer sharing as soon as the landing screen is usable")
         XCTAssertEqual(title.label, "Help me improve Polyform Slicer")
         XCTAssertEqual(app.staticTexts["usage.invitation.message"].label,
             "I built Polyform Slicer, and sharing basic usage stats helps me see what’s working and what needs fixing. That includes slice activity, confirmed print starts, and whether a print was started locally or remotely. Your models and print files aren’t shared. It’s optional, and you can change your choice in Settings.")
+        assertPlainLanguage(app.staticTexts["usage.invitation.details"].label)
         let yes = app.buttons["usage.invitation.accept"], no = app.buttons["usage.invitation.decline"]
         let scroll = app.scrollViews["usage.invitation.scroll"]
         capture(large ? "invite-large" : "invite", app: app)
@@ -131,6 +155,40 @@ import XCTest
         XCTAssertEqual(no.frame.height, yes.frame.height, accuracy:1)
         XCTAssertFalse(no.frame.intersects(yes.frame))
         if large { capture("invite-large-actions",app:app) }
+    }
+
+    func testPrivacyPolicyFromInvitationAndSettings() throws {
+        let app = try invitationApp()
+        app.launch()
+        let policy = app.buttons["app.settings.privacy-policy"]
+        func readPolicy(_ name: String) {
+            XCTAssertTrue(policy.waitForExistence(timeout: 10))
+            policy.tap()
+            let scroll = app.scrollViews["privacy.policy.scroll"]
+            XCTAssertTrue(scroll.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["Polyform Slicer Privacy Policy"].exists)
+            let migration = app.staticTexts["If you used an earlier version"]
+            for _ in 0..<12 where !migration.isHittable { scroll.swipeUp() }
+            XCTAssertTrue(migration.isHittable, "Show the bundled, revised policy")
+            capture("privacy-" + name, app: app)
+            app.buttons["privacy.policy.done"].tap()
+            XCTAssertTrue(scroll.waitForNonExistence(timeout: 10))
+        }
+        XCTAssertTrue(app.staticTexts["usage.invitation.title"].waitForExistence(timeout: 90))
+        readPolicy("invitation")
+        let decline = app.buttons["usage.invitation.decline"]
+        XCTAssertTrue(decline.waitForExistence(timeout: 10))
+        if !decline.isHittable { app.scrollViews["usage.invitation.scroll"].swipeUp() }
+        decline.tap()
+        let settings = phone ? app.tabBars.buttons["Tools"] : app.buttons["home.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 20))
+        settings.tap()
+        let sharing = app.switches["app.settings.usage-sharing"]
+        reveal(sharing, in: app)
+        XCTAssertEqual(sharing.value as? String, "0")
+        reveal(policy, in: app)
+        readPolicy("settings")
+        XCTAssertFalse(app.staticTexts["usage.invitation.title"].exists)
     }
 
     func testInvitationDeclineAndRelaunch() throws {
@@ -152,19 +210,10 @@ import XCTest
 
     func testInvitationUpgradeFromLocalOnlyAcceptRevokeAndRelaunch() throws {
         let app = try invitationApp()
-        let port = app.launchEnvironment.removeValue(forKey: "STUDIO_USAGE_TEST_PORT")
-        app.launch()
         let settings = phone ? app.tabBars.buttons["Tools"] : app.buttons["home.settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 90))
-        settings.tap()
-        let local = app.switches["app.settings.usage-consent"]
-        reveal(local, in: app)
-        local.coordinate(withNormalizedOffset: CGVector(dx:0.94,dy:0.5)).tap()
-        XCTAssertTrue(app.buttons["app.settings.usage-delete"].waitForExistence(timeout:8))
-        XCTAssertFalse(app.switches["app.settings.usage-sharing"].exists)
-        app.terminate()
-        app.launchEnvironment["STUDIO_USAGE_TEST_PORT"] = port
+        app.launchEnvironment["STUDIO_UI_TEST_USAGE_LEGACY"] = "1"
         app.launch()
+        app.launchEnvironment.removeValue(forKey: "STUDIO_UI_TEST_USAGE_LEGACY")
         invite(app)
         app.buttons["usage.invitation.accept"].tap()
         XCTAssertTrue(app.buttons["usage.invitation.accept"].waitForNonExistence(timeout:8))
@@ -173,7 +222,7 @@ import XCTest
         let sharing = app.switches["app.settings.usage-sharing"]
         reveal(sharing,in:app)
         XCTAssertEqual(sharing.value as? String,"1")
-        XCTAssertEqual(local.value as? String,"1")
+        assertNoLocalMeasurement(app)
         let sent = app.staticTexts["app.settings.sharing-state"]
         let received = XCTNSPredicateExpectation(predicate: NSPredicate(format:"label == 'Daily counts sent'"), object:sent)
         XCTAssertEqual(XCTWaiter.wait(for:[received],timeout:20), .completed)
@@ -204,13 +253,13 @@ import XCTest
 
     func testInvitationDefersForSetupOrImport() throws {
         let app = try invitationApp()
+        app.launchEnvironment["STUDIO_UI_TEST_USAGE_PROTECTED"] = "1"
         app.launch()
-        XCTAssertTrue(landing(app).waitForExistence(timeout:90))
-        landing(app).tap()
         let dismiss = app.buttons[phone ? "setup.close" : "Cancel"].firstMatch
-        XCTAssertTrue(dismiss.waitForExistence(timeout:20))
+        XCTAssertTrue(dismiss.waitForExistence(timeout:90))
         XCTAssertFalse(app.staticTexts["usage.invitation.title"].waitForExistence(timeout:8))
         dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10))
         invite(app)
         app.buttons["usage.invitation.decline"].tap()
     }
@@ -224,25 +273,13 @@ import XCTest
         XCTAssertFalse(app.staticTexts["usage.invitation.title"].waitForExistence(timeout:9))
     }
 
-    func testUsageMeasurementStartsOffAndCanBeDeleted() {
+    func testUsageChoicesUnavailableWithoutSharingConfiguration() {
         let app = openSettings(urlFixture: "handled")
         addTeardownBlock { @MainActor in app.terminate() }
-        let consent = app.switches["app.settings.usage-consent"]
-        reveal(consent, in: app)
-        XCTAssertEqual(consent.value as? String, "0")
-        let erase = app.buttons["app.settings.usage-delete"]
-        XCTAssertFalse(erase.exists)
-        consent.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
-        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: consent)
-        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 8), .completed)
-        let summary = app.descendants(matching: .any)["app.settings.usage-report"].firstMatch
-        reveal(summary, in: app)
-        XCTAssertTrue(summary.exists)
-        reveal(erase, in: app)
-        erase.tap()
-        let disabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '0'"), object: consent)
-        XCTAssertEqual(XCTWaiter.wait(for: [disabled], timeout: 8), .completed)
-        XCTAssertFalse(erase.exists)
+        reveal(app.buttons["support.feedback"], in: app)
+        assertNoLocalMeasurement(app)
+        XCTAssertFalse(app.switches["app.settings.usage-sharing"].exists)
+        XCTAssertFalse(app.staticTexts["usage.invitation.title"].exists)
     }
 
     func testDownloadIsAvailableBeforeAnyPairingCode() {

@@ -1173,20 +1173,38 @@ struct StudioSampleLayerView: UIViewRepresentable {
         private(set) var video: AVSampleBufferDisplayLayer?
         private(set) var fullScreen = false
         private weak var returnHost: Host?
+        private var awaitingLayout = false
+        // Order requests on UIKit's main actor, not by when SwiftUI eventually
+        // measures each replacement. Redraws and delayed layouts keep their order.
+        private static var lastAttachment: UInt64 = 0
+        private var attachment: UInt64 = 0
 
         /// The stream has one display layer. Fullscreen temporarily owns it;
         /// inline redraws register where it should return instead of stealing it.
         func attachVideo(_ video: AVSampleBufferDisplayLayer, fullScreen: Bool = false) {
-            if self.video !== video { detachVideo() }
+            if self.video !== video {
+                detachVideo()
+                Self.lastAttachment += 1
+                attachment = Self.lastAttachment
+            }
+            awaitingLayout = false
             self.video = video
             self.fullScreen = fullScreen
             if let owner = video.superlayer?.delegate as? Host, owner !== self {
-                if !fullScreen, owner.fullScreen {
-                    owner.returnHost = self
-                    return
-                }
+                let inline = owner.fullScreen ? owner.returnHost : owner
                 if fullScreen {
-                    returnHost = owner.fullScreen ? owner.returnHost : owner
+                    returnHost = inline
+                } else {
+                    if let inline, inline !== self, inline.video === video {
+                        // A late callback from a departing tile must not take the
+                        // picture or overwrite a newer full-screen return destination.
+                        guard attachment > inline.attachment else { return }
+                        if inline.window != nil && (window == nil || bounds.isEmpty) {
+                            awaitingLayout = true
+                            return
+                        }
+                    }
+                    if owner.fullScreen { owner.returnHost = self; return }
                 }
             }
             // Same object identity does not imply that this host still owns it.
@@ -1207,7 +1225,7 @@ struct StudioSampleLayerView: UIViewRepresentable {
         func detachVideo() {
             let retiring = video
             let previousHost = returnHost
-            video = nil; returnHost = nil
+            video = nil; returnHost = nil; awaitingLayout = false
             // A late cleanup must not detach another host's current picture.
             guard let retiring, retiring.superlayer === layer else { return }
             retiring.removeFromSuperlayer()
@@ -1216,8 +1234,14 @@ struct StudioSampleLayerView: UIViewRepresentable {
             }
         }
 
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if awaitingLayout, window != nil { setNeedsLayout() }
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
+            if awaitingLayout, let video, window != nil, !bounds.isEmpty { attachVideo(video) }
             // A hidden inline host must not resize the fullscreen image either.
             if let video, video.superlayer === layer { video.frame = bounds }
         }

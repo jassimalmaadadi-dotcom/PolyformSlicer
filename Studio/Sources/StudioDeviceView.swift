@@ -20,8 +20,6 @@ struct StudioDeviceView: View {
     /// "Pair this iPad with your Mac again" turns the dot yellow as soon as it is known.
     @ObservedObject private var pairAgain = StudioPairAgain.shared
     let openPrintConnectionSettings: () -> Void
-    let canSyncToProject: Bool
-    let syncToProject: () -> Void
     let backToPrepare: () -> Void
     /// System filament presets for the slot editor (from the slicer catalog).
     var filamentChoices: () async -> [StudioFilamentChoice] = { [] }
@@ -59,7 +57,7 @@ struct StudioDeviceView: View {
     @State private var opensPrintSettingsAfterDetails = false
     @State var connectingSavedPrinter = false
     @State private var confirmingStop = false
-    @State private var pendingLocalStop: String?
+    @State private var pendingLocalStop: StudioDeviceStore.StopTarget?
     /// Motion or Fans; temperatures are always shown above the picker.
     @State private var controlsTab: StudioDeviceControlsTab = .motion
     @State private var controlDetailsOpen = false
@@ -247,6 +245,10 @@ struct StudioDeviceView: View {
                         evidence: StudioDeviceUIFixture.savedNoReportEvidence)
                 }
             }
+            if StudioDeviceUIFixture.activeName == StudioDeviceUIFixture.stopAway ||
+                StudioDeviceUIFixture.activeName == StudioDeviceUIFixture.stopRecheck {
+                StudioStopEvidenceView(device: device, evidence: StudioDeviceUIFixture.stopEvidence)
+            }
             if StudioDeviceUIFixture.activeName == "dropdown-stream" {
                 Text("Synthetic dropdown reports")
                     .font(.caption2).foregroundStyle(StudioColor.textMuted).padding(4)
@@ -287,6 +289,7 @@ struct StudioDeviceView: View {
         // The camera keeps playing while the owner moves between Device pages (Status ·
         // Storage · …) and stops once the Device workspace itself goes away.
         .onDisappear {
+            dismissStop()
             controlDetailsOpen = false
             if StudioDeviceCameraLifetime.shouldStopOnDisappear(
                 presentingFullScreen: showsDirectCameraFullScreen || showsCameraFullScreen, workspaceActive: isWorkspaceActive()) {
@@ -343,8 +346,8 @@ struct StudioDeviceView: View {
             reconnect()
         }
         .onChange(of: device.snapshot?.state) { dismissStop() }
-        .onChange(of: device.currentTaskIdentity?.fingerprint) {
-            if let pendingLocalStop, device.currentTaskIdentity?.fingerprint != pendingLocalStop { dismissStop() }
+        .onChange(of: device.currentStopTarget) {
+            if let pendingLocalStop, device.currentStopTarget != pendingLocalStop { dismissStop() }
         }
         .onChange(of: deviceTab) { old, new in
             if old != new { controlDetailsOpen = false }
@@ -700,7 +703,7 @@ struct StudioDeviceView: View {
                 .disabled(busy && connection.level != .attention && !(phone && connection.level == .connecting))
                 .accessibilityLabel(connectsMac ? "Connect Mac" : connection.level == .attention || (phone && connection.level == .connecting) ? "Connection details"
                     : busy || connection.level == .connecting ? "Connecting…"
-                    : (device.endpoint != nil ? "Reconnect" : "Connect printer"))
+                    : (device.endpoint != nil ? "Reconnect" : "Add printer"))
                 .accessibilityIdentifier("device.connection.open")
             }
         }
@@ -1403,8 +1406,8 @@ struct StudioDeviceView: View {
     }
 
     private func filamentPanel(_ snapshot: StudioPrinterSnapshot) -> some View {
-        StudioDeviceFilamentPanel(device: device, snapshot: snapshot, canSyncToProject: canSyncToProject && device.statusIsFresh,
-                                  syncToProject: syncToProject, openSheet: { filamentSheet = $0 }, divider: false)
+        StudioDeviceFilamentPanel(device: device, snapshot: snapshot,
+                                  openSheet: { filamentSheet = $0 }, divider: false)
             .disabled(!device.statusIsFresh)
     }
 
@@ -1537,7 +1540,7 @@ struct StudioDeviceView: View {
             let report = StudioPrintControlReport(snapshot)
             if report.isPrinting {
                 let stopReason = StudioPrintControlRules.gate(.stop, report).reason
-                    ?? (device.currentTaskIdentity == nil ? "Use the printer to stop this unidentified print." : nil)
+                let needsIdentity = stopReason == nil && device.currentStopTarget == nil
                 actionLayout {
                     if report.jobState == 6 {
                         working("Pausing…", id: "device.job.pausing")
@@ -1550,18 +1553,31 @@ struct StudioDeviceView: View {
                     }
                     if report.jobState == 11 {
                         working("Stopping…", id: "device.job.stopping")
+                    } else if device.waitingForStop {
+                        working("Checking Stop…", id: "device.job.checkingStop")
                     } else {
                         jobButton("Stop", symbol: "stop.fill", id: "device.job.stop", destructive: true,
-                                  reason: stopReason) {
-                            if let target = device.currentTaskIdentity, StudioPrintControlRules.gate(.stop, StudioPrintControlReport(device.snapshot ?? snapshot)) == .confirm {
-                                pendingStopTask = nil; pendingLocalStop = target.fingerprint; confirmingStop = true
+                                  reason: needsIdentity ? "Recheck the print ID or stop at the printer." : stopReason) {
+                            if let target = device.currentStopTarget {
+                                pendingStopTask = nil; pendingLocalStop = target; confirmingStop = true
                             }
                         }
                     }
                     if let phoneSpeed { phoneSpeed }
                     if !boardShowing && !phone { Spacer(minLength: 0) }
                 }
-                if phone && report.jobState != 11, let stopReason {
+                if needsIdentity && !device.waitingForStop {
+                    Button { device.recheckStopIdentity() } label: {
+                        Label(device.checkingStopIdentity ? "Checking print ID…" : "Recheck print ID to enable Stop",
+                              systemImage: "arrow.clockwise")
+                            .studioFont(.footnote, weight: .semibold)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(minHeight: 44)
+                    }
+                    .disabled(device.checkingStopIdentity)
+                    .accessibilityHint("Requests status only. You can also stop at the printer.")
+                    .accessibilityIdentifier("device.job.recheckStop")
+                } else if phone && report.jobState != 11, let stopReason {
                     stopUnavailable(stopReason)
                 }
                 if report.isPaused && report.resumeBlockedOnPrinter {
@@ -1708,7 +1724,7 @@ struct StudioDeviceView: View {
         if let task {
             performTaskControl(.stop, expected: task, stopConfirmed: true)
         } else if let local, matchedControlTask == nil, let snapshot = device.snapshot,
-                  device.currentTaskIdentity?.fingerprint == local {
+                  (fleet == nil || fleet?.picked === device), device.currentStopTarget == local {
             StudioPrintControlSender.send(.stop, device: device, fallback: snapshot, outcome: $jobOutcome, expectedStop: local)
         }
     }
@@ -1721,6 +1737,11 @@ struct StudioDeviceView: View {
         guard let id = jobOutcome?.id else { return }
         while !Task.isCancelled, let outcome = jobOutcome, outcome.id == id {
             let report = device.snapshot.map(StudioPrintControlReport.init), now = Date()
+            if outcome.action == .stop, case .answered = outcome.phase, let target = outcome.stopTarget,
+               device.observedStoppedPrint == target {
+                jobOutcome = nil
+                return
+            }
             let line = Self.jobAttentionLine(outcome, report: report, now: now)
             if jobNotice != line?.text { jobNotice = line?.text }
             if line == nil, Self.jobOutcomeSettled(outcome, report: report, now: now) { jobOutcome = nil; return }
@@ -1734,6 +1755,10 @@ struct StudioDeviceView: View {
         case .sending: return nil
         case .failed(let text): return (text, .failure)
         case .answered(_, let at):
+            if outcome.action == .stop {
+                guard now.timeIntervalSince(at) >= StudioPrintControlExpectation.waitLimit else { return nil }
+                return ("Stop wasn’t confirmed for this print. Check the printer before trying again.", .failure)
+            }
             guard let report else { return nil }
             if case .notReported(let text) = StudioPrintControlExpectation.status(outcome.action, report: report, before: outcome.before,
                     answeredAt: at, reportedAt: outcome.reportedAt, now: now) {
@@ -1745,7 +1770,7 @@ struct StudioDeviceView: View {
 
     /// The printer's report shows the change (or the action has nothing to report): nothing more to watch.
     static func jobOutcomeSettled(_ outcome: StudioPrintControlOutcome, report: StudioPrintControlReport?, now: Date) -> Bool {
-        guard case .answered(_, let at) = outcome.phase, let report else { return false }
+        guard outcome.action != .stop, case .answered(_, let at) = outcome.phase, let report else { return false }
         switch StudioPrintControlExpectation.status(outcome.action, report: report, before: outcome.before,
                                                     answeredAt: at, reportedAt: outcome.reportedAt, now: now) {
         case .reported, .reportedEarlier, .unobservable: return true
@@ -1916,7 +1941,7 @@ struct StudioDeviceView: View {
     }
 
     /// Apple-style empty state, the same calm shape as Prepare's Start: a quiet 3D-printer
-    /// glyph, one title, one line, the primary capsule that connects (Connect printer… /
+    /// glyph, one title, one line, the primary capsule that connects (Add printer /
     /// Reconnect) and Back to Prepare quiet beside it. Centred in the page.
     private var emptyState: some View {
         VStack(spacing: StudioSpace.x16) {
@@ -1926,7 +1951,7 @@ struct StudioDeviceView: View {
                     .studioFont(.tileValue, weight: .semibold).foregroundStyle(StudioColor.textPrimary)
                     .accessibilityAddTraits(.isHeader)
                 Text(device.endpoint == nil
-                        ? "See its job, temperatures and filaments."
+                        ? "Join your printer’s network to see its status. You can still prepare, slice and save to USB without a connection."
                         : "Your printer is saved. Reconnect to see its latest readings.")
                     .studioFont(.body).foregroundStyle(StudioColor.textSecondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1955,7 +1980,7 @@ struct StudioDeviceView: View {
 
     /// Mac-only connections use Status/Storage, not this empty page.
     static func emptyStateConnectTitle(hasPrinter: Bool) -> String {
-        return hasPrinter ? "Reconnect" : "Connect printer…"
+        return hasPrinter ? "Reconnect" : "Add printer"
     }
 
     private func emptyStateConnect() {
@@ -2049,6 +2074,7 @@ struct StudioDeviceView: View {
         return control
     }
     var confirmedStoppedTask: Bool {
+        if device.observedStoppedPrint != nil { return true }
         guard let job = controller.taskControlAttempt?.job, job.state == "succeeded", job.request.action == .stop,
               case .object(let body)? = job.fields["result"], let result = try? StudioControllerTaskObservation(fields: body), result.state == "FAILED" else { return false }
         if device.statusIsFresh {
@@ -2640,8 +2666,8 @@ extension StudioDeviceView {
                     .accessibilityIdentifier("device.camera.hero")
                 if let snapshot = device.displaySnapshot {
                     ScrollView {
-                        StudioDeviceFilamentPanel(device: device, snapshot: snapshot, canSyncToProject: canSyncToProject && device.statusIsFresh,
-                                                  syncToProject: syncToProject, openSheet: { filamentSheet = $0 }, divider: false, stage: true)
+                        StudioDeviceFilamentPanel(device: device, snapshot: snapshot,
+                                                  openSheet: { filamentSheet = $0 }, divider: false, stage: true)
                             .disabled(!device.statusIsFresh)
                             .padding(.horizontal, StudioSpace.x24).padding(.vertical, StudioSpace.x12)
                     }
@@ -2932,6 +2958,20 @@ private struct StudioDeviceActionsWithAlerts: View {
 }
 
 #if targetEnvironment(simulator)
+@MainActor private struct StudioStopEvidenceView: View {
+    @ObservedObject var device: StudioDeviceStore
+    @ObservedObject var evidence: StudioDeviceUIFixture.StopEvidence
+    var body: some View {
+        let route = device.connectionUsesRemoteAccess ? "away" : "direct"
+        let state = device.observedStoppedPrint != nil ? "stopped" : device.snapshot?.state ?? "waiting"
+        Text("Synthetic Stop")
+            .font(.caption2).foregroundStyle(StudioColor.textMuted)
+            .accessibilityIdentifier("device.stop.evidence")
+            .accessibilityValue("\(route);\(state);reads=\(evidence.reads);commands=\(evidence.commands)")
+            .allowsHitTesting(false)
+    }
+}
+
 @MainActor private struct StudioSavedNoReportEvidenceView: View {
     @ObservedObject var device: StudioDeviceStore
     @ObservedObject var evidence: StudioSavedNoReportFixtureEvidence

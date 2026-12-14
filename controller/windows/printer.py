@@ -342,15 +342,17 @@ def reports(service, printer, anchors_path, cancelled, update, *, session=mqtt_s
                 closer.start()
                 try:
                     sequence, query_seq = 0, 1
-                    next_query = time.monotonic()
+                    next_query = next_version = time.monotonic()
                     online = False
                     while not cancelled.is_set():
                         now = time.monotonic()
                         if now >= next_query:
-                            request_status(client, serial, query_seq, include_version=query_seq == 1)
+                            request_status(client, serial, query_seq, include_version=now >= next_version)
+                            if now >= next_version:
+                                next_version = now + 20
                             next_query = now + 10
                             query_seq += 2
-                        raw = receive_report(client, serial)
+                        raw = receive_report(client, serial, fresh_only=True)
                         if raw is not None:
                             sequence += 1
                             sink.receive(raw, TaskStreamReceipt(session_id, digest, sequence, time.time(), time.monotonic()))

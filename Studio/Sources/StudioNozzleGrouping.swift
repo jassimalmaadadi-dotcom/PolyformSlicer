@@ -357,7 +357,7 @@ enum StudioNozzleGrouping {
         switch inventory {
         case .success(let value) where !value.slots.isEmpty: return nil
         case .success: return "The printer reports no loaded filaments."
-        default: return "A current filament report is needed. Check the connection in Device, then tap Sync in Prepare."
+        default: return "A current filament report is needed. Check the connection in Printers."
         }
     }
 

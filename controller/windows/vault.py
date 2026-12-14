@@ -214,12 +214,15 @@ class Vault:
 
 
 @contextmanager
-def instance():
+def instance(*, wait=0, update=False, runtime=False):
     sid = win32security.ConvertSidToStringSid(user_sid())
-    mutex = win32event.CreateMutex(None, True, "Local\\PolyformSlicerCompanion-" + sid)
+    prefix = "Global\\PolyformSlicerCompanionUpdate-" if update else "Local\\PolyformSlicerCompanion-"
+    if runtime:
+        prefix = "Global\\PolyformSlicerCompanionRuntime-"
+    mutex = win32event.CreateMutex(None, True, prefix + sid)
     acquired = win32api.GetLastError() != 183
     if not acquired:
-        result = win32event.WaitForSingleObject(mutex, 0)
+        result = win32event.WaitForSingleObject(mutex, wait)
         acquired = result in (0, 128)
     try:
         yield acquired
@@ -227,3 +230,14 @@ def instance():
         if acquired:
             win32event.ReleaseMutex(mutex)
         mutex.Close()
+
+@contextmanager
+def app_instance(*, wait=0):
+    # Retain the session mutex shared with historical installers and also
+    # serialize this account's running Companion across Windows sessions.
+    with instance(wait=wait, runtime=True) as exclusive:
+        if not exclusive:
+            yield False
+            return
+        with instance(wait=wait) as local:
+            yield local

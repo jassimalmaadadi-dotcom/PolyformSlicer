@@ -72,6 +72,16 @@ final class StudioPackageModelTests: XCTestCase {
     }
 
     @MainActor
+    func testP1SStockPackageDirectAMSRechecksSelectedTrayAfterUpload() async throws {
+        try await checkStockPackage(modelName: "Bambu Lab P1S", code: "C12", directAMSInfo: "001")
+    }
+
+    @MainActor
+    func testP2SStockPackageDirectAMS2ProRechecksSelectedTrayAfterUpload() async throws {
+        try await checkStockPackage(modelName: "Bambu Lab P2S", code: "N7", directAMSInfo: "003")
+    }
+
+    @MainActor
     func testA1MiniTwoColorStockPackageUsesBothObjectFilaments() async throws {
         try await checkStockPackage(modelName: "Bambu Lab A1 mini", code: "N1", twoColor: true)
     }
@@ -108,7 +118,7 @@ final class StudioPackageModelTests: XCTestCase {
     @MainActor
     private func checkStockPackage(modelName: String, code: String, twoColor: Bool = false,
                                    verifyUSBExport: Bool = false, usbAMSHotend: Int? = nil,
-                                   verifyPrintRoutes: Bool = false) async throws {
+                                   verifyPrintRoutes: Bool = false, directAMSInfo: String? = nil) async throws {
         let root = try storageRoot("all-printers-" + code)
         defer { try? FileManager.default.removeItem(at: root) }
         let model = StudioModel(autosavePolicy: .immediate, storageRoot: root)
@@ -203,6 +213,9 @@ final class StudioPackageModelTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(plate["nozzle_diameter"] as? NSNumber).doubleValue, 0.4, accuracy: 0.0001)
         let sliceInfo = String(decoding: try zipEntry(package.url, named: "Metadata/slice_info.config"), as: UTF8.self)
         XCTAssertTrue(sliceInfo.contains("key=\"printer_model_id\" value=\"\(code)\""), sliceInfo)
+        if let directAMSInfo {
+            try await checkDirectAMS(package, root: root, model: model, code: code, info: directAMSInfo)
+        }
         if verifyPrintRoutes {
             try await checkPackagePrintRoutes(package, root: root, model: modelName, code: code)
         }
@@ -1244,6 +1257,92 @@ final class StudioPackageModelTests: XCTestCase {
         XCTAssertEqual(link.fake.submits, 1, code)
         XCTAssertEqual(companion.jobs.last?.state, .printing, code)
         print("SIM_PACKAGE_START \(code) direct=1 companion=1")
+    }
+
+    @MainActor
+    private func checkDirectAMS(_ package: StudioPrintPackage, root: URL, model: StudioModel, code: String, info: String) async throws {
+        let serial = "01P00A000000001", filename = "stock-ams.gcode.3mf"
+        let catalog = model.catalog
+        let preset = try XCTUnwrap(catalog.filaments.first { $0.name == model.selection.filaments.first })
+        let color = try XCTUnwrap(model.effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode)?.first)
+        let tool = try XCTUnwrap(model.completedRouting?.materials.first?.nozzles.first?.extruder)
+        let required = StudioBridgePrintFilament(index: 0, presetName: preset.name, material: preset.matchTrayType,
+            filamentID: preset.filamentID, color: color, extruder: tool, slot: nil)
+        let tray = ["id": "3", "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_color": "FF0000FF"]
+        func report(loaded: Bool) -> [String: Any] {
+            let unit: [String: Any] = ["id": "0", "info": info, "tray": loaded ? [tray] : []]
+            let ams: [String: Any] = ["ams_exist_bits": "1", "tray_exist_bits": loaded ? "8" : "0", "ams": [unit]]
+            return ["nozzle_diameter": "0.4", "ams": ams]
+        }
+        for loaded in [false, true] {
+            let transport = AuthorityGraceTransport()
+            transport.acknowledges = true
+            let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(),
+                endpoints: StudioPrinterMemoryEndpoint(), makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+            defer { device.disconnect() }
+            XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial, accessCode: "fixture", remember: false))
+            transport.fullReport(model: code, inventory: report(loaded: true))
+            let deadline = Date().addingTimeInterval(3)
+            while device.phase != .connected && Date() < deadline { await Task.yield() }
+            await settleDeviceIdentityFixture(device)
+            let original = try XCTUnwrap(device.printFullReceipt)
+            let hardware = try device.printerSyncInventory(.printer, catalog: catalog)
+            let inventory = try device.printerSyncInventory(.filaments, catalog: catalog)
+            XCTAssertTrue(StudioProjectSpoolMatcher.printerMatches(selection: model.selection, catalog: catalog, inventory: inventory))
+            XCTAssertEqual(hardware.binding, inventory.binding)
+            XCTAssertEqual(hardware.legacyNozzleDiameter, 0.4)
+            let source = try XCTUnwrap(inventory.slots.first)
+            let mapped = StudioBridgePrintPlan.autoMap([required], slots: [.init(syncSlot: source, catalog: catalog)])
+            let selected = try XCTUnwrap(mapped.first)
+            let feed = try XCTUnwrap(StudioPrintHotendChoice.verifiedAMSFeed(for: selected, source: source, catalog: catalog))
+            let mapping = StudioBridgePrintPlan.mappingArrays(projectFilamentCount: 1, used: mapped)
+            let request = StudioLANPrinter.Request(package: package, taskName: "Stock AMS", plateIndex: 1,
+                amsMapping: mapping.v0, amsMapping2: mapping.v1, nozzleMapping: nil, useAMS: mapped.contains { $0.slot?.isExternal == false },
+                bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false,
+                printerSerialSHA256: StudioRemotePrintPolicy.printerSerialSHA256(serial), printerModel: inventory.model,
+                feedEvidence: .init(feeds: [feed], tools: [.init(id: feed.physical, diameter_um: 400)]))
+            transport.onProjectCommand = { fields in
+                XCTAssertEqual(fields["command"] as? String, "project_file")
+                XCTAssertEqual(fields["use_ams"] as? Bool, true)
+                XCTAssertEqual(fields["ams_mapping"] as? [Int], [3])
+                XCTAssertEqual(fields["ams_mapping2"] as? [[String: Int]], [["ams_id": 0, "slot_id": 3]])
+            }
+            let refreshed = report(loaded: loaded)
+            let armRefresh: @MainActor @Sendable () -> Void = { [transport] in
+                transport.onStatusRequest = { [weak transport] in
+                    transport?.fullReport(model: code, subscribe: false, inventory: refreshed)
+                }
+            }
+            let direct = StudioLANPrinter(storageRoot: root.appendingPathComponent(loaded ? "loaded" : "removed"),
+                testUpload: { _, _, _ in await armRefresh(); return filename })
+            var reviews = 0
+            try await direct.start(request, device: device, blockedElsewhere: {
+                reviews += 1
+                if reviews == 2 { XCTAssertTrue(device.printFullReceipt?.arrived(after: original) == true) }
+                guard let current = try? device.printerSyncInventory(.filaments, catalog: catalog),
+                      current.binding == inventory.binding else { return StudioPrintSheet.needsReportText }
+                let slots = current.slots.map { StudioBridgePrintSlot(syncSlot: $0, catalog: catalog) }
+                return StudioPrintHotendChoice.slotsMatch(mapped, current: slots) ? nil : StudioPrintSheet.needsReportText
+            })
+            // A missing tray fails the direct full-report gate before the final sheet review.
+            XCTAssertEqual(reviews, loaded ? 2 : 1)
+            XCTAssertEqual(device.hasFullDirectPrintReview(useAMS: request.useAMS, feeds: [feed]), loaded)
+            let job = try XCTUnwrap(direct.jobs.last)
+            XCTAssertEqual(job.remoteFile, filename)
+            XCTAssertEqual(job.state, loaded ? .sent : .failed, job.reason ?? code)
+            XCTAssertEqual(job.commandAccepted, loaded)
+            XCTAssertEqual(transport.commands, loaded ? 1 : 0)
+            if !loaded {
+                XCTAssertTrue(device.printFullReceipt?.arrived(after: original) == true)
+                XCTAssertEqual(job.reason, "File uploaded. The nozzle or filament changed, or the printer didn’t verify both together. Refresh and review the plate. No print command was sent.")
+                continue
+            }
+            // Settle the start watcher only after a matching synthetic job report.
+            transport.fullReport(state: "RUNNING", file: filename, model: code, subscribe: false, inventory: refreshed)
+            let limit = Date().addingTimeInterval(5)
+            while direct.jobs.last?.state == .sent && Date() < limit { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertEqual(direct.jobs.last?.state, .printing)
+        }
     }
 
     private func storageRoot(_ label: String) throws -> URL {

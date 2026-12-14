@@ -5,6 +5,7 @@ import Foundation
 @MainActor struct CompanionScreenActions {
     var quit: () -> Void = {}
     var showApplications: () -> Void = {}
+    var updates: () -> Void = {}
     var installUpdate: () -> Void = {}
     var recheckUpdate: () -> Void = {}
     var revealUpdated: () -> Void = {}
@@ -16,6 +17,9 @@ import Foundation
     var pairingAnotherDevice = false
     var retrySetup: () -> Void = {}
     var refreshStatus: () -> Void = {}
+    var addPrinter: () -> Void = {}
+    var disablePrinting: () -> Void = {}
+    var reviewActivity: () -> Void = {}
     var detailsExpanded = false
     var toggleDetails: () -> Void = {}
     var done: () -> Void = {}
@@ -291,10 +295,17 @@ import Foundation
                 views.append(printer)
             }
             views.append(service)
-            if !actions.detailsExpanded, let advice = model.connectionAdvice {
-                views.append(label(advice, size: 13, color: .secondaryLabelColor, id: "companion.connectionAdvice"))
+            if !actions.detailsExpanded {
+                if !model.status.recoveries.isEmpty {
+                    views.append(button("Check an earlier print or file…", link: true, id: "companion.reviewActivity", actions.reviewActivity))
+                } else if let advice = model.connectionAdvice {
+                    views.append(label(advice, size: 13, color: .secondaryLabelColor, id: "companion.connectionAdvice"))
+                }
             }
-            let controls = NSStackView(views: [disclosure, NSView(), refresh])
+            let add = button("Add printer…", link: true, id: "companion.addPrinter", actions.addPrinter)
+            add.setAccessibilityHelp("Enable printing and files for another printer without changing your main printer.")
+            let controls = NSStackView(views: [disclosure, NSView(), add, refresh])
+            controls.spacing = 12
             controls.widthAnchor.constraint(equalToConstant: 372).isActive = true
             views.append(controls)
             let check = CompanionBrandButton(checkboxWithTitle: CompanionWords.keepAwake, target: nil, action: nil)
@@ -303,7 +314,18 @@ import Foundation
             let toggle = Target({ [weak check] in actions.keepAwake(check?.state == .on) }); keep.append(toggle)
             check.target = toggle; check.action = #selector(Target.fire)
             check.setAccessibilityIdentifier("companion.keepAwake")
-            footer = check
+            if actions.detailsExpanded {
+                let disable = button("Disable printing and files…", link: true, id: "companion.disablePrinting", actions.disablePrinting)
+                let settings = NSStackView(views: [check, disable])
+                settings.spacing = 14
+                footer = settings
+            } else {
+                let updates = button("Updates…", link: true, id: "companion.updates", actions.updates)
+                updates.setAccessibilityHelp("Check for updates or change automatic updates.")
+                let settings = NSStackView(views: [check, updates])
+                settings.spacing = 18
+                footer = settings
+            }
         case let .upgrade(state):
             func heading(_ text: String) -> NSTextField {
                 label(text, size: 20, weight: .semibold, id: "companion.message")
@@ -528,7 +550,8 @@ import Foundation
                 case .failed, .paused: color = .labelColor
                 case .offline, .unknown: color = .secondaryLabelColor
                 }
-                printer(name: member.name, address: member.host, status: member.state.title,
+                let availability = member.printFilesEnabled.map { $0 ? " · Printing and files enabled" : " · Monitoring only" } ?? ""
+                printer(name: member.name, address: member.host + availability, status: member.state.title,
                         nameID: "companion.printer." + String(index), stateID: "companion.printerStatus." + String(index),
                         color: color)
             }
@@ -670,6 +693,7 @@ import Foundation
         if let old = content { CompanionScreenView.release(old) }
         var actions = CompanionScreenActions()
         actions.quit = { [weak self] in self?.quit() }
+        actions.updates = { [weak self] in self?.showUpdates(check: false) }
         actions.installUpdate = { [weak self] in self?.flow.installReviewedUpdate() }
         actions.recheckUpdate = { [weak self] in self?.flow.checkUpdateAgain() }
         actions.revealUpdated = { [weak self] in
@@ -701,6 +725,9 @@ import Foundation
             self.render(self.flow.screen)
         }
         actions.retrySetup = { [weak self] in self?.flow.retrySetup() }
+        actions.addPrinter = { [weak self] in Task { await self?.addPrinter() } }
+        actions.disablePrinting = { [weak self] in Task { await self?.disablePrinting() } }
+        actions.reviewActivity = { [weak self] in Task { await self?.reviewActivity() } }
         actions.refreshStatus = { [weak self] in
             Task {
                 guard let self, let button = self.content?.descendant("companion.refreshStatus") as? NSButton,
@@ -773,11 +800,28 @@ import Foundation
         window?.close()
     }
     static var windowTitle: String {
-        releaseDisplayVersion.map { "\(CompanionWords.appName) \($0)" } ?? CompanionWords.appName
+        let name = releaseDisplayVersion.map { "\(CompanionWords.appName) \($0)" } ?? CompanionWords.appName
+        guard releaseDisplayVersion != nil, let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return name }
+        return name + " · Build " + build
     }
 
     private static var releaseDisplayVersion: String? {
         Bundle.main.object(forInfoDictionaryKey: "StudioReleaseDisplayVersion") as? String
+    }
+
+    @objc private func checkForUpdates() { showUpdates(check: true) }
+
+    private func showUpdates(check: Bool) {
+        guard let window, window.attachedSheet == nil else { return }
+        guard let client = flow.updates else {
+            let alert = NSAlert()
+            alert.messageText = "Open the installed Companion to manage updates."
+            alert.beginSheetModal(for: window)
+            return
+        }
+        let sheet = CompanionUpdatesSheet(client)
+        sheet.submit(check ? .check : .settings)
+        sheet.alert.beginSheetModal(for: window) { [sheet] _ in _ = sheet }
     }
 
     @objc private func about() {
@@ -785,6 +829,124 @@ import Foundation
         options[.applicationVersion] = Self.releaseDisplayVersion
         NSApplication.shared.orderFrontStandardAboutPanel(options)
     }
+    private func addPrinter() async {
+        guard let window, window.attachedSheet == nil, case let .ready(model) = flow.screen else { return }
+        let members = model.status.fleet?.printers.filter {
+            CompanionAdditionalPrinter.matches($0, fleet: model.status.fleet)
+        } ?? []
+        guard !members.isEmpty else {
+            let help = NSAlert()
+            help.messageText = "Add a printer in Slicer"
+            help.informativeText = "On the same network, open Settings on iPad or Tools on iPhone. Under Printers, choose Add printer. Keep Slicer open, then check again here to enable printing and files."
+            help.addButton(withTitle: "Check connection")
+            help.addButton(withTitle: "Cancel")
+            if await help.beginSheetModal(for: window) == .alertFirstButtonReturn { await flow.refreshStatus() }
+            return
+        }
+        let form = CompanionAdditionalPrinterForm(members: members)
+        while window.isVisible {
+            guard await form.alert.beginSheetModal(for: window) == .alertFirstButtonReturn,
+                  let member = form.selected else { return }
+            let serial = form.serial.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            var code = Data(form.code.stringValue.utf8)
+            form.code.stringValue = ""
+            defer { code.resetBytes(in: 0..<code.count) }
+            let action = content?.descendant("companion.addPrinter") as? NSButton
+            action?.title = "Checking…"
+            action?.isEnabled = false
+            defer {
+                action?.title = "Add printer…"
+                action?.isEnabled = true
+            }
+            do {
+                try await flow.enablePrinting(member: member, serial: serial, code: code)
+                guard window.isVisible else { return }
+                let result = NSAlert()
+                result.messageText = "Printer verified"
+                result.informativeText = "Printing and files are enabled for " + member.name + ". Your main printer and device pairings are unchanged."
+                _ = await result.beginSheetModal(for: window)
+                return
+            } catch {
+                let problem = error as? CompanionAdditionalPrinter.Failure ?? .storage
+                if problem == .selection || problem == .conflict {
+                    let changed = NSAlert()
+                    changed.messageText = "Check the printer list"
+                    changed.informativeText = problem.rawValue
+                    if window.isVisible { _ = await changed.beginSheetModal(for: window) }
+                    await flow.refreshStatus()
+                    return
+                }
+                form.alert.informativeText = problem.rawValue
+                form.alert.window.initialFirstResponder = problem == .serial ? form.serial : form.code
+            }
+        }
+    }
+
+    private func reviewActivity() async {
+        guard let window, window.attachedSheet == nil, case let .ready(model) = flow.screen,
+              !model.status.recoveries.isEmpty else { return }
+        let items = model.status.recoveries
+        let alert = NSAlert()
+        alert.messageText = "Check the earlier operation"
+        alert.informativeText = "The original device is unavailable. First check the printer’s screen and files. Confirm only if you know what happened. This clears the warning without sending, deleting or starting anything."
+        let list = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 350, height: 30), pullsDown: false)
+        list.setAccessibilityLabel("Earlier operation")
+        list.setAccessibilityIdentifier("companion.reviewActivity.operation")
+        for item in items {
+            // Different operations can have identical display names or short IDs.
+            list.menu?.addItem(withTitle: item.title, action: nil, keyEquivalent: "")
+        }
+        list.selectItem(at: 0)
+        alert.accessoryView = list
+        alert.addButton(withTitle: "Cancel")
+        let confirm = alert.addButton(withTitle: "I checked the printer")
+        confirm.keyEquivalent = ""
+        guard await alert.beginSheetModal(for: window) == .alertSecondButtonReturn,
+              items.indices.contains(list.indexOfSelectedItem) else { return }
+        let accepted = await flow.acknowledgeDetached(items[list.indexOfSelectedItem])
+        guard window.isVisible else { return }
+        let result = NSAlert()
+        result.messageText = accepted ? "Warning cleared" : "Couldn’t confirm the check"
+        result.informativeText = accepted
+            ? "The original result stays in history. No print or file was sent again."
+            : "Check the current printer status in Companion. The operation may have changed."
+        _ = await result.beginSheetModal(for: window)
+    }
+
+    private func disablePrinting() async {
+        guard let window, window.attachedSheet == nil else { return }
+        let result = NSAlert()
+        do {
+            let grants = try flow.printingGrants()
+            if grants.isEmpty {
+                result.messageText = "No additional printers enabled"
+                result.informativeText = "Use Add printer to enable printing and files for another printer."
+            } else {
+                let confirm = NSAlert()
+                confirm.messageText = "Disable printing and files?"
+                confirm.informativeText = "All devices will lose access to printing and files through this Mac for the selected printer. Your main printer and pairings stay saved."
+                let list = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 318, height: 30), pullsDown: false)
+                list.setAccessibilityLabel("Additional printer")
+                list.setAccessibilityIdentifier("companion.disablePrinting.printer")
+                for grant in grants { list.addItem(withTitle: grant.printer.name + " · " + grant.printer.host) }
+                confirm.accessoryView = list
+                confirm.addButton(withTitle: "Cancel")
+                let disable = confirm.addButton(withTitle: "Disable")
+                disable.hasDestructiveAction = true
+                disable.keyEquivalent = ""
+                guard await confirm.beginSheetModal(for: window) == .alertSecondButtonReturn,
+                      grants.indices.contains(list.indexOfSelectedItem) else { return }
+                try await flow.disablePrinting(grants[list.indexOfSelectedItem])
+                result.messageText = "Printing and files disabled"
+                result.informativeText = "The printer stays in Slicer. Local printing and your other printers are unchanged."
+            }
+        } catch {
+            result.messageText = "Couldn’t disable printing and files"
+            result.informativeText = "Check the printer list and try again."
+        }
+        if window.isVisible { _ = await result.beginSheetModal(for: window) }
+    }
+
     static func signOutConfirmation() -> NSAlert {
         let alert = NSAlert()
         alert.messageText = CompanionWords.signOutTitle; alert.informativeText = CompanionWords.signOutMessage
@@ -804,6 +966,7 @@ import Foundation
         }
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(checkForUpdates) { return flow.updates != nil && window?.attachedSheet == nil }
         if item.action == #selector(signOutAll) { if case .ready = flow.screen { return true }; return false }
         return true
     }
@@ -814,7 +977,9 @@ import Foundation
         let about = NSMenuItem(title: "About \(CompanionWords.appName)", action: #selector(about), keyEquivalent: ""); about.target = self
         let signOut = NSMenuItem(title: CompanionWords.signOutMenu, action: #selector(signOutAll), keyEquivalent: ""); signOut.target = self
         let quit = NSMenuItem(title: "Quit \(CompanionWords.appName)", action: #selector(quit), keyEquivalent: "q"); quit.target = self
-        appMenu.addItem(about); appMenu.addItem(.separator()); appMenu.addItem(signOut); appMenu.addItem(.separator()); appMenu.addItem(quit)
+        let updates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updates.target = self
+        appMenu.addItem(about); appMenu.addItem(updates); appMenu.addItem(.separator()); appMenu.addItem(signOut); appMenu.addItem(.separator()); appMenu.addItem(quit)
         appItem.submenu = appMenu; menu.addItem(appItem)
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Copy", action: NSSelectorFromString("copy:"), keyEquivalent: "c")
@@ -827,5 +992,55 @@ extension NSView {
         if accessibilityIdentifier() == identifier { return self }
         for child in subviews { if let found = child.descendant(identifier) { return found } }
         return nil
+    }
+}
+
+/// An additional printer is selected by its reported identity, never its name
+/// alone. The current main printer is not offered by this sheet.
+@MainActor final class CompanionAdditionalPrinterForm: NSObject {
+    let alert = NSAlert()
+    let list = NSPopUpButton(frame: NSRect(x: 0, y: 104, width: 318, height: 28), pullsDown: false)
+    let serial = NSTextField(frame: NSRect(x: 0, y: 54, width: 318, height: 24))
+    let code = NSSecureTextField(frame: NSRect(x: 0, y: 2, width: 318, height: 24))
+    let members: [CompanionServiceStatus.Fleet.Member]
+
+    var selected: CompanionServiceStatus.Fleet.Member? {
+        members.indices.contains(list.indexOfSelectedItem) ? members[list.indexOfSelectedItem] : nil
+    }
+
+    init(members: [CompanionServiceStatus.Fleet.Member]) {
+        self.members = members
+        super.init()
+        alert.messageText = "Enable printing and files"
+        alert.informativeText = "Use the serial number and LAN access code on this printer. Your main printer and device pairings stay saved."
+        let fields = NSView(frame: NSRect(x: 0, y: 0, width: 318, height: 136))
+        for member in members {
+            list.addItem(withTitle: member.name + " · " + member.host + (member.printFilesEnabled == true ? " · Enabled" : ""))
+        }
+        list.setAccessibilityIdentifier("companion.additional.printer")
+        list.setAccessibilityLabel("Additional printer")
+        list.target = self
+        list.action = #selector(clearFields)
+        fields.addSubview(list)
+        for (field, title, id) in [(serial, "Serial number", "serial"), (code, "LAN access code", "code")] {
+            let label = NSTextField(labelWithString: title)
+            label.frame = NSRect(x: 0, y: field.frame.maxY + 2, width: fields.frame.width, height: 19)
+            fields.addSubview(label)
+            field.setAccessibilityLabel(title)
+            field.setAccessibilityIdentifier("companion.additional." + id)
+            fields.addSubview(field)
+        }
+        alert.accessoryView = fields
+        alert.addButton(withTitle: "Verify and enable")
+        alert.addButton(withTitle: "Cancel")
+        list.nextKeyView = serial
+        serial.nextKeyView = code
+        alert.window.initialFirstResponder = members.count == 1 ? serial : list
+    }
+
+    @objc func clearFields() {
+        serial.stringValue = ""
+        code.stringValue = ""
+        alert.window.makeFirstResponder(serial)
     }
 }

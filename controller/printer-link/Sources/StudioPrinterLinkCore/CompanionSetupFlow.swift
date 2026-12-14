@@ -20,7 +20,7 @@ enum CompanionMobileDevice: String, CaseIterable, Sendable {
     var pairTitle: String { "Pair " + rawValue }
 
     var pairingInstructions: String {
-        let path = self == .ipad ? "Settings → Connection" : "Printer → Set up or Connection"
+        let path = self == .ipad ? "Settings → Connection" : "Printer → Add printer or Connection"
         return "On your " + rawValue + ", open " + path + ".\n" + CompanionWords.awayPath
     }
 }
@@ -50,11 +50,13 @@ struct CompanionCodeScreen: Equatable {
     var device: CompanionMobileDevice? = nil
     var failure: StudioPairingRecord.Reason? = nil
     var computerName: String? = nil
+    var needsOperationReview = false
 
     /// Only a typed, authenticated setup failure can supply printer-specific advice.
     /// An expired or mistyped pairing code says nothing about the printer.
     var recovery: String? {
         guard line == .tryAgain else { return nil }
+        if needsOperationReview { return "Finish or check the earlier print or file transfer before changing the main printer." }
         switch failure {
         case .printerRefused: return "Printer refused access. Check its LAN access code in Polyform Slicer before pairing again."
         case .printerUnreachable: return "This Mac couldn’t reach the printer. Check printer power and the shared network."
@@ -145,6 +147,8 @@ struct CompanionServiceStatus: Equatable, Sendable {
             let name: String
             let host: String
             var state: State
+            /// Missing on main, legacy, and unavailable installations.
+            var printFilesEnabled: Bool? = nil
         }
 
         struct Device: Equatable, Sendable {
@@ -163,6 +167,7 @@ struct CompanionServiceStatus: Equatable, Sendable {
             Fleet(printers: printers.map { printer in
                 var member = printer
                 member.state = .unknown
+                member.printFilesEnabled = nil
                 return member
             }, devices: [], lastKnown: true)
         }
@@ -180,6 +185,7 @@ struct CompanionServiceStatus: Equatable, Sendable {
     var ipad: Mobile = .unavailable
     var iphone: Mobile = .unavailable
     var fleet: Fleet?
+    var recoveries: [CompanionLocalRecovery.Item] = []
 
     /// A class is known only after an authenticated device used this credential
     /// generation. The class chosen on the setup screen is an instruction choice.
@@ -238,12 +244,16 @@ struct CompanionInstalled: Equatable, Sendable {
 @MainActor protocol CompanionSetupEnvironment: AnyObject {
     func placeVerdict() -> CompanionAppLocation.Verdict
     var customerUpdate: CompanionCustomerUpdate? { get }
+    var updates: CompanionUpdates? { get }
     func installedPayloadMatches() async -> Bool
     func legacyCompanionPresent() -> Bool
     func installState() -> CompanionInstallState
     func computerName() -> String
     func hostname() -> String?
     var installer: any CompanionInstalling { get }
+    var additionalPrinter: CompanionAdditionalPrinter? { get }
+    func acknowledgeDetached(_ item: CompanionLocalRecovery.Item) async -> Bool
+    func permitsPromotion(_ printer: CompanionPrinter) async -> Bool
     /// A new relay route (§4.3); the activation's canonical JSON.
     func enroll() async throws -> Data
     /// The pending enrollment secrets go (after they were stored, or when they are given up).
@@ -304,6 +314,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
     private var installed: CompanionInstalled?
     /// M8: the screen asks for pairing (code unreadable, route gone, signed out).
     private var asksToPair = false
+    private var needsOperationReview = false
     private var firstSetup = false
     private var pairingDevice: CompanionMobileDevice?
     private(set) var pairingAnotherDevice = false
@@ -317,6 +328,10 @@ extension StudioPairingServerV3: CompanionPairingServing {}
     private var task: Task<Void, Never>?
     private var updateOffer: (CompanionCustomerUpdate, CompanionCustomerUpdate.Review)?
     private(set) var updatedLocation: URL?
+    var updates: CompanionUpdates? {
+        guard case .ready = screen, !busy, !closed else { return nil }
+        return env.updates
+    }
     var installingUpdate: Bool { screen == .upgrade(.applying) }
 
     func checkUpdateAgain() {
@@ -460,6 +475,75 @@ extension StudioPairingServerV3: CompanionPairingServing {}
         await showReady()
     }
 
+    /// A separate, explicitly requested operation. No installer, relay,
+    /// retarget, device-pairing, or primary-credential change is involved.
+    func enablePrinting(member: CompanionServiceStatus.Fleet.Member, serial: String, code: Data) async throws {
+        typealias Failure = CompanionAdditionalPrinter.Failure
+        guard case let .ready(model) = screen, !busy, !closed, let installed,
+              let storage = env.additionalPrinter, let scope = storage.pairingScope(),
+              CompanionAdditionalPrinter.matches(member, fleet: model.status.fleet),
+              member.host != installed.printer.host else { throw Failure.selection }
+        guard StudioPairingV3.validSerial(serial), serial != installed.printer.serial,
+              StudioPairingV3.sha256Hex(Data(serial.utf8)) == member.id else { throw Failure.serial }
+        guard StudioPairingV3.validAccessCode(code) else { throw Failure.code }
+        busy = true
+        defer { busy = false }
+        let mine = generation
+        let target = CompanionPrinter(name: member.name, host: member.host, serial: serial)
+        switch await env.checkPrinter(host: member.host, serial: serial, code: code) {
+        case .refused: throw Failure.refused
+        case .unreachable: throw Failure.unavailable
+        case .accepted: break
+        }
+        let status = await env.serviceStatus()
+        guard !closed, !Task.isCancelled, mine == generation, env.installState() == .installed(installed),
+              CompanionAdditionalPrinter.matches(member, fleet: status.fleet) else { throw Failure.selection }
+        try storage.save(target, primary: installed.printer, scope: scope) {
+            guard self.env.installState() == .installed(installed) else { return false }
+            switch self.env.saveCode(serial: serial, code: code) {
+            case .created, .unchanged, .replaced: return self.env.codeEquals(serial: serial, code: code)
+            case .invalidInput, .unavailable, .savedButUnreadable: return false
+            }
+        }
+        await showReady()
+    }
+
+    /// Read the desktop record, not just the current mobile roster. A printer
+    /// removed from the app can still be revoked while that device is offline.
+    func printingGrants() throws -> [CompanionAdditionalPrinter.Grant] {
+        guard case .ready = screen, !busy, !closed, let installed,
+              let storage = env.additionalPrinter, let scope = storage.pairingScope(),
+              env.installState() == .installed(installed) else { throw CompanionAdditionalPrinter.Failure.selection }
+        return try storage.grants(primary: installed.printer, scope: scope)
+    }
+
+    func disablePrinting(_ grant: CompanionAdditionalPrinter.Grant) async throws {
+        guard try printingGrants().contains(grant), let installed, let storage = env.additionalPrinter,
+              let scope = storage.pairingScope(), grant.printer.serial != installed.printer.serial else {
+            throw CompanionAdditionalPrinter.Failure.selection
+        }
+        busy = true
+        defer { busy = false }
+        try storage.revoke(grant, primary: installed.printer, scope: scope)
+        // Revocation is committed before retiring the additional credential.
+        // Never touch a printer that has become the primary during this action.
+        if env.installState() == .installed(installed), storage.pairingScope() == scope {
+            env.deleteCode(serial: grant.printer.serial)
+        }
+        await showReady()
+    }
+
+    func acknowledgeDetached(_ item: CompanionLocalRecovery.Item) async -> Bool {
+        guard case .ready(let model) = screen, !busy, !closed, let installed,
+              model.status.recoveries.contains(item), item.valid,
+              env.installState() == .installed(installed) else { return false }
+        busy = true
+        defer { busy = false }
+        let result = await env.acknowledgeDetached(item)
+        await showReady()
+        return result
+    }
+
     func viewConnections() async {
         guard case .done = screen, !closed, !busy, !checkingStatus else { return }
         checkingStatus = true
@@ -574,7 +658,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
             if case let .code(model) = screen, model.line == .claimed { return }
             if screen == .settingUp { return }
             screen = .code(.init(line: shownLine, digits: digits, firstSetup: firstSetup, device: pairingDevice,
-                                 failure: failure, computerName: displayName))
+                                 failure: failure, computerName: displayName, needsOperationReview: needsOperationReview))
         } catch {
             guard mine == generation else { return }
             showNetworkFailure()
@@ -730,6 +814,7 @@ extension StudioPairingServerV3: CompanionPairingServing {}
     }
 
     private func setUp(_ message: StudioPairingHandoffMessage, progress: @escaping @Sendable (StudioPairingRecord.Stage) -> Void) async -> StudioPairingServerV3.Reply {
+        needsOperationReview = false
         guard let printer = message.printer else {
             // "I have no printer; give me yours": only a Mac that is set up and can read its code.
             guard let installed, env.codeReadable(serial: installed.printer.serial) else { note("needs_printer"); return .failed(.needsPrinter) }
@@ -754,6 +839,10 @@ extension StudioPairingServerV3: CompanionPairingServing {}
         // Any change: the printer itself must accept this code first (F2). Nothing is written before.
         progress(.checking)
         if let refusal = await check(target, printer.accessCode) { return refusal }
+        if target.serial != current.serial, !(await env.permitsPromotion(target)) {
+            needsOperationReview = true
+            return .failed(.busy)
+        }
         progress(.saving)
         if !sameCode, let failure = save(target.serial, printer.accessCode) { return failure }
         let moved = CompanionInstalled(printer: target, certificateSHA256: installed.certificateSHA256, app: installed.app)
@@ -901,7 +990,7 @@ enum CompanionWords {
     static let pairHeading = "Set up access away from home"
     static let pairAgain = "Pair your device again"
     static let tryAgain = "Try pairing again"
-    static let awayPath = "Choose Away from home.\nFor a saved printer, choose Set up away access."
+    static let awayPath = "Choose Away from home or Use a printer from Companion.\nFor a saved printer, choose Set up away access."
     static let enterCode = "Select this Mac and enter the six digits."
     static let startingCode = "Getting a pairing code…"
     static let pairing = "Pairing with your device…"
@@ -920,7 +1009,7 @@ enum CompanionWords {
     static let settingUp = "Setting up your printer connection…"
     static let keepOpen = "Keep this window open until setup finishes."
     static let allSet = "Device paired"
-    static let worksEverywhere = "This Mac is ready for access away from home."
+    static let worksEverywhere = "This Mac is online. Check away access in Slicer on another network."
     static let worksAtHome = "You can connect on the same network now."
     static let keepOn = "Keep this Mac awake and online. Leave laptops open and plugged in."
     static let awayLater = "Away from home is unavailable. Check this Mac’s internet connection."
@@ -929,7 +1018,7 @@ enum CompanionWords {
     static let reopenStatus = "To check later, reopen Companion from Applications."
     static let pairADevice = "Pair a device"
     static let printerUpdates = "Printer updates"
-    static let nonLocalService = "Away from home"
+    static let nonLocalService = "Away service"
     static let serviceReady = "Ready"
     static let serviceNotReady = "Not ready"
     static let connectionDetails = "Connection details"
@@ -944,7 +1033,7 @@ enum CompanionWords {
     static let connectMac = "Check this Mac’s internet connection, then try again."
     static let checkService = "No current status. Check again or reopen Companion."
     static let waitingForService = "Waiting for this Mac to confirm access away from home."
-    static let checkStatus = "Check Again"
+    static let checkStatus = "Check connection"
     static let keepAwake = "Keep this Mac awake while plugged in"
     static let finishingUpdate = "Finishing an update…"
     static let updateNeedsAttention = "The update couldn’t finish."

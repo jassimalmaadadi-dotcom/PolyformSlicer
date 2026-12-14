@@ -17,7 +17,7 @@ from .storage import DEFAULT_STORAGE_BUDGET, DEFAULT_FREE_SPACE_RESERVE, Storage
 from .supervisor import SupervisorError, WorkerProcess, WorkerSupervisor
 from .bambu_bridge import BambuBridge, BambuBridgeConfigError, parse_config as parse_bambu_bridge_config
 from .bridge_print import BridgePrintJobs
-from .lan_print import LanPrintError, LanPrintJobs, RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION
+from .lan_print import LanPrintError, LanPrintJobs, RACK_HELPERS
 from .printer_storage import PrinterStorageOperations, PrinterStorageError
 from .printer_link import PrinterLink, PrinterLinkConfigError, launch_config as lan_print_launch_config, parse_config as parse_lan_print_config
 
@@ -161,7 +161,7 @@ def start_lan_print(service, worker):
                      if isinstance(worker.get("expectedPrinterSerial"), str) else None)
 
     def versioned_helper():
-        return link is not None and getattr(link, "snapshot", lambda: {})().get("version") in (RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION)
+        return link is not None and getattr(link, "snapshot", lambda: {})().get("version") in RACK_HELPERS
 
     def a1_version_model():
         if versioned_helper():

@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import ssl
 from pathlib import Path
 import sys
@@ -14,12 +15,32 @@ import threading
 import time
 from controller.fresh_install import KIND, Runtime, read_private, require, digest, qualified_file
 from .service import ControllerService, load_config, KINDS, utc
-from .http_server import ControllerHTTPServer
-from .lan_print import RACK_MODELS
+from .http_server import ControllerHandler, ControllerHTTPServer
+from .lan_print import RACK_MODELS, H2C_PRODUCT, H2C_CODES, H2CProductIdentity
 from .supervised_server import start_lan_print
 from .report_stream import MacReportSubscriber, ReportStreamError
 from .motion_control import _unique
 from .motion_runtime import _text
+
+
+class NativeControllerHandler(ControllerHandler):
+    """Hold through sending the final response byte, including storage downloads."""
+    def guarded(self):
+        # The updater probes the new controller while the admission fence is held.
+        # Device-labeled requests can change pairing history, even on /health.
+        if (self.command == 'GET' and self.path in ('/v1/health', '/v1/status') and self.client_address[0] == '127.0.0.1'
+                and 'X-Polyform-Device-Class' not in self.headers and 'X-Polyform-Mobile-Session' not in self.headers):
+            return self.dispatch()
+        from contextlib import ExitStack
+        from controller.fresh_transaction import update_activity
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(update_activity(self.server.update_private))
+            except (OSError, ValueError):
+                return self.respond(503, {'error': {'code': 'update_busy', 'message': 'Companion is updating. Try again shortly.'}})
+            return self.dispatch()
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = guarded
 
 
 class NativeControllerService(ControllerService):
@@ -29,6 +50,7 @@ class NativeControllerService(ControllerService):
     further_printers_store = None
 
     printer_fleet = None
+    printer_contexts = None
 
     def configure_fleet(self, store, serial, address, name):
         from controller.further_printers import PrinterFleet, primary_member
@@ -44,19 +66,23 @@ class NativeControllerService(ControllerService):
         fleet = self.printer_fleet
         if fleet is None:
             return None
-        state = None
+        state = self.current_printer_state(fleet.primary['id'])
+        try:
+            snapshot = fleet.snapshot(state)
+            return self.printer_contexts.decorate(snapshot) if self.printer_contexts is not None else snapshot
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def current_printer_state(self, key):
         with self.lock:
             sink = getattr(self, '_native_model_sink', None)
             if (sink is not None and not sink.closed and sink.has_current_full and sink.printer is not None and
-                    sink.expected_sha == fleet.primary['id'] and sink.state_receipt is not None):
+                    sink.expected_sha == key and sink.state_receipt is not None):
                 receipt = sink.state_receipt
                 if (0 <= self.clock() - receipt.received_uptime < 30 and
                         0 <= self.wall() - receipt.received_at < 30):
-                    state = sink.printer['state']
-        try:
-            return fleet.snapshot(state)
-        except (OSError, ValueError, TypeError):
-            return None
+                    return sink.printer['state']
+        return 'unknown'
 
     def status(self):
         result = super().status()
@@ -76,12 +102,26 @@ class NativeControllerService(ControllerService):
                 lane, jobs = result.get('lan_print'), self.lan_print
                 if (subscription is not None and lane is not None and jobs is not None and
                         lane.get('printer_serial_sha256') == sink.expected_sha):
+                    if (lane.get('helper') == 'ready' and jobs._feed_review_available(product=True) and
+                            self.lan_feed_identity(sink.expected_sha) == H2CProductIdentity(sink.session, True)):
+                        lane['h2c_product_review'] = 1
+                        lane['h2c_tool_review'] = 1
+                    if (evidence is not None and evidence.get('printer_type') in H2C_CODES
+                            and jobs._feed_review_available(product=True)):
+                        lane['h2c_tool_review'] = 1
                     version_model = jobs._a1_project_model()
                     if version_model is not None:
                         lane['a1_version_printer_type'] = version_model
         fleet = self.fleet_snapshot()
         if fleet is not None:
             result['printer_fleet'] = fleet
+        if self.printer_contexts is not None:
+            result['secondary_printer_activity'] = self.printer_contexts.activity()
+            try:
+                self.printer_contexts.recovery.refresh_mac()
+            except (ValueError, OSError, TypeError):
+                # A damaged local operator request cannot disable ordinary status reads.
+                pass
         return result
 
 
@@ -122,6 +162,91 @@ def a1_version_model(info):
     return None, True
 
 
+def firmware_blocks_print(report):
+    """Same force/repair and in-progress fields as StudioFirmwareUpgradeState."""
+    state = report.get("upgrade_state", {})
+    if type(state) is not dict or any(type(state.get(k, False)) is not bool
+                                      for k in ("force_upgrade", "consistency_request")):
+        return True
+    force = state.get("force_upgrade", False)
+    cfg = report.get("cfg", "")
+    if type(cfg) is str and cfg and re.fullmatch("[0-9A-Fa-f]+", cfg):
+        force = bool(int(cfg[-1], 16) & 4)
+    updating = state.get("dis_state") in (2, "2") or state.get("status") in (
+        "DOWNLOADING", "FLASHING", "UPGRADE_REQUEST", "PRE_FLASH_START", "PRE_FLASH_SUCCESS")
+    return force or state.get("consistency_request", False) or updating
+
+
+def h2c_version(info):
+    """A single authenticated OTA identity. Other modules can describe accessories."""
+    if (type(info) is not dict or info.get('command') != 'get_version' or
+            info.get('result', 'success') != 'success' or type(info.get('module')) is not list):
+        return False
+    names = set()
+    for module in info['module']:
+        if type(module) is not dict or not _text(module.get('name')) or module['name'] in names:
+            return False
+        names.add(module['name'])
+        if module['name'] == 'ota' and module.get('product_name') != H2C_PRODUCT:
+            return False
+        if module['name'] in ('ota', 'esp32') and (
+                module.get('project_name') in (*A1_MODELS, *RACK_MODELS)
+                or module.get('product_name', '') not in ('', H2C_PRODUCT)):
+            return False
+    return 'ota' in names
+
+
+def h2c_topology(report):
+    """Use only one complete report, never a merged inventory or inferred variant."""
+    def integer(value):
+        if type(value) is str and re.fullmatch('[0-9]{1,19}', value):
+            value = int(value)
+        if type(value) is not int or not 0 <= value < 2**63:
+            raise ValueError()
+        return value
+    try:
+        if ('printer_type' in report or report.get('command') != 'push_status' or 'result' in report
+                or type(report.get('msg')) is not int or report['msg'] != 0 or not _text(report['gcode_state'])
+                or not re.fullmatch('[0-9a-fA-F]{16}', report['fun']) or not int(report['fun'], 16) & (1 << 60)):
+            return False
+        device = report['device']
+        if 'holder' in device:
+            holder = device['holder']
+            if type(holder) is not dict or ('stat' in holder and integer(holder['stat']) != 0):
+                return False
+            # DevNozzleRack V1: info2 bits 1...4 identify the rack (AB = 0).
+            # Only older AB reports use the calibration flag alone.
+            if 'info2' in holder:
+                if integer(holder['info2']) & 30 != 0:
+                    return False
+            elif type(holder.get('info')) is not int or holder['info'] not in (0, 1):
+                return False
+        extruder = device['extruder']
+        if (integer(extruder['state']) & 15 != 2 or type(extruder['info']) is not list or
+                len(extruder['info']) != 2 or {integer(item['id']) for item in extruder['info']} != {0, 1}):
+            return False
+        nozzles = device['nozzle']['info']
+        if type(nozzles) is not list or not 1 <= len(nozzles) <= 18:
+            return False
+        seen, installed = set(), False
+        for nozzle in nozzles:
+            position = integer(nozzle['id'])
+            if (position in seen or position not in (0, 1) and not 16 <= position <= 31
+                    or not _text(nozzle['type']) or type(nozzle['diameter']) is bool):
+                return False
+            seen.add(position)
+            diameter = float(nozzle['diameter'])
+            if diameter == 0 and nozzle['type'] == 'N/A':
+                continue
+            if not 0.1 <= diameter <= 1 or nozzle['type'] == 'N/A':
+                return False
+            integer(nozzle['stat'])
+            installed = True
+        return installed
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 class NativeReportSink:
     """Authenticated status only. Never fabricates freshness from rereads."""
     def __init__(self, service, serial, session, expected_sha, camera=None, notifications=None):
@@ -129,7 +254,7 @@ class NativeReportSink:
         self.last_sequence = -1
         self.closed = False
         self.printer = None
-        self.state_receipt = None
+        self.state_receipt = self.terminal_receipt = None
         self.camera = camera
         self.notifications = notifications
         self.model_evidence = None
@@ -140,6 +265,9 @@ class NativeReportSink:
         self.a1_version_product = None
         self.a1_product_changed = False
         self.a1_identity_conflict = False
+        self.firmware = {}
+        self.h2c_claimed = self.h2c_conflict = False
+        self.h2c_version_receipt = self.h2c_full_receipt = None
         self.has_current_full = False
         self.rack_identity = None
         self.rack_last_reported_model = None
@@ -185,6 +313,16 @@ class NativeReportSink:
                                  'capabilities':{key:False for key in KINDS},'printer':printer}
             self.printer=printer
             self.state_receipt = receipt
+            if state not in ('idle', 'finished', 'failed'):
+                self.terminal_receipt = None
+            elif report.get('msg') == 0:
+                self.terminal_receipt = receipt
+        if self.terminal_receipt is receipt and 0 <= self.service.clock() - receipt.received_uptime < 30:
+            inherited = getattr(getattr(self.service, 'printer_contexts', None), 'promoted', None)
+            secondary = inherited or (self.service if getattr(self.service, 'printer_parent', None) is not None else None)
+            ledger = getattr(secondary, 'lan_print', None)
+            if ledger is not None and ledger.printer_serial_sha256 == self.expected_sha and ledger.secondary:
+                ledger.observe_secondary_terminal(receipt.received_at)
         if self.notifications is not None:
             self.notifications.receive_shared_report(raw, receipt)
     def _observe_model(self, value, receipt):
@@ -202,6 +340,7 @@ class NativeReportSink:
             if not _text(product): product = None
             with self.service.lock:
                 if self.closed or getattr(self.service, '_native_model_sink', None) is not self: return
+                self._observe_h2c(info, report, receipt)
                 self._observe_rack_identity(report, model, product, receipt)
                 if model is None and product is None and not claims_a1: return
                 restrictions = getattr(self.service, '_unqualified_model_serials', set())
@@ -227,6 +366,60 @@ class NativeReportSink:
                     '_received_at': receipt.received_at, '_received_uptime': receipt.received_uptime}
         except (ValueError, TypeError, OverflowError, AttributeError):
             with self.service.lock: self.model_evidence = None
+
+    def _observe_h2c(self, info, report, receipt):
+        if type(info) is dict and info.get('command') == 'get_version':
+            modules = info.get('module')
+            if type(modules) is list and any(type(m) is dict and m.get('name') == 'ota'
+                                              and m.get('product_name') == H2C_PRODUCT for m in modules):
+                self.h2c_claimed = True
+            if h2c_version(info):
+                self.h2c_version_receipt = receipt
+            else:
+                self.h2c_version_receipt = None
+                # A failed read is not a contradictory identity. A real
+                # conflicting product/code remains blocked until reconnect.
+                if info.get("result", "success") == "success":
+                    self.h2c_conflict = True
+        if type(report) is not dict or report.get('command') != 'push_status':
+            return
+        if type(report.get('msg', 0)) is int and report.get('msg', 0) == 0 and 'result' not in report:
+            self.firmware = {}
+        if 'cfg' in report:
+            self.firmware['cfg'] = report['cfg']
+        if 'upgrade_state' in report:
+            state = report['upgrade_state']
+            if type(state) is dict and type(self.firmware.get('upgrade_state')) is dict:
+                state = {**self.firmware['upgrade_state'], **state}
+            self.firmware['upgrade_state'] = state
+        if 'printer_type' in report and report['printer_type'] not in H2C_CODES:
+            self.h2c_conflict = True
+        if type(report.get('msg')) is int and report['msg'] == 0 and 'result' not in report:
+            self.h2c_full_receipt = receipt if h2c_topology(report) else None
+        elif (type(report.get('msg')) is not int or report['msg'] != 1 or 'result' in report or
+              any(k in report for k in ('printer_type', 'ams', 'fun', 'vt_tray', 'vir_slot', 'nozzle_diameter',
+                                         'nozzle_type', 'flag3')) or type(report.get('device', {})) is not dict or
+              any(k in report.get('device', {}) for k in ('holder', 'extruder', 'nozzle'))):
+            self.h2c_full_receipt = None
+
+    def h2c_requires_product_review(self):
+        return self.h2c_claimed and (self.h2c_conflict or self.explicit_model_code not in H2C_CODES)
+
+    def firmware_blocks_print(self):
+        return firmware_blocks_print(self.firmware)
+
+    def h2c_product_eligible(self):
+        if (self.closed or self.h2c_conflict or self.firmware_blocks_print() or self.explicit_model_code is not None or
+                self.rack_conflict or self.a1_version_claimed or self.a1_identity_conflict or
+                self.a1_product_changed or self.a1_version_product != H2C_PRODUCT or
+                self.service._native_model_sink is not self or self.model_evidence is None or
+                self.model_evidence.get('product_name') != H2C_PRODUCT or
+                self.model_evidence.get('printer_type') is not None):
+            return False
+        return all(r is not None and r.session_id == self.session and r.serial_sha256 == self.expected_sha
+                   and 0 <= self.service.clock() - r.received_uptime <= 30
+                   and 0 <= self.service.wall() - r.received_at <= 30
+                   for r in (self.h2c_version_receipt, self.h2c_full_receipt))
 
     def _observe_a1_identity(self, model, product, a1_code, claims_a1):
         if claims_a1:
@@ -401,6 +594,28 @@ def admitted_manifest(path, runtime_factory=Runtime):
     return value,config,worker
 
 
+def start_printer_contexts(service, private, worker):
+    from .printer_contexts import PrinterContexts, mac_reader
+
+    def attach(stack, child, selected):
+        config = dict(worker, expectedPrinterSerial=selected['serial'],
+                      reports=dict(worker['reports'], host=selected['host']))
+        jobs, link = start_lan_print(child, config)
+        stack.callback(jobs.close)
+        stack.callback(child.printer_storage.close)
+        if link is None:
+            raise ValueError('printer_link_unavailable')
+        stack.callback(link.shutdown)
+        reports = NativeReports(child, config)
+        stack.callback(reports.close)
+        reports.start()
+
+    roster = service.printer_fleet
+    contexts = PrinterContexts(service, mac_reader(private, roster.store, roster.primary), attach)
+    contexts.recovery.private = private
+    return contexts
+
+
 def start_native_notifications(service, private, expected_serial):
     from .notification_runtime import prepare_native_notification_runtime
     runtime = None
@@ -444,8 +659,11 @@ def main():
         service.configure_fleet(further_printers.FileStore(service.further_printers_path, gateway_scope),
                                worker['expectedPrinterSerial'], worker['reports']['host'], name)
         jobs,link=start_lan_print(service,worker)
+        start_printer_contexts(service, args.manifest.parent, worker)
         start_native_notifications(service, args.manifest.parent, worker['expectedPrinterSerial'])
         server=ControllerHTTPServer((manifest['bind'],manifest['port']),service,config['bearer_token'],manifest['cert'],manifest['key'])
+        server.update_private = args.manifest.parent
+        server.RequestHandlerClass = NativeControllerHandler
         # No camera is offered from the Mac: its helper has no camera modes. The iPad's own
         # camera reaches the printer's camera port through this Mac's paired link when away,
         # and directly at home. Offering one here would make the iPad choose a route that
@@ -459,6 +677,7 @@ def main():
         print('native_companion_startup_failed',file=sys.stderr);return 1
     finally:
         if server is not None:server.server_close()
+        if service is not None and service.printer_contexts is not None:service.printer_contexts.close()
         if reports is not None:reports.close()
         if camera is not None:camera.close()
         if link is not None:link.shutdown()

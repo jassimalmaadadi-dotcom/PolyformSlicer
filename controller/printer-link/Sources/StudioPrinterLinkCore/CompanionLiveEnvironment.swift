@@ -31,6 +31,15 @@ import SystemConfiguration
         CompanionAppLocation.check(bundle: Bundle.main.bundleURL, home: home, installedApp: privateJSON("installation.json")?["app"] as? String)
     }
 
+    var updates: CompanionUpdates? {
+        guard FreshCompanionSetup.available, placeVerdict() == .ok,
+              privateJSON("installation.json")?["app"] as? String == Bundle.main.bundleURL.path,
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return nil }
+        return CompanionUpdates(build: build) { arguments in
+            try await FreshCompanionSetup.runInstaller(arguments, request: Data(), seconds: nil)
+        }
+    }
+
     var customerUpdate: CompanionCustomerUpdate? {
         guard FreshCompanionSetup.available, placeVerdict() == .anotherCopy,
               let path = privateJSON("installation.json")?["app"] as? String,
@@ -175,6 +184,7 @@ import SystemConfiguration
         }
         var status = Self.serviceStatus(controller: controller, connector: connector, now: now())
         if let scope {
+            status.recoveries = recovery(response: controller, scope: scope)?.operations ?? []
             let record = privateJSON("further-printers.json")
             if record?["scope"] as? String == scope, Self.finiteNumber(record?["schema_version"]) == 3 {
                 status.pairedDevices.formUnion(Self.deviceClasses(record?["paired_devices"]) ?? [])
@@ -204,6 +214,35 @@ import SystemConfiguration
             lastFleet = nil
         }
         return status
+    }
+
+    private func recovery(response: [String: Any]?, scope: String) -> CompanionLocalRecovery? {
+        guard response?["ok"] as? Bool == true, let session = response?["session_id"] as? String,
+              scope == pairingScope() else { return nil }
+        return CompanionLocalRecovery.read(directory: privateDirectory, scope: scope, session: session, now: now())
+    }
+
+    func permitsPromotion(_ printer: CompanionPrinter) async -> Bool {
+        let digest = StudioPairingV3.sha256Hex(Data(printer.serial.utf8))
+        let directory = root.appendingPathComponent("state/printer-" + digest)
+        var info = stat()
+        if lstat(directory.path, &info) != 0 { return errno == ENOENT }
+        guard info.st_mode & S_IFMT == S_IFDIR, let scope = pairingScope(),
+              let snapshot = recovery(response: await controllerProbe(path: "/v1/status"), scope: scope) else { return false }
+        return !snapshot.pending_blocked_printers.contains(digest)
+    }
+
+    func acknowledgeDetached(_ item: CompanionLocalRecovery.Item) async -> Bool {
+        guard let scope = pairingScope(),
+              let before = recovery(response: await controllerProbe(path: "/v1/status"), scope: scope),
+              before.operations.contains(item), !Task.isCancelled else { return false }
+        do { try before.submitChecked(item, in: privateDirectory) } catch { return false }
+        guard let after = recovery(response: await controllerProbe(path: "/v1/status"), scope: scope) else { return false }
+        return after.confirms(item, after: before)
+    }
+
+    var additionalPrinter: CompanionAdditionalPrinter? {
+        CompanionAdditionalPrinter(directory: privateDirectory, pairingScope: { [weak self] in self?.pairingScope() })
     }
 
     private func pairingScope() -> String? {
@@ -305,8 +344,14 @@ import SystemConfiguration
                   let name = printer["name"] as? String, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   name.rangeOfCharacter(from: .controlCharacters) == nil,
                   !id.isEmpty, !host.isEmpty, ids.insert(id).inserted else { continue }
+            // Require native JSON booleans to advertise additional-printer support.
+            let primary = printer["primary"] as? NSNumber
+            let enabled = printer["print_files_enabled"] as? NSNumber
+            let additional = primary.map { CFGetTypeID($0) == CFBooleanGetTypeID() && !$0.boolValue } == true
+            let printFiles = enabled.flatMap { additional && CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil }
             members.append(.init(id: id, name: name, host: host,
-                                 state: .init(rawValue: printer["state"] as? String ?? "") ?? .unknown))
+                                 state: .init(rawValue: printer["state"] as? String ?? "") ?? .unknown,
+                                 printFilesEnabled: printFiles))
         }
 
         var sessions = Set<UUID>()

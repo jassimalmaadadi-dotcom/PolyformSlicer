@@ -90,6 +90,14 @@ final class FlowGate: @unchecked Sendable {
     var routeGoneInHealth = false
     var readable = true
     var savedCodes: [String: Data] = [:]
+    var additionalPrinter: CompanionAdditionalPrinter?
+    var promotionAllowed = true
+    var checkedItems: [CompanionLocalRecovery.Item] = []
+    func permitsPromotion(_ printer: CompanionPrinter) async -> Bool { promotionAllowed }
+    func acknowledgeDetached(_ item: CompanionLocalRecovery.Item) async -> Bool {
+        checkedItems.append(item)
+        return true
+    }
     var saveResult: SaveOutcome?
     var check = CompanionPrinterCheck.Result.accepted
     var healthy = true
@@ -856,7 +864,7 @@ final class FlowGate: @unchecked Sendable {
         XCTAssertEqual((window.contentView?.descendant("companion.localAccess") as? NSTextField)?.stringValue, "Receiving")
         XCTAssertEqual((window.contentView?.descendant("companion.nonLocalAccess") as? NSTextField)?.stringValue, "Ready")
         let ready = try XCTUnwrap(window.contentView?.descendant("companion.nonLocalAccess") as? NSTextField)
-        XCTAssertEqual(ready.accessibilityLabel(), "Away from home")
+        XCTAssertEqual(ready.accessibilityLabel(), "Away service")
         env.status.ipad = .connected
         owner.refreshVisibleStatus()
         await settle(flow) { if case let .ready(model) = flow.screen { return model.status.ipad == .connected }; return false }
@@ -989,7 +997,7 @@ final class FlowGate: @unchecked Sendable {
                 XCTAssertFalse(path.contains("Pair a computer"))
                 XCTAssertFalse(path.contains("Same network"))
                 if device == .ipad { XCTAssertTrue(path.contains("Settings → Connection")) }
-                if device == .iphone { XCTAssertTrue(path.contains("Printer → Set up or Connection")) }
+                if device == .iphone { XCTAssertTrue(path.contains("Printer → Add printer or Connection")) }
                 let instructions = try copy("codeInstructions")
                 XCTAssertTrue(instructions.contains("Select this Mac and enter the six digits"))
                 XCTAssertEqual(instructions.contains("8-character access code"), firstSetup)
@@ -1220,6 +1228,22 @@ final class FlowGate: @unchecked Sendable {
         // printer: null on a set-up Mac gives its printer (second-iPad shortcut).
         let third = await ready.servers[0].handoff(.init(printer: nil, confirmsSwitch: false))
         guard case .setup = third else { return XCTFail("\(third)") }
+    }
+
+    func testPendingSecondaryBlocksPromotionBeforeSavingOrReplacingCredentials() async throws {
+        let env = FakeFlowEnvironment()
+        env.state = installed
+        env.savedCodes[printer.serial] = Data(Self.secret.utf8)
+        env.promotionAllowed = false
+        let flow = await make(env)
+        flow.pairADevice()
+        await settle(flow) { digits(flow) != nil }
+        let reply = await env.servers[0].handoff(try handoff("SYNTHETIC67890", host: "192.168.1.40", confirms: true))
+        guard case .failed(.busy) = reply else { return XCTFail("An unresolved secondary may not become primary") }
+        XCTAssertEqual(env.savedCodes, [printer.serial: Data(Self.secret.utf8)])
+        XCTAssertTrue(env.fakeInstaller.calls.isEmpty)
+        XCTAssertFalse(env.events.contains("export"))
+        XCTAssertEqual(env.state, installed)
     }
 
     func testReadyMacSamePrinterNewCodeNewHostAndSwitch() async throws {

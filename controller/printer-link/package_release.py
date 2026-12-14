@@ -46,6 +46,9 @@ def main():
         filename = mac_distribution_name(info)
     except ValueError as error:
         parser.error(str(error))
+    for module in ("fresh_update.py", "mac_update.py", "update_feed.py", "update_trust.py"):
+        if not (ROOT / "controller" / module).is_file():
+            parser.error(f"Missing automatic update module {module}")
     bundle_id = info["CFBundleIdentifier"]
     output.mkdir(mode=0o700, exist_ok=False)
     built = stage(args.app.resolve(), args.python_payload.resolve(), ROOT, output / "staged",

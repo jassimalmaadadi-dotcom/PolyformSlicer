@@ -194,6 +194,36 @@ class LedgerTests(LedgerFixture, unittest.TestCase):
         self.assertFalse(self.jobs.submit(body)[1])
         self.assertEqual(self.link.commands("send"), [])
 
+    def test_product_only_review_cannot_downgrade_or_survive_monitor_replacement(self):
+        version = lp.FEED_REVIEW_HELPER_VERSION
+        identity = lp.H2CProductIdentity(SESSION, True)
+        self.link.snapshot = lambda: {"version": version}
+        self.jobs = self.make(printer_serial_sha256=SHA, feed_identity=lambda: identity)
+        body = self.reviewed_request()
+        review = body["feed_review"]
+        del review["printer_type"]
+        review.update(schema_version=2, product_name=lp.H2C_PRODUCT, nozzle_mapping=[0])
+        review["tools"][0].update(nozzle_type="HS01", actual_id=0)
+        body["mapping"]["nozzle_mapping"] = [0]
+        self.assertCode("feed_review_changed", lambda: self.jobs.submit(body))
+        version = "studio-printer-link-1.0.6-h2c-product"
+        self.assertCode("feed_review_changed", lambda: self.jobs.submit(body))
+        self.assertEqual(self.jobs.status()["feed_review"], 1)
+        version = lp.H2C_PRODUCT_HELPER_VERSION
+        for invalid in ({"schema_version": 1}, {"printer_type": None}, {"printer_type": "O1C2"},
+                        {"product_name": "Bambu Lab H2D"}, {"tools": [dict(id=1, diameter_um=400)]}):
+            self.assertCode("invalid_request", lambda: self.jobs.submit(dict(body, feed_review={**review, **invalid})), status=400)
+        self.assertCode("feed_review_changed", lambda: self.jobs.submit(request()))
+        self.assertCode("feed_review_changed", lambda: self.jobs.submit(self.reviewed_request()))
+        identity = lp.H2CProductIdentity(SESSION, False)
+        self.assertCode("feed_review_changed", lambda: self.jobs.submit(body))
+        self.assertEqual(self.link.commands("start"), [])
+        identity = lp.H2CProductIdentity(SESSION, True)
+        self.assertTrue(self.jobs.submit(body)[1])
+        identity = lp.H2CProductIdentity(CONTROLLER, True)
+        self.ready()
+        self.assertEqual(self.link.commands("send"), [])
+
     def rack_request(self, *, model="Bambu Lab H3C"):
         ams, slot, tray = (32, 6, 34) if model.endswith("H3C") else (33, 4, 41)
         return request(

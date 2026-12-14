@@ -5,7 +5,7 @@ import Foundation
 enum StudioPrinterSyncKind: String, Identifiable {
     case printer, filaments
     var id: String { rawValue }
-    var title: String { self == .printer ? "Sync printer information" : "Synchronize filament list from AMS" }
+    var title: String { self == .printer ? "Printer and nozzle settings" : "Use AMS materials and colors" }
 }
 
 struct StudioPrinterSyncSlot: Equatable, Identifiable, Sendable {
@@ -41,6 +41,8 @@ struct StudioPrinterSyncInventory: Equatable {
     /// A reported legacy diameter, never an invented hotend identity, health or flow.
     var legacyNozzleDiameter: Double? = nil
     var legacyNozzleType: String? = nil
+    /// Only qualified H3C/P3C dock and spool pairs, never inferred from holder position.
+    var rackFeeds: [StudioRackInventory.Feed] = []
 }
 
 enum StudioPrinterSyncError: Error, LocalizedError {
@@ -48,16 +50,16 @@ enum StudioPrinterSyncError: Error, LocalizedError {
     case noFilaments, noPrinterPreset, ambiguous(String), incompatible(String)
     var errorDescription: String? {
         switch self {
-        case .needsConnection: return "Connect to the printer in Device before syncing."
+        case .needsConnection: return "Connect in Printers to use the printer’s settings."
         case .waitingForStatus: return "Connected. Waiting for a current printer status report."
-        case .incomplete(let field): return "The printer hasn't reported its \(field) yet. Refresh and try again."
-        case .stale: return "The printer's report is out of date. Refresh before syncing."
-        case .changed: return "The printer changed. Refresh this preview before applying."
-        case .unsupportedModel: return "The connected printer hasn't reported a supported setup. Choose its presets manually for now."
-        case .conflictingModel: return "The connected printer reported conflicting model information. Check the selected printer and refresh its report."
+        case .incomplete(let field): return "The printer hasn't reported its \(field) yet."
+        case .stale: return "Waiting for a current printer report."
+        case .changed: return "The printer changed. Waiting for its current settings."
+        case .unsupportedModel: return "The connected printer hasn’t reported a supported setup yet. Project settings were kept."
+        case .conflictingModel: return "The connected printer reported conflicting model information. Check the selected printer and its connection in Printers."
         case .noFilaments: return "No filaments are loaded in the AMS. Project filaments kept."
-        case .noPrinterPreset: return "No matching preset for the connected printer and nozzle size. Choose another available size or printer preset."
-        case .ambiguous(let value): return "Several presets match \(value). Choose one for this slot."
+        case .noPrinterPreset: return "No compatible preset matches the reported nozzle setup. Project settings were kept."
+        case .ambiguous(let value): return "Several presets match \(value). The project material was kept."
         case .incompatible(let value): return value
         }
     }
@@ -194,11 +196,26 @@ enum StudioPrinterSync {
         StudioFilamentMatcher.trayType(filamentID: slot.filamentID, reported: slot.material, presets: catalog.filaments)
     }
 
+    /// Bambu reports some support trays by the base material (PLA instead
+    /// of PLA-S). Only an exact catalog identity can justify that exception.
+    /// Return a comparison type without altering the physical report.
+    static func verifiedTrayType(of slot: StudioPrinterSyncSlot, catalog: ProfileCatalogState) -> String? {
+        let type = trayType(of: slot, catalog: catalog)
+        guard !type.isEmpty else { return nil }
+        if slot.material.isEmpty || type.caseInsensitiveCompare(slot.material) == .orderedSame { return type }
+        guard !slot.filamentID.isEmpty, type.caseInsensitiveCompare(slot.material + "-S") == .orderedSame,
+              catalog.filaments.contains(where: {
+                  $0.system == true && $0.filamentID == slot.filamentID &&
+                  $0.filamentType.caseInsensitiveCompare(slot.material) == .orderedSame && $0.device["tray_type"] == type
+              }) else { return nil }
+        return type
+    }
+
     static func targetPrinter(inventory: StudioPrinterSyncInventory, diameter: Double, current: ProfileSelection, catalog: ProfileCatalogState) throws -> StudioPreset {
         guard inventory.kind == .printer, diameter.isFinite, diameter > 0 else { throw StudioPrinterSyncError.noPrinterPreset }
         if let selected = catalog.printers.first(where: { $0.name == current.printer }),
            selected.system != true, selected.origin != .project {
-            throw StudioPrinterSyncError.incompatible("Custom printer preset: sync won't replace it. Check its nozzles by hand.")
+            throw StudioPrinterSyncError.incompatible("The current custom printer preset was kept.")
         }
         let matches = catalog.printers.filter { $0.system == true && $0.printerModel == inventory.model &&
             $0.nozzleCount > 0 && $0.nozzleDiameters.count == $0.nozzleCount && $0.nozzleDiameters.allSatisfy { abs($0 - diameter) < 0.0001 } }
@@ -208,7 +225,8 @@ enum StudioPrinterSync {
     }
 
     static func hardware(inventory: StudioPrinterSyncInventory, printer: StudioPreset, current: ProfileSelection,
-                         previous: ProfileCatalogState, choices: ProfileCatalogState) throws -> StudioPrinterSyncProposal {
+                         previous: ProfileCatalogState, choices: ProfileCatalogState,
+                         combiningAMS: Bool = false) throws -> StudioPrinterSyncProposal {
         guard inventory.kind == .printer, printer.printerModel == inventory.model, printer.nozzleCount > 0,
               printer.nozzleCapabilities.count == printer.nozzleCount,
               printer.nozzleDiameters.count == printer.nozzleCount else { throw StudioPrinterSyncError.noPrinterPreset }
@@ -224,6 +242,18 @@ enum StudioPrinterSync {
             counts[0][printer.nozzleCapabilities[0].defaultVolumeType] = 1
             warnings.append("Nozzle size comes from the printer report. Flow uses this printer's preset default.")
         }
+        if !inventory.rackFeeds.isEmpty {
+            guard StudioRackPrinter(model: inventory.model) != nil, printer.nozzleCount == 1,
+                  inventory.nozzles.isEmpty, inventory.legacyNozzleDiameter == nil else {
+                throw StudioPrinterSyncError.incomplete("tool rack")
+            }
+            for feed in inventory.rackFeeds where abs(feed.nozzleDiameter - printer.nozzleDiameters[0]) < 0.0001 {
+                guard printer.nozzleCapabilities[0].flows.contains(where: { $0.value == feed.nozzleFlow }) else {
+                    throw StudioPrinterSyncError.incompatible("This rack reports an unsupported nozzle flow.")
+                }
+                counts[0][feed.nozzleFlow, default: 0] += 1
+            }
+        }
         for nozzle in inventory.nozzles {
             guard let id = nozzle.id, let diameter = nozzle.diameter else { throw StudioPrinterSyncError.incomplete("hotend identities") }
             guard nozzle.isInfoReliable == true, nozzle.conditionName == "Normal" else {
@@ -238,7 +268,7 @@ enum StudioPrinterSync {
             guard abs(diameter - printer.nozzleDiameters[logical]) < 0.0001 else { continue }
             let values: [String: Int] = ["Standard": 0, "High Flow": 1, "TPU High Flow": 3, "E3D High Flow": 5]
             guard let flow = nozzle.flowName.flatMap({ values[$0] }), printer.nozzleCapabilities[logical].flows.contains(where: { $0.value == flow }) else {
-                throw StudioPrinterSyncError.incompatible("A reported hotend has an unsupported flow type. Review the nozzle setup manually.")
+                throw StudioPrinterSyncError.incompatible("A reported hotend has an unsupported flow type. Project settings were kept.")
             }
             counts[logical][flow, default: 0] += 1
         }
@@ -251,7 +281,9 @@ enum StudioPrinterSync {
         }
         proposed = StudioProfileChoice.adaptingRoutes(proposed, previousPrinter: previous.printers.first { $0.name == current.printer },
                                                      printer: printer, choices: choices)
-        try validate(proposed, choices: choices)
+        // A combined sync validates the final palette, not the temporary seed
+        // from a different printer that is about to be replaced.
+        if !combiningAMS { try validate(proposed, choices: choices) }
         let changes = [printer.displayName, printer.nozzleLabel] + proposed.nozzleConfiguration.enumerated().map { index, values in
             let entries = values.map { "\($0.count) \(StudioNozzleFlow.labels[$0.volumeType] ?? "Unknown")" }.joined(separator: ", ")
             return "\(printer.nozzleCount == 1 ? "Nozzle" : index == 0 ? "Left" : "Right"): \(entries)"
@@ -263,11 +295,11 @@ enum StudioPrinterSync {
                           choices: ProfileCatalogState, currentColors: [String]) throws -> StudioPrinterSyncProposal {
         guard inventory.kind == .filaments, !inventory.slots.isEmpty else { throw StudioPrinterSyncError.noFilaments }
         guard choices.printers.first(where: { $0.name == current.printer })?.printerModel == inventory.model else {
-            throw StudioPrinterSyncError.incompatible("Sync printer information first, or choose the connected printer's preset.")
+            throw StudioPrinterSyncError.incompatible("The loaded spools belong to another printer. The project settings were kept.")
         }
         let count = max(current.filaments.count, inventory.slots.count)
         guard current.filamentMapMode != .customNozzles || count == current.filaments.count else {
-            throw StudioPrinterSyncError.incompatible("This project uses individual nozzle groups. Add and assign its extra filaments manually before synchronizing.")
+            throw StudioPrinterSyncError.incompatible("This project uses individual nozzle groups. Those assignments were kept.")
         }
         guard count <= 32, currentColors.count == current.filaments.count,
               currentColors.allSatisfy({ normalizedColor($0) != nil }) else { throw StudioPrinterSyncError.incomplete("project filament colors") }
@@ -276,7 +308,7 @@ enum StudioPrinterSync {
         var changes: [String] = []
         for (index, slot) in inventory.slots.enumerated() {
             guard let name = selected[slot.id], let preset = choices.filaments.first(where: { $0.name == name && $0.compatible }) else {
-                throw StudioPrinterSyncError.incompatible("Choose a compatible slicing preset for \(slot.label) in Sync AMS filaments.")
+                throw StudioPrinterSyncError.incompatible("No compatible preset was found for \(slot.label). The project settings were kept.")
             }
             if index < proposed.filaments.count {
                 proposed.filaments[index] = name; colors[index] = String(slot.color.prefix(7))
@@ -290,7 +322,7 @@ enum StudioPrinterSync {
                     proposed.nozzleConfiguration[slot.logicalExtruder - 1].contains { $0.volumeType == flow.value && $0.count > 0 } &&
                         preset.filamentExtruderVariants.contains(flow.variant)
                 }
-                guard candidates.count == 1 else { throw StudioPrinterSyncError.incompatible("Configure a single compatible flow for new filament \(index + 1) before synchronizing.") }
+                guard candidates.count == 1 else { throw StudioPrinterSyncError.incompatible("Filament \(index + 1) has no unambiguous flow setting. Project settings were kept.") }
                 proposed.filamentVolumeMap.append(candidates[0].value)
             }
             changes.append("\(slot.label) → Filament \(index + 1): \(preset.displayName)")
@@ -307,7 +339,7 @@ enum StudioPrinterSync {
     private static func validate(_ selection: ProfileSelection, choices: ProfileCatalogState) throws {
         guard choices.printers.contains(where: { $0.name == selection.printer }),
               choices.processes.contains(where: { $0.name == selection.process && $0.compatible }) else {
-            throw StudioPrinterSyncError.incompatible("Choose a compatible process profile before synchronizing.")
+            throw StudioPrinterSyncError.incompatible("No compatible process profile is available. Project settings were kept.")
         }
         if let issue = StudioProfileChoice.nozzleIssue(selection, printer: choices.printers.first { $0.name == selection.printer }) {
             throw StudioPrinterSyncError.incompatible(issue)
@@ -1042,4 +1074,246 @@ struct StudioPrinterSyncObservation: Equatable {
     let nozzleReceipt: StudioH2CObservationReceipt?
     let amsReceipt: StudioH2CObservationReceipt?
     var usesVersionIdentity = false
+}
+
+extension StudioPrinterSync {
+    private struct LoadedMaterial {
+        let slot: StudioPrinterSyncSlot
+        let preset: StudioPreset
+        let rgb: String
+        let flow: Int
+    }
+
+    /// A single, fully validated project edit. The stable keys for paint are
+    /// project row numbers. AMS order is meaningful only for an untouched plate.
+    static func automaticDraft(inputs: StudioPrinterSyncAction.AutomaticInventory, printer: StudioPreset,
+                               current: ProfileSelection, colors: [String], previous: ProfileCatalogState,
+                               choices: ProfileCatalogState, untouched: Bool,
+                               origin: StudioPrinterSyncAction.AutomaticOrigin?,
+                               explicit: [Int: StudioPrinterSyncSlot] = [:], usedRows: Set<Int>? = nil,
+                               remainingBySlotID: [String: Int] = [:], restoring: Bool = false) throws -> StudioPrinterSyncAction.AutomaticDraft {
+        let hardware = inputs.hardware
+        guard !current.severalSizes, colors.count == current.filaments.count, !colors.isEmpty, colors.count <= 32,
+              colors.allSatisfy({ normalizedColor($0) != nil }) else {
+            throw StudioPrinterSyncError.incompatible("Your custom nozzle sizes or project colors were kept.")
+        }
+        let base = try self.hardware(inventory: hardware, printer: printer, current: current,
+                                     previous: previous, choices: choices, combiningAMS: true)
+        var selection = base.selection
+        if previous.processes.contains(where: { $0.name == current.process && $0.origin == .user }),
+           selection.process != current.process || !choices.processes.contains(where: {
+               $0.name == current.process && $0.origin == .user && $0.compatible
+           }) {
+            throw StudioPrinterSyncError.incompatible("Your saved process isn’t compatible with this printer setup. Its settings were kept.")
+        }
+        // A system preset with a matching alias cannot carry user tuning.
+        // Check before row protection, since hardware() already remaps names.
+        if restoring || current.printer != printer.name {
+            for (index, name) in current.filaments.enumerated() where previous.filaments.contains(where: {
+                $0.name == name && $0.origin == .user
+            }) {
+                guard selection.filaments[index] == name, choices.filaments.contains(where: {
+                    $0.name == name && $0.origin == .user && $0.compatible
+                }) else {
+                    throw StudioPrinterSyncError.incompatible("Your saved filament isn’t compatible with this printer setup. Its settings were kept.")
+                }
+            }
+        }
+        if !current.filamentMapMode.isAutomatic {
+            // Do not erase a hand-authored group or reinterpret its side.
+            guard let old = previous.printers.first(where: { $0.name == current.printer }),
+                  old.printerModel == printer.printerModel else {
+                throw StudioPrinterSyncError.incompatible("The project’s manual grouping belongs to another printer.")
+            }
+        }
+        var draft = StudioPrinterSyncAction.AutomaticDraft(selection: selection, colors: colors)
+        if let origin {
+            draft.protected = origin.protected
+            // The preset browser substitutes machine-specific names. Only
+            // accept a round trip to the exact, previously synced system
+            // material. A changed swatch or custom preset is still an edit.
+            func rematchedSystemMaterial(_ index: Int) -> Bool {
+                guard restoring, origin.slots[index] != nil, current.printer != printer.name,
+                      selection.filaments[index] == origin.filaments[index],
+                      let source = previous.filaments.first(where: { $0.name == current.filaments[index] }),
+                      let target = choices.filaments.first(where: { $0.name == origin.filaments[index] }),
+                      source.origin == .system, target.origin == .system, target.compatible,
+                      !source.filamentID.isEmpty, source.filamentID == target.filamentID else { return false }
+                return !source.alias.isEmpty && source.alias == target.alias
+            }
+            for index in current.filaments.indices {
+                guard origin.colors.indices.contains(index), origin.filaments.indices.contains(index),
+                      origin.colors[index] == colors[index],
+                      origin.filaments[index] == current.filaments[index] || rematchedSystemMaterial(index) else {
+                    draft.protected.insert(index)
+                    continue
+                }
+            }
+        }
+        let slots = inputs.spools?.slots.sorted { ($0.amsID, $0.trayID) < ($1.amsID, $1.trayID) } ?? []
+        if let inventory = inputs.spools {
+            guard inventory.binding == hardware.binding, inventory.model == hardware.model, inventory.kind == .filaments,
+                  Set(slots.map(\.id)).count == slots.count else { throw StudioPrinterSyncError.changed }
+        }
+        let rack = StudioRackPrinter(model: hardware.model)
+        let supported = slots.compactMap { slot -> LoadedMaterial? in
+            let side = slot.logicalExtruder - 1
+            guard printer.nozzleCapabilities.indices.contains(side),
+                  selection.nozzleConfiguration.indices.contains(side),
+                  let rgb = StudioProjectSpoolMatcher.rgb(slot.color) else { return nil }
+            let exact = candidates(for: slot, catalog: choices)
+            guard exact.count <= 1,
+                  let resolved = resolve(slot, catalog: choices),
+                  let type = verifiedTrayType(of: slot, catalog: choices),
+                  resolved.preset.matchTrayType.caseInsensitiveCompare(type) == .orderedSame
+            else { return nil }
+            let capability = printer.nozzleCapabilities[side]
+            let flows = capability.flows.compactMap { flow -> Int? in
+                guard selection.nozzleConfiguration[side].contains(where: { $0.count > 0 && $0.volumeType == flow.value }),
+                      resolved.preset.filamentExtruderVariants.contains(flow.variant) else { return nil }
+                return flow.value
+            }
+            let flow: Int
+            if rack != nil {
+                guard let feed = hardware.rackFeeds.first(where: { $0.spool == slot }),
+                      abs(feed.nozzleDiameter - printer.nozzleDiameters[side]) < 0.0001,
+                      flows.contains(feed.nozzleFlow) else { return nil }
+                flow = feed.nozzleFlow
+            } else {
+                guard let first = flows.first, flows.count == 1 || flows.contains(capability.defaultVolumeType) else { return nil }
+                flow = flows.contains(capability.defaultVolumeType) ? capability.defaultVolumeType : first
+            }
+            return LoadedMaterial(slot: slot, preset: resolved.preset, rgb: rgb, flow: flow)
+        }
+        func compatible(_ row: Int, _ item: LoadedMaterial) -> Bool {
+            guard let material = previous.filaments.first(where: { $0.name == current.filaments[row] }),
+                  !material.matchTrayType.isEmpty,
+                  material.matchTrayType.caseInsensitiveCompare(item.preset.matchTrayType) == .orderedSame else { return false }
+            // A saved custom material can carry its own tuning. Keep the row
+            // and offer the spool separately when the ID or flow doesn't fit.
+            if material.origin == .user && selection.filaments[row] == material.name {
+                let sameSetting = !material.settingID.isEmpty && material.settingID == item.slot.presetID
+                let hasBothClasses = !material.filamentID.isEmpty && !item.slot.filamentID.isEmpty
+                guard hasBothClasses ? material.filamentID == item.slot.filamentID : sameSetting,
+                      let variant = printer.nozzleCapabilities[item.slot.logicalExtruder - 1].flows.first(where: { $0.value == item.flow }),
+                      material.filamentExtruderVariants.contains(variant.variant) else { return false }
+            }
+            if !current.filamentMapMode.isAutomatic {
+                guard current.filamentMap.indices.contains(row), current.filamentMap[row] == item.slot.logicalExtruder,
+                      current.filamentVolumeMap.indices.contains(row), current.filamentVolumeMap[row] == item.flow else { return false }
+            }
+            return true
+        }
+        var reserved = Set<String>()
+        func bind(_ item: LoadedMaterial, at row: Int) {
+            let slot = item.slot
+            if row == selection.filaments.count {
+                selection.filaments.append(item.preset.name)
+                selection.filamentMap.append(slot.logicalExtruder)
+                selection.filamentVolumeMap.append(item.flow)
+                draft.colors.append(item.rgb)
+            } else {
+                let prior = previous.filaments.first { $0.name == current.filaments[row] }
+                // Keep compatible user and embedded presets. A matching tray
+                // type alone does not license discarding local material tuning.
+                if untouched || prior?.origin == .system { selection.filaments[row] = item.preset.name }
+                if !StudioProjectSpoolMatcher.coloursMatch(draft.colors[row], item.rgb) {
+                    draft.colors[row] = item.rgb
+                }
+                if selection.filamentMapMode.isAutomatic {
+                    selection.filamentMap[row] = slot.logicalExtruder
+                    selection.filamentVolumeMap[row] = item.flow
+                }
+            }
+            draft.slots[row] = slot
+            reserved.insert(slot.id)
+        }
+        guard selection.filamentMap.count == current.filaments.count,
+              selection.filamentVolumeMap.count == current.filaments.count else {
+            throw StudioPrinterSyncError.incomplete("filament routing")
+        }
+        if untouched && current.filamentMapMode.isAutomatic && !supported.isEmpty {
+            // Bambu Sidebar::run_sync_dialog uses direct overwrite on an empty
+            // plate. Rebuild all parallel rows, including on a shorter refill.
+            selection.filaments.removeAll()
+            selection.filamentMap.removeAll()
+            selection.filamentVolumeMap.removeAll()
+            selection.filamentNozzleMap = [1]
+            draft.colors.removeAll()
+            draft.protected.removeAll()
+            for (row, item) in supported.prefix(32).enumerated() { bind(item, at: row) }
+        } else {
+            // A spare palette row, including an old automatic binding, must
+            // never claim the best tray ahead of a printed part or support.
+            let active = current.filaments.indices.filter { usedRows?.contains($0) ?? true }
+            for row in active {
+                if let slot = explicit[row], slots.contains(slot), !reserved.contains(slot.id),
+                   StudioProjectSpoolMatcher.coloursMatch(colors[row], slot.color),
+                   let item = supported.first(where: { $0.slot == slot }), compatible(row, item) {
+                    if draft.protected.contains(row) {
+                        draft.slots[row] = slot
+                        reserved.insert(slot.id)
+                    } else { bind(item, at: row) }
+                } else if draft.protected.contains(row), let address = origin?.slots[row]?.id {
+                    reserved.insert(address)
+                }
+            }
+            // Default populated-project mode in SyncAmsDialog. Rank all
+            // eligible pairs together so an early row cannot take another
+            // material's exact identity, even with identical swatches.
+            let rows = active.filter { draft.slots[$0] == nil && !draft.protected.contains($0) }
+            let sources = rows.map { row -> StudioAMSPairing.Material in
+                let preset = previous.filaments.first { $0.name == current.filaments[row] }
+                // SyncAmsDialog sends the filament class only. Print can
+                // additionally prefer a saved setting ID for a sliced job.
+                return .init(settingID: "", filamentID: preset?.filamentID ?? "", color: colors[row])
+            }
+            let bound = Set(draft.slots.values.map(\.id))
+            let available = supported.filter { !reserved.contains($0.slot.id) || bound.contains($0.slot.id) }
+            let used = Set(available.indices.filter { bound.contains(available[$0].slot.id) })
+            let targets = available.map {
+                StudioAMSPairing.Material(settingID: $0.slot.presetID, filamentID: $0.slot.filamentID, color: $0.slot.color,
+                                         remaining: remainingBySlotID[$0.slot.id])
+            }
+            let assignments = StudioAMSPairing.assign(sources: sources, targets: targets,
+                colorFirst: rack != nil, reuse: rack == nil ? .fallback : .none, alreadyUsed: used) { source, target in
+                compatible(rows[source], available[target])
+            }
+            for source in rows.indices {
+                guard let target = assignments[source] else { continue }
+                bind(available[target], at: rows[source])
+            }
+            // Refill an unused, automatically seeded address only after all
+            // active rows are matched. Repeated refills must not grow the list.
+            if let usedRows, let origin {
+                for row in current.filaments.indices where !usedRows.contains(row) {
+                    guard let old = origin.slots[row], !reserved.contains(old.id) else { continue }
+                    if draft.protected.contains(row) { reserved.insert(old.id); continue }
+                    if let item = supported.first(where: { $0.slot.id == old.id && compatible(row, $0) }) {
+                        bind(item, at: row)
+                    }
+                }
+            }
+            // PresetBundle::sync_ams_list defaults to appending unused
+            // preset/color pairs. Duplicate trays do not grow a mapped palette.
+            // Existing model/paint rows are never merged, even on the same tray.
+            if current.filamentMapMode != .customNozzles {
+                for item in supported where !reserved.contains(item.slot.id) {
+                    if selection.filaments.indices.contains(where: {
+                        selection.filaments[$0] == item.preset.name &&
+                        StudioProjectSpoolMatcher.coloursMatch(draft.colors[$0], item.rgb)
+                    }) {
+                        reserved.insert(item.slot.id)
+                        continue
+                    }
+                    if selection.filaments.count < 32 { bind(item, at: selection.filaments.count) }
+                }
+            }
+        }
+        draft.unmatched = slots.filter { !reserved.contains($0.id) }.count
+        draft.changedColors = draft.colors.indices.filter { !colors.indices.contains($0) || colors[$0] != draft.colors[$0] }
+        draft.selection = selection
+        try validate(selection, choices: choices)
+        return draft
+    }
 }

@@ -64,6 +64,37 @@ final class StudioMQTTTests: XCTestCase {
         XCTAssertTrue(decoder.buffered.isEmpty)
     }
 
+    func testStopPublicationRejectsBufferedReplacementFrame() throws {
+        let replacement = try report(json: ["print": ["command": "push_status", "msg": 0,
+            "gcode_state": "PAUSE", "job_id": "0", "task_id": "41028", "gcode_file": "bracket.gcode"]])
+        let wire = try StudioMQTTCodec.frame(header: replacement.header, body: replacement.body)
+        let now = StudioDeviceStore.TransportReceipt(receivedAt: Date(), receivedUptime: 100)
+        let session = UUID()
+        func permit(_ taskID: String) -> StudioStopPublicationPermit {
+            let task = StudioPrinterTaskIdentity(transportSessionID: session, printerSerialSHA256: String(repeating: "a", count: 64),
+                jobID: nil, taskID: taskID, filename: "bracket.gcode", state: "PAUSE",
+                receivedAt: now.receivedAt, receivedUptime: now.receivedUptime)
+            return StudioStopPublicationPermit(fence: .init(), task: task, serial: serial, sequence: "987",
+                                               requested: now, timeout: 10, clock: { now })
+        }
+        var publications = 0
+        for boundary in 1..<wire.count {
+            var codec = StudioMQTTCodec()
+            let approved = permit("41027")
+            XCTAssertTrue(try codec.append(Data(wire.prefix(boundary))).isEmpty)
+            XCTAssertFalse(codec.buffered.isEmpty)
+            XCTAssertFalse(approved.publish(serial: serial, codec: codec) { publications += 1 })
+            XCTAssertEqual(try codec.append(Data(wire.dropFirst(boundary))), [replacement])
+            XCTAssertTrue(codec.buffered.isEmpty)
+            XCTAssertFalse(approved.publish(serial: serial, codec: codec) { publications += 1 },
+                           "Finishing the frame cannot resurrect the old confirmation.")
+        }
+        XCTAssertEqual(publications, 0)
+        let fresh = permit("41028")
+        XCTAssertTrue(fresh.publish(serial: serial, codec: .init()) { publications += 1 })
+        XCTAssertEqual(publications, 1)
+    }
+
     func testBytewiseMultibyteRemainingLength() throws {
         let packet = try report(json: ["print": ["padding": String(repeating: "x", count: 17000)]])
         let wire = try StudioMQTTCodec.frame(header: packet.header, body: packet.body)

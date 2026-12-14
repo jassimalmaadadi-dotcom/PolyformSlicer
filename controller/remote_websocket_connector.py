@@ -245,6 +245,21 @@ def read_file(path, **options):
     return read_lifecycle_file(path, **options)
 
 
+def guarded_tunnel(private, handler):
+    # File-based Mac host only. Camera, MQTT and direct tunnels can bypass HTTP.
+    from .fresh_transaction import update_activity
+
+    async def guarded(reader, writer):
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(update_activity(private))
+            except (OSError, ValueError):
+                writer.close()
+                return
+            await handler(reader, writer)
+    return guarded
+
+
 async def run(gateway_config, host_config):
     # Reuse the strict owner-only, no-follow, bounded config loader for secrets.
     try:
@@ -284,7 +299,7 @@ async def run(gateway_config, host_config):
         # it exactly as before, so the Mac, the iPad and the relay can be updated
         # on different days. Pairing again always writes a v3 endpoint, and the
         # relay then stops admitting the old route (LEGACY_DISABLED).
-        server = await asyncio.start_server(gateway.handle, '127.0.0.1', 0, limit=MAX_HEADER)
+        server = await asyncio.start_server(guarded_tunnel(private, gateway.handle), '127.0.0.1', 0, limit=MAX_HEADER)
     elif route == '/studio/v3/host':
         if gateway.authorization == host.authorization or gateway.direct_key == host.direct_key:
             raise ValueError('independent_gateway_host_credentials_required')
@@ -295,10 +310,10 @@ async def run(gateway_config, host_config):
         envelope = MacGatewayV3(server_context(private/'controller.pem', private/'controller-key.pem'), gateway)
         async def tls_entry(reader, writer):
             await envelope.serve(StreamPair(reader, writer))
-        server = await asyncio.start_server(tls_entry, '127.0.0.1', 0, limit=MAX_HEADER, backlog=16)
+        server = await asyncio.start_server(guarded_tunnel(private, tls_entry), '127.0.0.1', 0, limit=MAX_HEADER, backlog=16)
     else:
         raise ValueError('remote_pairing_upgrade_required')
-    async with server, await asyncio.start_server(direct_gateway.handle, '127.0.0.1', 0,
+    async with server, await asyncio.start_server(guarded_tunnel(private, direct_gateway.handle), '127.0.0.1', 0,
                                                   limit=MAX_HEADER) as direct_listener:
         port = server.sockets[0].getsockname()[1]
         # Signaling arrives through the relay gateway; tunnels use the direct one.

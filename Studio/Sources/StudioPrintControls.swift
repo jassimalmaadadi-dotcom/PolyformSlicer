@@ -1058,6 +1058,7 @@ struct StudioPrintControlOutcome: Equatable {
     var before: StudioPrintControlReport? = nil
     /// When the report first showed the change.
     var reportedAt: Date? = nil
+    var stopTarget: StudioDeviceStore.StopTarget? = nil
     /// A superseded request used this target too. Matching telemetry cannot
     /// identify which request produced it, even after the local pending expires.
     var hasAmbiguousReport = false
@@ -1097,7 +1098,7 @@ struct StudioPrintControlOutcome: Equatable {
 @MainActor enum StudioPrintControlSender {
     static func send(_ action: StudioPrintControlAction, device: StudioDeviceStore, fallback: StudioPrinterSnapshot,
                      outcome: Binding<StudioPrintControlOutcome?>, replacing: StudioPrintControlAction? = nil,
-                     hasAmbiguousReport: Bool = false, expectedStop: String? = nil, completion: ((Bool) -> Void)? = nil) {
+                     hasAmbiguousReport: Bool = false, expectedStop: StudioDeviceStore.StopTarget? = nil, completion: ((Bool) -> Void)? = nil) {
         let report = StudioPrintControlReport(device.snapshot ?? fallback)
         let id = UUID()
         func fail(_ text: String) {
@@ -1138,7 +1139,8 @@ struct StudioPrintControlOutcome: Equatable {
                 let now = Date()
                 var answered = StudioPrintControlOutcome(id: id, action: expected, phase: .answered(notice: notice, at: now),
                     before: report, hasAmbiguousReport: hasAmbiguousReport)
-                if let latest = device.snapshot { answered.observeReport(StudioPrintControlReport(latest), now: now) }
+                if action == .stop { answered.stopTarget = expectedStop }
+                else if let latest = device.snapshot { answered.observeReport(StudioPrintControlReport(latest), now: now) }
                 outcome.wrappedValue = answered
             } catch {
                 completion?(false)

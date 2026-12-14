@@ -29,7 +29,7 @@ struct StudioAwayAuditSurface: View {
                 .fullScreenCover(isPresented: $fullScreen) {
                     StudioCameraFullScreen(camera: camera, available: true, play: {}, close: { fullScreen = false }, framing: $cameraFraming)
                 }
-            case "sync": StudioPrinterSyncSheet(model: model, device: device, kind: .filaments)
+            case "sync": StudioPrintersDestination(model: model, device: device, controller: auditController)
             case "skip": StudioSkipObjectsSheet(device: device)
             case "drying", "drying-blocked":
                 StudioAMSDryingSheet(device: device, amsID: 0,

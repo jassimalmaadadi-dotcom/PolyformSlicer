@@ -67,7 +67,7 @@ import XCTest
         link.remotePrintStatusIsFresh = true; link.connected = false
         XCTAssertNil(link.remoteMotionReviewForPrinter(printerSHA))
         XCTAssertEqual(StudioRemotePrintText.printerStatus(connected: true, needsAttention: true, printerIdle: true), "Needs attention")
-        XCTAssertEqual(StudioRemotePrintText.printerStatus(connected: true, needsAttention: false, printerIdle: true), "Ready")
+        XCTAssertEqual(StudioRemotePrintText.printerStatus(connected: true, needsAttention: false, printerIdle: true), "Idle")
         XCTAssertEqual(StudioRemotePrintText.printerStatus(connected: false, needsAttention: false, printerIdle: true), "Not connected")
     }
 
@@ -221,6 +221,140 @@ import XCTest
         XCTAssertEqual(link.fake.uploads, 1)
         XCTAssertEqual(link.fake.submits, 0)
         XCTAssertEqual(printer.jobs.last?.state, .failed)
+    }
+
+    func testH2CProductPreflightRequiresOneFreshCompleteDualReport() throws {
+        let epoch = Date(timeIntervalSince1970: 1_800_000_000)
+        let binding = StudioH2CObservationBinding(deviceKey: printerSHA, transportSessionID: UUID(), selectionGeneration: 1, connectionGeneration: 1)
+        let full = StudioH2CObservationReceipt(receivedAt: epoch, receivedUptime: 100)
+        let raw = StudioDeviceUIFixture.sync.replacingOccurrences(of: #""printer_type":"O1C2""#, with: #""fun":"1000000000000000""#)
+        for variant in ["complete", "single", "duplicate", "noRack", "noAMS", "delta", "expired"] {
+            var reducer = StudioPrinterTelemetryReducer()
+            var inventory = StudioH2CObservedInventory(binding: binding)
+            var text = raw
+            if variant == "single" { text = text.replacingOccurrences(of: #""state":2"#, with: #""state":1"#) }
+            if variant == "duplicate" { text = text.replacingOccurrences(of: #"{"id":1}"#, with: #"{"id":0}"#) }
+            if variant == "noRack" { text = text.replacingOccurrences(of: "1000000000000000", with: "0") }
+            if variant == "noAMS" { text = text.replacingOccurrences(of: #""tray_exist_bits":"1""#, with: #""tray_exist_bits":"0""#) }
+            _ = try reducer.consume(Data(text.utf8))
+            try inventory.consume(XCTUnwrap(reducer.latestH2CEvent), receipt: full, binding: binding)
+            if variant == "delta" {
+                _ = try reducer.consume(Data(#"{"print":{"command":"push_status","msg":1,"fun":"1000000000000000"}}"#.utf8))
+                try inventory.consume(XCTUnwrap(reducer.latestH2CEvent), receipt: .init(receivedAt: epoch, receivedUptime: 101), binding: binding)
+            }
+            let now = StudioH2CObservationReceipt(receivedAt: epoch, receivedUptime: variant == "expired" ? 131 : 102)
+            XCTAssertEqual(inventory.verifiesH2CProduct(full: full, now: now), variant == "complete", variant)
+        }
+    }
+
+    func testH2CProductA4ASAFencesProofAndHardwareThroughUpload() async throws {
+        let (root, folder, package) = try fixture(); defer { cleanUp(root, folder) }
+        let reviewed = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1, amsMapping: [3],
+            amsMapping2: [["ams_id": 0, "slot_id": 3]], nozzleMapping: [0], useAMS: true, bedLeveling: 2,
+            flowCalibration: 2, nozzleOffsetCalibration: 0, timelapse: false, printerSerialSHA256: printerSHA,
+            printerModel: "Bambu Lab H2C", feedEvidence: .init(feeds: [
+                .init(index: 0, ams_id: 0, slot_id: 3, physical: 0, material: "ASA", color: "#123456")
+            ], tools: [.init(id: 0, diameter_um: 400, nozzle_type: "HS01", actual_id: 0)]))
+        for variant in ["verified", "old", "noTool", "incomplete", "blank", "noHardware", "subscription", "expired", "codeAppeared", "deviceChanged", "capabilityLost"] {
+            let printer = StudioLANPrinter(storageRoot: root.appendingPathComponent(variant))
+            var lan = StudioControllerLanPrintStatus(enabled: true, helper: "ready", blocking_job_id: nil,
+                blocking_state: nil, active: nil, printer_serial_sha256: printerSHA, feed_review: 1,
+                h2c_product_review: variant == "old" ? nil : 1, h2c_tool_review: variant == "noTool" ? nil : 1)
+            let link = FakeMacLink(lan: lan)
+            link.proofModel = variant == "blank" ? "" : nil
+            link.proofProduct = "Bambu Lab H2C"
+            link.verifiedProduct = variant != "incomplete"
+            var binding: StudioH2CObservationBinding? = variant == "noHardware" ? nil :
+                .init(deviceKey: printerSHA, transportSessionID: UUID(), selectionGeneration: 1, connectionGeneration: 1)
+            link.fake.onUpload = { _, _, _, _ in
+                if variant == "subscription" { link.proofSubscription = UUID() }
+                if variant == "expired" { link.verifiedProduct = false }
+                if variant == "codeAppeared" { link.proofModel = "O1C2" }
+                if variant == "deviceChanged" { binding?.transportSessionID = UUID() }
+                if variant == "capabilityLost" {
+                    lan.h2c_product_review = nil
+                    link.remotePrintStatus = StudioControllerStatus(api_version: 1, controller_id: link.controllerID,
+                        session_id: link.sessionID, worker: .init(connected: true, heartbeat_age_seconds: 0),
+                        capabilities: [:], printer: nil, lan_print: lan)
+                }
+            }
+            defer { link.fake.onUpload = { _, _, _, _ in } }
+            link.fake.onSubmit = { submission in
+                let proof = try XCTUnwrap(try submission.body()["feed_review"] as? [String: Any])
+                XCTAssertEqual(proof["schema_version"] as? Int, 2)
+                XCTAssertNil(proof["printer_type"])
+                XCTAssertEqual(proof["product_name"] as? String, "Bambu Lab H2C")
+                XCTAssertEqual((proof["feeds"] as? [[String: Any]])?.first?["material"] as? String, "ASA")
+                XCTAssertEqual((proof["feeds"] as? [[String: Any]])?.first?["slot_id"] as? Int, 3)
+                XCTAssertEqual(proof["nozzle_mapping"] as? [Int], [0])
+                return StudioLanPrintReceipt(job: self.macJob(submission.jobID, "printing"), created: true)
+            }
+            let refused = ["old", "noTool", "incomplete", "blank", "noHardware"].contains(variant)
+            do {
+                try await printer.startViaMac(reviewed, link: link, h2cProductBinding: { binding })
+                XCTAssertFalse(refused, variant)
+            } catch StudioLANPrintError.otherLedger { XCTAssertTrue(refused, variant) }
+            XCTAssertEqual(link.fake.uploads, refused ? 0 : 1, variant)
+            XCTAssertEqual(link.fake.submits, variant == "verified" ? 1 : 0, variant)
+        }
+    }
+
+    func testH2CReplacementTargetBindsActualNozzleAndFlowBeforeHandoff() async throws {
+        let (root, folder, package) = try fixture(); defer { cleanUp(root, folder) }
+        func nozzle(_ id: Int = 0, _ type: String = "HS01") -> StudioPrinterNozzle {
+            .init(id: id, position: nil, location: nil, diameter: 0.4, type: type, status: 0,
+                  filamentID: nil, color: nil, wear: nil)
+        }
+        let tool = try XCTUnwrap(StudioPrintHotendChoice.h2cTool(wireID: 18, nozzles: [nozzle()], replacementTarget: 18))
+        XCTAssertEqual(tool.actual_id, 0)
+        XCTAssertEqual(tool.id, 18)
+        XCTAssertEqual(tool.nozzle_type, "HS01")
+        XCTAssertNil(StudioPrintHotendChoice.h2cTool(wireID: 18, nozzles: [nozzle(), nozzle(18)], replacementTarget: 18))
+        XCTAssertNil(StudioPrintHotendChoice.h2cTool(wireID: 18, nozzles: [nozzle()], replacementTarget: nil))
+        let reviewed = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1, amsMapping: [3],
+            amsMapping2: [["ams_id": 0, "slot_id": 3]], nozzleMapping: [18], useAMS: true, bedLeveling: 2,
+            flowCalibration: 2, nozzleOffsetCalibration: 0, timelapse: false, printerSerialSHA256: printerSHA,
+            printerModel: "Bambu Lab H2C", feedEvidence: .init(feeds: [
+                .init(index: 0, ams_id: 0, slot_id: 3, physical: 0, material: "ASA", color: "#123456")
+            ], tools: [tool]))
+        for variant in ["ok", "old", "flow", "firmware", "capabilityLost"] {
+            var lan = StudioControllerLanPrintStatus(enabled: true, helper: "ready", blocking_job_id: nil,
+                blocking_state: nil, active: nil, printer_serial_sha256: printerSHA, feed_review: 1,
+                h2c_tool_review: variant == "old" ? nil : 1)
+            let link = FakeMacLink(lan: lan)
+            let printer = StudioLANPrinter(storageRoot: root.appendingPathComponent(variant))
+            var current = nozzle(), firmware = StudioFirmwareUpgradeState()
+            link.fake.onUpload = { _, _, _, _ in
+                if variant == "flow" { current = nozzle(0, "HH01") }
+                if variant == "firmware" { firmware.consistencyRequest = true }
+                if variant == "capabilityLost" {
+                    lan.h2c_tool_review = nil
+                    link.remotePrintStatus = StudioControllerStatus(api_version: 1, controller_id: link.controllerID,
+                        session_id: link.sessionID, worker: .init(connected: true, heartbeat_age_seconds: 0),
+                        capabilities: [:], printer: nil, lan_print: lan)
+                }
+            }
+            defer { link.fake.onUpload = { _, _, _, _ in } }
+            link.fake.onSubmit = { submission in
+                let proof = try XCTUnwrap(try submission.body()["feed_review"] as? [String: Any])
+                let actual = try XCTUnwrap((proof["tools"] as? [[String: Any]])?.first)
+                XCTAssertEqual(actual["actual_id"] as? Int, 0)
+                XCTAssertEqual(actual["id"] as? Int, 18)
+                XCTAssertEqual(actual["nozzle_type"] as? String, "HS01")
+                XCTAssertEqual(proof["schema_version"] as? Int, 1)
+                return StudioLanPrintReceipt(job: self.macJob(submission.jobID, "printing"), created: true)
+            }
+            do {
+                try await printer.startViaMac(reviewed, link: link, reviewProblem: {
+                    if let reason = StudioPrintSheet.firmwareBlock(firmware) { return reason }
+                    return StudioPrintHotendChoice.h2cTool(wireID: 18, nozzles: [current], replacementTarget: 18) == tool
+                        ? nil : "The nozzle changed"
+                })
+                XCTAssertNotEqual(variant, "old")
+            } catch StudioLANPrintError.otherLedger { XCTAssertEqual(variant, "old") }
+            XCTAssertEqual(link.fake.uploads, variant == "old" ? 0 : 1, variant)
+            XCTAssertEqual(link.fake.submits, variant == "ok" ? 1 : 0, variant)
+        }
     }
 
     func testOrdinaryFeedProofRequiresUpdatedHostBeforeUpload() async throws {
@@ -786,6 +920,110 @@ import XCTest
 
     // MARK: Wire: /v1/lan-prints
 
+    func testScopedCompanionWirePinsAllRequestsToRegisteredPrinterAndInstallation() async throws {
+        let submission = submissionFixture(nozzleMapping: nil), recorder = RemotePrintRecorder()
+        let digest = printerSHA, installation = UUID(), subscription = UUID(), id = UUID()
+        let presence = StudioMobilePresence(device: .ipad, session: UUID())
+        let scope = try XCTUnwrap(StudioPrinterScope(digest: digest, controller: submission.controllerID,
+            session: submission.sessionID, installation: installation, presence: presence))
+        for invalid in ["v1/health", "v1/lan-prints/../status", "v1/artifacts", "v1/camera/sessions",
+                        "v1/printer-storage/operations/foreign", "v1/status/extra", "v1/lan-prints/" + id.uuidString + "/content"] {
+            XCTAssertThrowsError(try scope.path(invalid))
+        }
+        let base = try XCTUnwrap(URL(string: "https://fixture.invalid"))
+        let resource = try scope.path("v1/printer-storage/operations/" + id.uuidString.lowercased() + "/content")
+        XCTAssertEqual(base.appendingPathComponent(resource).path,
+                       "/v1/printers/" + digest + "/printer-storage/operations/" + id.uuidString.lowercased() + "/content")
+        for invalid in [digest.uppercased(), digest + "/status", "", "A" + String(digest.dropFirst())] where invalid != digest {
+            XCTAssertNil(StudioPrinterScope(digest: invalid, controller: scope.controller, session: scope.session,
+                                           installation: installation, presence: presence))
+        }
+        let prefix = "/v1/printers/" + digest
+        let rejected = UUID(), absent = UUID()
+        let date = ISO8601DateFormatter().string(from: Date())
+        let statusJSON = """
+            {"api_version":1,"controller_id":"\(scope.controller)","session_id":"\(scope.session)",
+             "worker":{"connected":true,"heartbeat_age_seconds":1},"capabilities":{},
+             "printer":{"id":"second","name":"Fixture","state":"idle","observed_at":"\(date)",
+                "identity":{"schema_version":1,"source":"lan_authenticated_mqtt","serial_sha256":"\(digest)"}},
+             "printer_model_subscription":{"session_id":"\(subscription)","printer_serial_sha256":"\(digest)",
+                "subscribed_at":"\(date)","unqualified_observed":false},
+             "printer_model_evidence":{"session_id":"\(subscription)","printer_serial_sha256":"\(digest)",
+                "printer_type":"O1C2","observed_at":"\(date)"},
+             "lan_print":{"enabled":true,"helper":"ready","blocking_job_id":null,"printer_serial_sha256":"\(digest)","feed_review":1}}
+            """
+        let owner = try client { request in
+            recorder.record(request)
+            let path = request.url?.path ?? ""
+            guard path.hasPrefix(prefix + "/") else {
+                XCTAssertEqual(path, "/v1/status")
+                XCTAssertNil(request.value(forHTTPHeaderField: "X-Polyform-Installation-ID"))
+                return (200, Data(statusJSON.utf8))
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Polyform-Device-Class"), "ipad")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Polyform-Installation-ID"), installation.uuidString.lowercased())
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Polyform-Mobile-Session"), presence.session.uuidString.lowercased())
+            if path == prefix + "/status" { return (200, Data(statusJSON.utf8)) }
+            if path.hasSuffix(rejected.uuidString.lowercased()) { return (404, Data()) }
+            if path == prefix + "/lan-prints" {
+                return try (202, JSONSerialization.data(withJSONObject: ["created": true, "job": remoteJobWire(submission.jobID, "uploading")]))
+            }
+            if path == prefix + "/lan-prints/" + id.uuidString.lowercased() {
+                return try (200, JSONSerialization.data(withJSONObject: ["job": remoteJobWire(id, "printing")]))
+            }
+            if path.hasSuffix("/nozzle-mapping") {
+                let data = try XCTUnwrap(JSONSerialization.jsonObject(with: remotePrintBody(request)) as? [String: Any])
+                let mapping: [String: Any] = ["request_id": data["request_id"] as Any,
+                                              "reply": ["result": "success", "mapping": [0], "version": 0] as [String: Any]]
+                return try (200, JSONSerialization.data(withJSONObject: ["mapping": mapping]))
+            }
+            if path.hasSuffix("/void") && path.contains("lan-prints") { return (200, Data(#"{"voided":true}"#.utf8)) }
+            if path.hasSuffix("/acknowledge") && path.contains("lan-prints") {
+                var job = remoteJobWire(id, "uncertain"); job["acknowledged"] = true
+                return try (200, JSONSerialization.data(withJSONObject: ["job": job]))
+            }
+            return (404, Data(#"{"error":{"code":"not_found","message":"Request rejected."}}"#.utf8))
+        }
+        defer { owner.invalidate() }
+        let api = try XCTUnwrap(owner.printerClient(for: scope))
+        do { _ = try await api.lanPrint(id: id); XCTFail("Unproved scope") } catch {}
+        XCTAssertEqual(recorder.count, 0)
+        _ = try await api.status()
+        do { _ = try await api.submitLanPrint(submission); XCTFail("Unreviewed request") } catch {}
+        do { _ = try await api.health(); XCTFail("No generic scope") } catch {}
+        XCTAssertEqual(recorder.count, 1)
+        var approved = submission
+        approved.feedReview = .init(schema_version: 1, printer_serial_sha256: digest, printer_type: "O1C2",
+            subscription_id: subscription.uuidString.lowercased(), artifact_sha256: submission.artifactSHA256,
+            plate_index: 1, feeds: [.init(index: 0, ams_id: 0, slot_id: 0, physical: 0, material: "PLA", color: "#C0FFEE")],
+            tools: [.init(id: 0, diameter_um: 400)], nozzle_mapping: [])
+        _ = try await api.submitLanPrint(approved)
+        _ = try await api.lanPrint(id: id)
+        _ = try await api.lanNozzleMapping(requestID: UUID(), body: [:])
+        _ = try await api.voidLanPrint(id: id)
+        _ = try await api.acknowledgeLanPrint(id: id)
+        let identity = StudioFileTransferIdentity(printerSHA256: digest, controllerID: scope.controller,
+                                                   sessionID: scope.session, printerScope: digest)
+        _ = try? await api.submitStorageOperation(.init(id: id, identity: identity, kind: .list))
+        _ = try? await api.storageOperation(id: id)
+        _ = try? await api.settleStorageOperation(id: id, identity: identity, acknowledge: false)
+        _ = try? await api.settleStorageOperation(id: id, identity: identity, acknowledge: true)
+        let storage = prefix + "/printer-storage/operations", key = "/" + id.uuidString.lowercased()
+        XCTAssertEqual(recorder.requests.map(\.path), [prefix + "/status", prefix + "/lan-prints", prefix + "/lan-prints" + key,
+            prefix + "/lan-prints/nozzle-mapping", prefix + "/lan-prints" + key + "/void",
+            prefix + "/lan-prints" + key + "/acknowledge", storage, storage + key, storage + key + "/void", storage + key + "/acknowledge"])
+        do { _ = try await api.lanPrint(id: absent); XCTFail("Missing job") }
+        catch { XCTAssertEqual(error as? StudioControllerError, .notFound) }
+        do { _ = try await api.lanPrint(id: rejected); XCTFail("Expired grant") }
+        catch { XCTAssertEqual(error as? StudioControllerError, .unavailable) }
+        do { _ = try await api.storageOperation(id: rejected); XCTFail("Expired grant") }
+        catch { XCTAssertEqual(error as? StudioControllerError, .unavailable) }
+        api.invalidate()
+        do { _ = try await api.lanPrint(id: id); XCTFail("Retired scope") } catch {}
+        _ = try await owner.status()
+        XCTAssertEqual(recorder.requests.last?.path, "/v1/status")
+    }
+
     func testSubmitSendsTheExactRequestOnceAndReadsTheMacsJob() async throws {
         let recorder = RemotePrintRecorder()
         let submission = submissionFixture(nozzleMapping: nil)
@@ -875,7 +1113,7 @@ import XCTest
                 return try (200, JSONSerialization.data(withJSONObject: ["job": job]))
             }
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: remotePrintBody(request)) as? [String: Any])
-            let reply: [String: Any] = ["result": "success", "mapping": [16, 0], "reason": ""]
+            let reply: [String: Any] = ["result": "success", "mapping": [16, 0], "reason": "", "version": 1, "errno": 0]
             let mapping: [String: Any] = ["request_id": body["request_id"] as Any, "reply": reply]
             return try (200, JSONSerialization.data(withJSONObject: ["mapping": mapping]))
         }
@@ -898,6 +1136,8 @@ import XCTest
         let mapping = try await api.lanNozzleMapping(requestID: requestID, body: ["version": 1, "group_info": [] as [Any]])
         XCTAssertEqual((mapping.replyFields["mapping"] as? [NSNumber])?.map(\.intValue), [16, 0])
         XCTAssertEqual(mapping.replyFields["result"] as? String, "success")
+        XCTAssertEqual(StudioPrintHotendChoice.mapping(mapping.replyFields, dynamic: true, requiredKeys: [0, 1],
+                                                       replacementTarget: nil), [16, 0])
 
         let requests = recorder.requests
         let void = try XCTUnwrap(requests.first { $0.path.hasSuffix("/void") })
@@ -911,6 +1151,63 @@ import XCTest
         XCTAssertEqual(Set(queryBody.keys), ["request_id", "body"])
         XCTAssertNil((queryBody["body"] as? [String: Any])?["command"], "The Mac's helper adds the command itself")
         XCTAssertFalse(requests.contains { $0.method == "POST" && $0.path == "/v1/lan-prints" }, "No print POST in recovery")
+    }
+
+    private func decodedHotendReply(_ overrides: [String: Any]) throws -> [String: Any] {
+        var reply: [String: Any] = ["result": "success", "mapping": [1, -1, 16]]
+        reply.merge(overrides) { _, value in value }
+        let data = try JSONSerialization.data(withJSONObject: ["request_id": UUID().uuidString, "reply": reply])
+        return try JSONDecoder().decode(StudioLanNozzleMapping.self, from: data).replyFields
+    }
+
+    func testCompanionHotendReplyPreservesVersionsAndLegacyFallback() throws {
+        let legacy = try decodedHotendReply([:])
+        XCTAssertNil(legacy["version"])
+        XCTAssertNil(legacy["errno"])
+        XCTAssertEqual(StudioPrintHotendChoice.mapping(legacy, dynamic: false, requiredKeys: [0, 2], replacementTarget: nil), [1, -1, 16])
+        XCTAssertNil(StudioPrintHotendChoice.mapping(legacy, dynamic: true, requiredKeys: [0, 2], replacementTarget: nil))
+        for version in [0, 1] {
+            let fields = try decodedHotendReply(["version": version, "errno": 0])
+            XCTAssertEqual(fields["version"] as? Int, version)
+            XCTAssertEqual(fields["errno"] as? Int, 0)
+            let dynamic = version == 1
+            XCTAssertEqual(StudioPrintHotendChoice.mapping(fields, dynamic: dynamic, requiredKeys: [0, 2], replacementTarget: nil), [1, -1, 16])
+            XCTAssertNil(StudioPrintHotendChoice.mapping(fields, dynamic: !dynamic, requiredKeys: [0, 2], replacementTarget: nil))
+            XCTAssertNil(StudioPrintHotendChoice.mapping(fields, dynamic: dynamic, requiredKeys: [1], replacementTarget: nil))
+        }
+    }
+
+    func testCompanionHotendReplyRejectsErrorsAndMalformedFields() throws {
+        let error = try decodedHotendReply(["errno": 7, "reason": "unavailable"])
+        XCTAssertEqual(error["errno"] as? Int, 7)
+        XCTAssertEqual(error["reason"] as? String, "unavailable")
+        XCTAssertNil(StudioPrintHotendChoice.mapping(error, dynamic: false, requiredKeys: [0], replacementTarget: nil))
+        let malformed: [Any] = [false, true, NSNull(), "0", "1", 0.5, [], [:], 4_294_967_296, -4_294_967_296, 2]
+        for key in ["version", "errno"] {
+            for value in malformed {
+                for dynamic in [false, true] {
+                    var reply: [String: Any] = ["version": dynamic ? 1 : 0, "errno": 0]
+                    reply[key] = value
+                    let fields = try decodedHotendReply(reply)
+                    XCTAssertNotNil(fields[key], "\(key) \(value)")
+                    XCTAssertNil(StudioPrintHotendChoice.mapping(fields, dynamic: dynamic, requiredKeys: [0], replacementTarget: nil),
+                                 "\(key) \(value), dynamic \(dynamic)")
+                }
+            }
+        }
+    }
+
+    func testCompanionHotendQueryRejectsMismatchedRequestID() async throws {
+        let api = try client { _ in
+            let reply: [String: Any] = ["result": "success", "version": 1, "mapping": [16]]
+            let mapping: [String: Any] = ["request_id": UUID().uuidString, "reply": reply]
+            return try (200, JSONSerialization.data(withJSONObject: ["mapping": mapping]))
+        }
+        defer { api.invalidate() }
+        do {
+            _ = try await api.lanNozzleMapping(requestID: UUID(), body: ["version": 1, "group_info": [] as [Any]])
+            XCTFail("A different query's reply cannot select hotends")
+        } catch { XCTAssertEqual(error as? StudioControllerError, .invalidResponse) }
     }
 
     func testVoidThatReturnsTheJobIsNotAVoid() async throws {
@@ -968,6 +1265,58 @@ import XCTest
     /// Finding: Mac-route jobs weren't tied to a controller. A job is now
     /// bound to the controller it was handed to; a different controller is
     /// never asked about it, so its 404 or void can't settle it.
+    func testScopedLostReplySurvivesRelaunchAndNeverUsesAnotherPrinterLedger() async throws {
+        let (root, folder, package) = try fixture(); defer { cleanUp(root, folder) }
+        let link = FakeMacLink(), api = link.fake
+        link.printerScopeDigest = printerSHA
+        api.onSubmit = { _ in throw URLError(.networkConnectionLost) }
+        api.onLookup = { self.macJob($0, "printing") }
+        let sender = StudioLANPrinter(storageRoot: root)
+        try await sender.startViaMac(request(package), link: link)
+        let savedJob = try XCTUnwrap(try saved(root).last)
+        XCTAssertEqual(savedJob.macPrinterScope, printerSHA)
+        let roster = StudioPrinterRosterMemory(), additional = UUID()
+        try StudioPrinterRosterSlot(id: additional, roster: roster).save(
+            .init(name: "Workshop", host: "192.168.1.55", serial: "01P00C470100001"))
+        func fleet(_ ledger: StudioLANPrinter) throws -> StudioPrinterFleet {
+            func store(_ endpoints: any StudioPrinterEndpointStore) -> StudioDeviceStore {
+                StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: endpoints,
+                                  makeTransport: { StudioUnavailableAutomaticTransport() })
+            }
+            let main = StudioPrinterMemoryEndpoint()
+            try main.save(.init(name: "Main", host: "192.168.1.50", serial: "SYNTHETIC12345"))
+            let printers = StudioPrinterFleet(first: store(main), roster: roster) { endpoint, _ in store(endpoint) }
+            printers.recoveryPrinter = ledger
+            return printers
+        }
+        let original = try fleet(sender)
+        original.pick(additional)
+        XCTAssertFalse(original.remove(additional))
+        XCTAssertEqual(original.pickedID, additional)
+        XCTAssertTrue(original.removalBlock(for: additional)?.contains("earlier print") == true)
+        original.pick(StudioPrinterFleet.firstID)
+        let restored = StudioLANPrinter(storageRoot: root)
+        let reopened = try fleet(restored)
+        XCTAssertTrue(reopened.pickedMember.first)
+        XCTAssertFalse(reopened.remove(additional))
+        XCTAssertEqual(try roster.read().slots.map(\.id), [additional])
+        for wrong in [nil, String(repeating: "d", count: 64)] {
+            link.printerScopeDigest = wrong
+            let result = await restored.checkWithMac(savedJob.id, link: link)
+            XCTAssertNotNil(result)
+            XCTAssertEqual(api.lookups + api.voids + api.acknowledges, 0)
+            XCTAssertNotNil(restored.blockingJob)
+        }
+        link.printerScopeDigest = printerSHA
+        _ = await restored.checkWithMac(savedJob.id, link: link)
+        XCTAssertEqual(restored.jobs.last?.state, .printing)
+        XCTAssertEqual(api.lookups, 1)
+        XCTAssertEqual(api.submits, 1)
+        XCTAssertTrue(reopened.remove(additional))
+        XCTAssertTrue(try roster.read().slots.isEmpty)
+        XCTAssertTrue(reopened.pickedMember.first)
+    }
+
     func testMacRouteJobIsOnlyReadVoidedOrAcknowledgedOnTheControllerThatTookIt() async throws {
         let (root, folder, package) = try fixture()
         defer { cleanUp(root, folder) }
@@ -1293,10 +1642,13 @@ private let printerSHA = StudioRemotePrintPolicy.printerSerialSHA256("01P00C4701
     var remotePrintStatusIsFresh = true
     let fake = FakeMacAPI()
     var proofAllowed = true
+    var printerScopeDigest: String?
     let proofGeneration = UUID()
     var proofSubscription = UUID()
     var proofSerial = printerSHA
-    var proofModel = "O1C2"
+    var proofModel: String? = "O1C2"
+    var proofProduct: String?
+    var verifiedProduct = false
     var verifiedRack: StudioRackPrinter?
     func remoteRackPrintModelProof(for printer: StudioRackPrinter) -> StudioRemotePrintModelProof? {
         verifiedRack == printer ? remotePrintModelProof : nil
@@ -1305,7 +1657,8 @@ private let printerSHA = StudioRemotePrintPolicy.printerSerialSHA256("01P00C4701
         guard proofAllowed else { return nil }
         return .init(controllerID: controllerID, controllerSession: sessionID,
                      connectionGeneration: proofGeneration, printerSerialSHA256: proofSerial,
-                     printerSubscription: proofSubscription, printerModel: proofModel)
+                     printerSubscription: proofSubscription, printerModel: proofModel, printerProduct: proofProduct,
+                     verifiedH2CProduct: verifiedProduct)
     }
     /// false: the controller is not connected, so there is no client.
     var connected = true
@@ -1403,8 +1756,12 @@ private final class RemotePrintURLProtocol: URLProtocol, @unchecked Sendable {
             guard let id = request.value(forHTTPHeaderField: "X-Remote-Print-Test"),
                   let handler = RemotePrintProtocolRegistry.shared.handler(id), let url = request.url else { throw URLError(.badURL) }
             let (code, data) = try handler(request)
-            let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1",
-                                           headerFields: ["Content-Type": "application/json; charset=utf-8"])!
+            var headers = ["Content-Type": "application/json; charset=utf-8"]
+            let parts = url.path.split(separator: "/")
+            if parts.count > 3, parts[1] == "printers", request.httpMethod == "GET", !data.isEmpty {
+                headers["X-Polyform-Printer-Scope"] = String(parts[2])
+            }
+            let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)

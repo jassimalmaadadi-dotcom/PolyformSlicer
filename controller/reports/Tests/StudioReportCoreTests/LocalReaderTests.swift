@@ -166,8 +166,10 @@ final class LocalReaderTests: XCTestCase {
         advance(1); reader.tick(); XCTAssertEqual(try queries().count, 3)
         advance(100); reader.tick(); reader.tick()
         let all = try queries()
-        XCTAssertEqual(all.count, 4) // One refresh, no catch-up burst.
-        XCTAssertEqual(all.filter { $0["info"] != nil }.count, 1)
+        XCTAssertEqual(all.count, 5) // One refresh, no catch-up burst.
+        let versions = all.compactMap { $0["info"] as? [String: Any] }
+        XCTAssertEqual(versions.compactMap { $0["sequence_id"] as? String }, ["1", "5"])
+        XCTAssertTrue(versions.allSatisfy { $0["command"] as? String == "get_version" })
         let pushes = all.compactMap { $0["pushing"] as? [String: Any] }
         XCTAssertEqual(pushes.compactMap { $0["command"] as? String }, ["pushall", "pushall", "pushall"])
         XCTAssertEqual(pushes.compactMap { $0["sequence_id"] as? String }, ["0", "2", "4"])
@@ -186,7 +188,7 @@ final class LocalReaderTests: XCTestCase {
         advance(2); reader.tick(); XCTAssertEqual(channel.writes.count, initialWrites)
         advance(1); reader.tick(); XCTAssertEqual(channel.writes.count, initialWrites + 1)
         advance(100); reader.tick(); reader.tick()
-        XCTAssertEqual(channel.writes.count, initialWrites + 2)
+        XCTAssertEqual(channel.writes.count, initialWrites + 3) // status + one bounded version renewal
         XCTAssertEqual(frames.map { $0.0.kind }, ["subscribed"])
         reader.cancel(); let stoppedWrites = channel.writes.count
         advance(10); reader.tick(); XCTAssertEqual(channel.writes.count, stoppedWrites)

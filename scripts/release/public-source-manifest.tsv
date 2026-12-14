@@ -12,7 +12,7 @@
 0644	text	CHANGELOG.md
 0644	text	CONTRIBUTING.md
 0644	text	LICENSE
-0644	reviewed-text	PRIVACY.md	9902788b4ee4fb9f1cce53d0e5417b21f1b6cb993d56056badee3f5519ca322e
+0644	reviewed-text	PRIVACY.md	58e74832e43d72a17272eca0173724fcf8512bcf98e58ca236336ebc01e7560a
 0644	text	Packages/PrinterFileTransfer/.gitignore
 0644	text	Packages/PrinterFileTransfer/INTEGRATION.md
 0644	text	Packages/PrinterFileTransfer/Licenses/OpenSSL-LICENSE.txt
@@ -48,7 +48,7 @@
 0644	text	Packages/PrinterFileTransfer/Tests/PrinterFileTransferTests/Resources/transfer_server.py
 0644	text	README.md
 0644	text	SECURITY.md
-0644	reviewed-text	SUPPORT.md	f69dd509662eceb3ebee8f6d8ce53abf5401f7f1f97f6d035335b068b923fbf5
+0644	reviewed-text	SUPPORT.md	3aa90425db98d1cfaee56d1d6ad92d802494c8733266d63c51a26ccdae1c03d6
 0644	text	Studio/Info.plist
 0644	text	Studio/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
 0644	png	Studio/Resources/Assets.xcassets/AppIcon.appiconset/StudioIcon-Dark.png	d46515c67257116c3782fb21f2554a6c77f1880b38546b3d79016cc36efb2f9b
@@ -289,7 +289,8 @@
 0644	text	Studio/Sources/StudioAlignment.swift
 0644	text	Studio/Sources/StudioAnnouncer.swift
 0644	text	Studio/Sources/StudioApp.swift
-0644	text	Studio/Sources/StudioAppSettings.swift
+0644	reviewed-text	Studio/Sources/StudioAppSettings.swift	2ec36e7b993b1c55c904557cb85e72c706c4d805a4c1ef70ba91f61125db7637
+0644	text	Studio/Sources/StudioAutomaticPrinterSync.swift
 0644	text	Studio/Sources/StudioAutomaticRouting.swift
 0644	text	Studio/Sources/StudioAutosaveSchedule.swift
 0644	text	Studio/Sources/StudioAwayAuditSurface.swift
@@ -307,10 +308,12 @@
 0644	text	Studio/Sources/StudioCanvasChrome.swift
 0644	text	Studio/Sources/StudioCanvasToolbar.swift
 0644	text	Studio/Sources/StudioCompanionDownload.swift
+0644	text	Studio/Sources/StudioCompanionInvitation.swift
+0644	text	Studio/Sources/StudioCompanionReleaseGate.swift
 0644	text	Studio/Sources/StudioComputerDiscovery.swift
 0644	text	Studio/Sources/StudioConnectionCleanupPlan.swift
 0644	text	Studio/Sources/StudioConnectionDetails.swift
-0644	reviewed-text	Studio/Sources/StudioConnectionPage.swift	e12b0177b8cbd45f4ddd3c7d0b56c21dbdf28a968efd44818f893da33c9772a7
+0644	reviewed-text	Studio/Sources/StudioConnectionPage.swift	67e653c5846ebf918c11c70a2bf28c2f4b7680f22c8ae81670bef915d3a6af38
 0644	text	Studio/Sources/StudioConnectionRecovery.swift
 0644	text	Studio/Sources/StudioConnectionRecoveryCard.swift
 0644	text	Studio/Sources/StudioConnectionRecoveryFlow.swift
@@ -342,7 +345,7 @@
 0644	text	Studio/Sources/StudioDevicePresentation.swift
 0644	text	Studio/Sources/StudioDeviceStageAtoms.swift
 0644	text	Studio/Sources/StudioDeviceStore.swift
-0644	reviewed-text	Studio/Sources/StudioDeviceUIFixture.swift	ff160a14672d6750482b0b521d4b91664086d19da775308a791fed75520e35d2
+0644	reviewed-text	Studio/Sources/StudioDeviceUIFixture.swift	cd4d2e163988091adcac5b7dea5a583ed6f55143c5df00837819778dc9237fde
 0644	text	Studio/Sources/StudioDeviceView.swift
 0644	text	Studio/Sources/StudioDirectLink.swift
 0644	text	Studio/Sources/StudioDirectLinkDependencies.swift
@@ -440,7 +443,7 @@
 0644	text	Studio/Sources/StudioPrinterConnectionAction.swift
 0644	text	Studio/Sources/StudioPrinterCredentials.swift
 0644	text	Studio/Sources/StudioPrinterErrors.swift
-0644	reviewed-text	Studio/Sources/StudioPrinterFinder.swift	061fbcced43affedde4f06744ecf3d17c386742a4e9b3f3ab531ac94ff62a5da
+0644	reviewed-text	Studio/Sources/StudioPrinterFinder.swift	a961ec165f65ca2963cec1c6163f3f62f9c15d7e76766e65198ab1c305a4e55d
 0644	text	Studio/Sources/StudioPrinterFleet.swift
 0644	text	Studio/Sources/StudioPrinterJobTrace.swift
 0644	text	Studio/Sources/StudioPrinterStage.swift
@@ -514,7 +517,7 @@
 0644	text	Studio/Tests/StudioActionQueueTests.swift
 0644	text	Studio/Tests/StudioAlignmentTests.swift
 0644	text	Studio/Tests/StudioApplicationHostTests.swift
-0644	reviewed-text	Studio/Tests/StudioAutomaticRoutingAuthorityTests.swift	1cdaa166fc7ec28d7248e2fa776aaf30fbfc36263829502d397cd5eda798e530
+0644	reviewed-text	Studio/Tests/StudioAutomaticRoutingAuthorityTests.swift	6df2e0e7d556b3bf144830e210d4f4481c11267c5368f847dc9eda7b1265a7c7
 0644	text	Studio/Tests/StudioAutosaveScheduleTests.swift
 0644	text	Studio/Tests/StudioAwayImprovementsTests.swift
 0644	reviewed-text	Studio/Tests/StudioBackgroundGraceAuthorityTests.swift	7e2aa247618601c49db2c82f9073b98ce2272ba4b1676308ab1b4d13609c4af1
@@ -523,6 +526,7 @@
 0644	text	Studio/Tests/StudioBackupRestoreTests.swift
 0644	text	Studio/Tests/StudioBedTests.swift
 0644	text	Studio/Tests/StudioBoardPresentationTests.swift
+0644	text	Studio/Tests/StudioBridgePrintTests.swift
 0644	text	Studio/Tests/StudioCalibrationSheetTests.swift
 0644	text	Studio/Tests/StudioCalibrationTestsTests.swift
 0644	reviewed-text	Studio/Tests/StudioCameraAccessCheckTests.swift	dbbf16d5e71387ff4d8484872b31983069e69c45de52bafe698d753f4575089e
@@ -530,16 +534,19 @@
 0644	text	Studio/Tests/StudioCameraLifecycleTests.swift
 0644	text	Studio/Tests/StudioCameraTests.swift
 0644	text	Studio/Tests/StudioCombinedWorkflowTests.swift
+0644	reviewed-text	Studio/Tests/StudioCompanionInvitationTests.swift	06d43b4718a1d2f0d22644d22a4b565da4de53e5c01df87b402ba9604d3800e7
+0644	reviewed-text	Studio/Tests/StudioCompanionReleaseGateTests.swift	f88a82e10525d2925a11072f0be88eebeebcb5f0dca3ef35cdf00d0fd44110d9
+0644	reviewed-text	Studio/Tests/StudioCompanionScopeLoopbackTests.swift	8822a968949e6548da4183cd6a6f1f5fc510fb38bac49ec2ec58e04020ce3856
 0644	text	Studio/Tests/StudioComputerDiscoveryTests.swift
 0644	text	Studio/Tests/StudioConnectionCleanupPlanTests.swift
-0644	reviewed-text	Studio/Tests/StudioConnectionPairingDecisionTests.swift	e916d8ea67fa296d0cdc7717d3484e2a352af22da06425ba1c76159d266b8e88
+0644	reviewed-text	Studio/Tests/StudioConnectionPairingDecisionTests.swift	48030534395f62544e2399595a4f2d19e9ad11154d410b29c79f78e228655624
 0644	text	Studio/Tests/StudioConnectionRecoveryFlowTests.swift
 0644	reviewed-text	Studio/Tests/StudioConnectivitySpeedTests.swift	2d85549b9f9f05fdd875a42c2552c8b3642af038072cb346ff0f049b6daa5c7d
 0644	reviewed-text	Studio/Tests/StudioControllerClientTests.swift	f49129e1771402edc8cc732ce4bf9cf7362942c6c8402ee902af61e7bafcc60e
 0644	text	Studio/Tests/StudioControllerMotionIntegrationTests.swift
 0644	text	Studio/Tests/StudioControllerMotionStatusTests.swift
 0644	reviewed-text	Studio/Tests/StudioControllerRequestSessionTests.swift	c111f038097473cc6b2b17e5665b71e29723a33f75fbd69174afc27e6d6f4510
-0644	reviewed-text	Studio/Tests/StudioControllerStoreTests.swift	a6ff10bd6d0196c84c946911c323851836d27783226d1869c8aae7a016d0b3f2
+0644	reviewed-text	Studio/Tests/StudioControllerStoreTests.swift	744d281bf2df9fc348794f894a7b17e8c1b18f036820a94d803e448b9a300299
 0644	text	Studio/Tests/StudioControllerTestFixture.swift
 0644	text	Studio/Tests/StudioCutTests.swift
 0644	text	Studio/Tests/StudioDataUIRecoveryBindingTests.swift
@@ -554,11 +561,11 @@
 0644	text	Studio/Tests/StudioDeviceFilamentPresentationTests.swift
 0644	text	Studio/Tests/StudioDeviceLayoutPreferenceTests.swift
 0644	text	Studio/Tests/StudioDevicePhase3PresentationTests.swift
-0644	reviewed-text	Studio/Tests/StudioDevicePresentationTests.swift	fc0a9baacae94782e429c8556f0615f1e7b28a660c2ee1a8175989f081e4b125
+0644	reviewed-text	Studio/Tests/StudioDevicePresentationTests.swift	79442736a49ee52656c5a43e14ef381030940439f8dde73ad4d27ac0e9b04f1d
 0644	text	Studio/Tests/StudioDeviceStageAtomsTests.swift
-0644	reviewed-text	Studio/Tests/StudioDeviceStoreTests.swift	e650d3104f0b1e1d869923da67c036b1ede1a257427c8b740d31594649801b96
+0644	reviewed-text	Studio/Tests/StudioDeviceStoreTests.swift	73172f9dc210e1074ed4ea63ea037e99eddfa4bd3c17aa652815a25e0848dfa4
 0644	text	Studio/Tests/StudioDirectContextWaitTests.swift
-0644	reviewed-text	Studio/Tests/StudioDirectLinkTests.swift	4b8518289871a7a8907681efa675e46f0ccd815ac7a86cf56e86adb116821ede
+0644	reviewed-text	Studio/Tests/StudioDirectLinkTests.swift	e78648ecf13db0fd1ab2544cee0fc80ebf5a2ba5613c646803fc4a6219a841fa
 0644	reviewed-text	Studio/Tests/StudioDirectQualifiedLoopbackTests.swift	dc75d9b9c2ac694788863cae8f94bb2c5408f1c6bd23c0a9070c6734891ac897
 0644	text	Studio/Tests/StudioDisplayFormatTests.swift
 0644	text	Studio/Tests/StudioDuplicateRecoveryBoundaryTests.swift
@@ -575,7 +582,7 @@
 0644	text	Studio/Tests/StudioH2CMappingTests.swift
 0644	text	Studio/Tests/StudioH2CObservedInventoryTests.swift
 0644	text	Studio/Tests/StudioHotendFlushEstimateTests.swift
-0644	reviewed-text	Studio/Tests/StudioHotendsPageTests.swift	72d7a34645daaddc460e273e9a6c43c842980b474c9f291a4faf5b6547e97329
+0644	reviewed-text	Studio/Tests/StudioHotendsPageTests.swift	547aba4a7f6eccf6fadb3583cb8c7a6ed20ab2a32830d25eff6d746f8ddec506
 0644	text	Studio/Tests/StudioIdentityFixtureSupport.swift
 0644	text	Studio/Tests/StudioImportFileTests.swift
 0644	text	Studio/Tests/StudioImportFormatsTests.swift
@@ -583,14 +590,14 @@
 0644	text	Studio/Tests/StudioKeyboardPresenceTests.swift
 0644	text	Studio/Tests/StudioLANCameraLayerOwnershipTests.swift
 0644	reviewed-text	Studio/Tests/StudioLANCameraTests.swift	13ba9fdcfe8d2457f8318ae9b29517b52b0ba13817f7fcb5962fd9aa3523a5cf
-0644	reviewed-text	Studio/Tests/StudioLANPrintTests.swift	5eda23bf4902f2b927aa032c8915e61012c64911f7da5c7a2252cf5bc8c35811
+0644	reviewed-text	Studio/Tests/StudioLANPrintTests.swift	7f5c4ed0239ab6c79df520454a701e72c6e71fdf687a1b0ec75e77bf62e39137
 0644	text	Studio/Tests/StudioLANRecoveryTests.swift
 0644	reviewed-text	Studio/Tests/StudioLargeRemoteTransferTests.swift	fbdb5cec9b916c3154172e3b3f76c43443b9ffa054f6f2b939ec79823c73d421
 0644	text	Studio/Tests/StudioLargeSliceMemoryTests.swift
 0644	text	Studio/Tests/StudioLayerHeightTests.swift
 0644	text	Studio/Tests/StudioMQTTCodecBootstrapTests.swift
 0644	reviewed-text	Studio/Tests/StudioMQTTQoSTests.swift	01e5c515911c66f6965ff83ccac05dd073077ec71dfdd107331e5571377f3994
-0644	reviewed-text	Studio/Tests/StudioMQTTTests.swift	c07741390709448b4aa6be54aa26c84020366be1145b6c1ad282c9eaea0c466b
+0644	reviewed-text	Studio/Tests/StudioMQTTTests.swift	b96f82e82576a404b6b09a562b9503ca96486c7f2ee46ed9a72832d82d3b6a0a
 0644	text	Studio/Tests/StudioMaterialColorsTests.swift
 0644	text	Studio/Tests/StudioMeasureTests.swift
 0644	text	Studio/Tests/StudioMeshToolsTests.swift
@@ -605,7 +612,7 @@
 0644	text	Studio/Tests/StudioNumericSynchronizationTests.swift
 0644	text	Studio/Tests/StudioObjectAssemblyTests.swift
 0644	text	Studio/Tests/StudioObjectBarNumericSizingTests.swift
-0644	reviewed-text	Studio/Tests/StudioPackageModelTests.swift	b736e08dbdba11881599356e037e8b94bef28ab13436d4c1a973d69e061efca1
+0644	reviewed-text	Studio/Tests/StudioPackageModelTests.swift	92d5626943d8764f636efebf44eee38c2e367f052c64290f507379447234d37c
 0644	text	Studio/Tests/StudioPackageSettingsBoundaryTests.swift
 0644	text	Studio/Tests/StudioPaintQueueRegressionTests.swift
 0644	text	Studio/Tests/StudioPaintTests.swift
@@ -644,10 +651,10 @@
 0644	text	Studio/Tests/StudioPrintPictureTests.swift
 0644	text	Studio/Tests/StudioPrinterActivityTests.swift
 0644	reviewed-text	Studio/Tests/StudioPrinterErrorsTests.swift	7725ec0924cb8527163b11d66ce468c7b6185b6fe620390cbcaa3b1acdde1e4f
-0644	reviewed-text	Studio/Tests/StudioPrinterFleetTests.swift	8ef0a20664356638138d890e2bb56e073b4e2f47b9a5328d41b11bf72a51f615
+0644	reviewed-text	Studio/Tests/StudioPrinterFleetTests.swift	40d30a0ac1061cd5ce1d83efa0867015faa1f31d03800e934d3af59b4d99ba22
 0644	text	Studio/Tests/StudioPrinterJobTraceTests.swift
 0644	text	Studio/Tests/StudioPrinterStageTests.swift
-0644	reviewed-text	Studio/Tests/StudioPrinterSyncModelTests.swift	8fbe2df0530de3a7b72da2eac9a5521573c52e1ee03a14acc74fac75e5aca812
+0644	reviewed-text	Studio/Tests/StudioPrinterSyncModelTests.swift	3d43357300c2764f952c520d83b4bc3c30a8735c2d0701ad61ec0134ab72a935
 0644	text	Studio/Tests/StudioPrinterSyncTests.swift
 0644	text	Studio/Tests/StudioPrinterTelemetryTests.swift
 0644	text	Studio/Tests/StudioPrinterTrustTests.swift
@@ -660,11 +667,11 @@
 0644	text	Studio/Tests/StudioRecentProjectsTests.swift
 0644	reviewed-text	Studio/Tests/StudioRecoveryAdapterConnectionTests.swift	c6dc874802e122cb47417622a940ebe9d8b7747363eec3bc41f7a838923e6c1b
 0644	reviewed-text	Studio/Tests/StudioRemoteAccessTests.swift	cd688796519bed3465c5d08db9ce86402b613f52f60c0ebe264b8a571e9c15fe
-0644	reviewed-text	Studio/Tests/StudioRemotePrintTests.swift	6f9e25daebe7617dcf2f11b417cb82279403f5be2cbb9101ed4ca3a9b209e68d
+0644	reviewed-text	Studio/Tests/StudioRemotePrintTests.swift	30dffea427ceef345948d2b5c2da9d866a08a2859f0caca9fb946eed74d7ded7
 0644	text	Studio/Tests/StudioRemoteStorageTests.swift
 0644	reviewed-text	Studio/Tests/StudioRemoteV3Tests.swift	394b6ff347bd3966cd94e31fc1f0671155db210e4386d09a516ddb08735df450
 0644	text	Studio/Tests/StudioRetainedRecoveryTests.swift
-0644	reviewed-text	Studio/Tests/StudioScenarioTests.swift	3cb6875756a15465229ffd8ec727a56f4c271743515fba38729cabe830a09e4d
+0644	reviewed-text	Studio/Tests/StudioScenarioTests.swift	06f6c253198cfe977f4f6acc61c3e64c41ab81dc4567349aaa8af8b372d273fa
 0644	text	Studio/Tests/StudioSceneTranslationTests.swift
 0644	text	Studio/Tests/StudioScopedSettingsAdditionalTests.swift
 0644	text	Studio/Tests/StudioScopedSettingsApplicabilityTests.swift
@@ -761,9 +768,10 @@
 0644	certificate	Studio/Tests/TrustFixtures/weak-leaf.der	86049c9efd1eb920e5ee8d0a09228d63684f01149344c93671e66668f9a08418
 0644	text	Studio/UITests/StudioAccessibilityAuditUITests.swift
 0644	text	Studio/UITests/StudioCalmCaptureUITests.swift
+0644	text	Studio/UITests/StudioCompanionInvitationUITests.swift
 0644	text	Studio/UITests/StudioConnectivityUXUITests.swift
 0644	text	Studio/UITests/StudioControllerUITests.swift
-0644	reviewed-text	Studio/UITests/StudioCustomerSupportUITests.swift	ea0a78d54bfb2a2707a21e48b92fb37a7c3c706a4dd13c770aa8eeeaa91afc0d
+0644	reviewed-text	Studio/UITests/StudioCustomerSupportUITests.swift	f3d28a73e6baee92bad43b6db2082066baf5c52568419c4da227d666add58b91
 0644	text	Studio/UITests/StudioCutUITests.swift
 0644	text	Studio/UITests/StudioDataBackupUITests.swift
 0644	text	Studio/UITests/StudioDataRecoveryUITests.swift
@@ -784,7 +792,7 @@
 0644	text	Studio/UITests/StudioKeyboardTests.swift
 0644	text	Studio/UITests/StudioLargeTextSidebarUITests.swift
 0644	text	Studio/UITests/StudioLayerHeightUITests.swift
-0644	text	Studio/UITests/StudioMacPairingUITests.swift
+0644	reviewed-text	Studio/UITests/StudioMacPairingUITests.swift	b83094b291f796ec3be58f9168fc4ea7450134f1acb68c78d2b3b201f92415b2
 0644	text	Studio/UITests/StudioMeasureUITests.swift
 0644	text	Studio/UITests/StudioMultiSelectUITests.swift
 0644	text	Studio/UITests/StudioNozzleGroupingUITests.swift
@@ -806,7 +814,7 @@
 0644	text	Studio/UITests/StudioRedesignPreviewUITests.swift
 0644	text	Studio/UITests/StudioRedesignShellUITests.swift
 0644	text	Studio/UITests/StudioRedesignSidebarUITests.swift
-0644	reviewed-text	Studio/UITests/StudioRobustnessUITests.swift	f8d7db0d41538ebac02737ac2287d31ad464d5ff696cc5eda72300f47e6afe7e
+0644	reviewed-text	Studio/UITests/StudioRobustnessUITests.swift	309bcd3fe33800cd802d12f1dcd312eb0d42e1bcee66b12e0a1d0c427ca7416b
 0644	text	Studio/UITests/StudioScenarioUITests.swift
 0644	text	Studio/UITests/StudioSettingsAccessibilityLargeUITests.swift
 0644	text	Studio/UITests/StudioSlicerFeaturesUITests.swift
@@ -858,13 +866,14 @@
 0644	text	controller/companion_supervised_update.py
 0644	text	controller/companion_update.py
 0644	text	controller/diagnostic_log.py
-0644	reviewed-text	controller/fresh_install.py	558ba71c636176bc7f0c207b6b9f1456c37e8b2941394fad4a3f91d231d23390
+0644	reviewed-text	controller/fresh_install.py	415d6cc867dba678d7da89e5edc32e7712265bec52fcd0786f549a8980d26f9e
 0644	text	controller/fresh_transaction.py
 0644	text	controller/fresh_update.py
-0644	reviewed-text	controller/further_printers.py	e3f85c11fead50a22c565fd0d69eca0afd46ef33775b516f7908e41736f03e47
+0644	reviewed-text	controller/further_printers.py	1cafe4e05ec5e430c34b9937db0d5f61a20712d037941b73c2d4b1919194b63e
 0644	text	controller/host_launcher.py
 0644	text	controller/installation.py
 0644	reviewed-text	controller/lifecycle.py	71cdc6ff867c23c7f319af81503252b32a1555133b2f58bba9f9b12e886d96cd
+0644	text	controller/mac_update.py
 0644	reviewed-text	controller/prepare_setup_context.py	7731f862f3a54ce4b8e61c9ffaf06b6195c32b82b735d2fdb0bf5e2538c55d6c
 0644	text	controller/printer-link/.gitignore
 0644	text	controller/printer-link/CORRESPONDING-SOURCE.md
@@ -874,11 +883,13 @@
 0644	certificate	controller/printer-link/Resources/printer.cer	36f2bcee347ec7adce719b5fd350099591a4d3d0ec4e039c7019890d78e152a0
 0644	text	controller/printer-link/Sources/StudioPrinterLink/main.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/ArtifactUploader.swift
+0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionAdditionalPrinter.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionAppLocation.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionBrand.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionCustomerUpdate.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionKeepAwake.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionLiveEnvironment.swift
+0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionLocalRecovery.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionPairingCode.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionPrinterCheck.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionRelayEnrollment.swift
@@ -888,6 +899,7 @@
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupPreparation.swift
 0644	reviewed-text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupPreview.swift	157b382c737b6cdbd51fbdfa373531701abd1bf57cd036d2ff4c0c199499e8bb
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionSetupWindow.swift
+0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/CompanionUpdates.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/FreshCompanionSetup.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/Generated/StudioMQTTCodec.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/Generated/StudioPairingHandoff.swift
@@ -909,17 +921,18 @@
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/ReportCredentialBridge.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/StorageLinkEngine.swift
 0644	text	controller/printer-link/Sources/StudioPrinterLinkCore/StorageOperation.swift
+0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionAdditionalPrinterTests.swift	5fe705c84d8808fdb8cd31bf711e913f497ae78bd3121667d086366f7b32ccc0
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionHeaderMarkTests.swift
-0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionMomEasyTests.swift	b364af1a6122c3321d9dc53e3fd9c04c24a4065b6602ff9b6a9fe824f185ac4c
+0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionMomEasyTests.swift	b13d19c0690af3755d6fcb316ce6dc2e6eec599a2c66423d48523e4bdf518f41
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionPairingPresentationTests.swift
-0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupFlowTests.swift	4a73daf7b545467403370b54cb59c4c7ced29294c3a74ef2d7682a123deee136
+0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupFlowTests.swift	c46056e65cc554768ff2c4f97c4f32b1f7bef66d29f4ca04c6cf4dbca95ebf0a
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupPreparationTests.swift
 0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupTests.swift	804bc89bc1bc745a27761df8872a7cab40cdc51c07c956156a3d9b6f99517eaa
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/CompanionSetupWizardTests.swift
 0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/ConfigurationAndProtocolTests.swift	cbbd95df36a24b2974e022f10756a6ff2f539d154c941af7e09ff5f0a1dd3c8a
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/EnrollmentTests.swift
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/FreshCompanionTests.swift
-0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/GoTokenAndRecheckTests.swift	a47b2277a9c0e4df7f5e8fc7c7a9f774fc8b0c44ff659e4716a73b7b49c65a11
+0644	reviewed-text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/GoTokenAndRecheckTests.swift	5767763a0c0228b63f6a6a5e0d0dce26ee80bf7599c2d9d9a45c5c428a79c1de
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/MobilePackageReplayTests.swift
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/PackagedTrustResourcesTests.swift
 0644	text	controller/printer-link/Tests/StudioPrinterLinkCoreTests/PairingScanPayloadTests.swift
@@ -961,7 +974,7 @@
 0644	certificate	controller/reports/Tests/StudioReportCoreTests/Fixtures/san-mismatch.der	3a8cf94fa32dab5c30184c5a79e354e85b89c0a45bddcf420c5690a46417edd4
 0644	certificate	controller/reports/Tests/StudioReportCoreTests/Fixtures/tampered-signature.der	c25a682e2b62783ee221a0ba62599416703477b26802c08d9ed3278211f85c14
 0644	certificate	controller/reports/Tests/StudioReportCoreTests/Fixtures/weak-leaf.der	86049c9efd1eb920e5ee8d0a09228d63684f01149344c93671e66668f9a08418
-0644	reviewed-text	controller/reports/Tests/StudioReportCoreTests/LocalReaderTests.swift	d5f9d2c94d90176d957f596e119ab6322f2d2bcafb39426c315ca77cca42f6b5
+0644	reviewed-text	controller/reports/Tests/StudioReportCoreTests/LocalReaderTests.swift	0a7dd66ca1fa043f814141e2f2caa48568c43f3ec783f2ea0ece27dba2a347fa
 0644	reviewed-text	controller/reports/Tests/StudioReportCoreTests/TrustAndIPCTests.swift	c582532f856262fae17049ec34267abcd3feb8f9b6a2bec7dd9143ffd7d825b5
 0644	text	controller/reports/build.sh
 0644	text	controller/reports/generate_sources.py
@@ -1007,7 +1020,9 @@
 0644	text	controller/server/print_notifications.py
 0644	text	controller/server/print_review.py
 0644	text	controller/server/print_tracking.py
+0644	text	controller/server/printer_contexts.py
 0644	reviewed-text	controller/server/printer_link.py	b5464f058e5481b61995769b8745d991058d1afedfb010b66430b18c96838509
+0644	text	controller/server/printer_recovery.py
 0644	text	controller/server/printer_storage.py
 0644	text	controller/server/report_stream.py
 0644	text	controller/server/service.py
@@ -1044,7 +1059,7 @@
 0644	text	controller/server/tests/test_drying_worker.py
 0644	text	controller/server/tests/test_guarded_dispatch.py
 0644	text	controller/server/tests/test_guarded_worker.py
-0644	reviewed-text	controller/server/tests/test_lan_print.py	cd69f1e30d65665b63696f7b30faeca3287fc98331f2a612667f49a78e0d9b72
+0644	reviewed-text	controller/server/tests/test_lan_print.py	d4c65cfdcd20861354fca24ef6c61b16894d4b92d4e9d40eaaf47732bb0ec422
 0644	text	controller/server/tests/test_loaded_filament.py
 0644	text	controller/server/tests/test_model_admission.py
 0644	text	controller/server/tests/test_model_restrictions.py
@@ -1072,6 +1087,7 @@
 0644	text	controller/server/tests/test_print_notifications.py
 0644	text	controller/server/tests/test_print_review.py
 0644	text	controller/server/tests/test_print_tracking.py
+0644	reviewed-text	controller/server/tests/test_printer_contexts.py	66ff23a4ab74dd51227348c9316f000f68acea0554ae2b013f3908f8b3e5da18
 0644	reviewed-text	controller/server/tests/test_printer_link.py	6a4f3904d5eda2b9b181da023a63aff49e4dca46e32f6365a84115a7f9063157
 0644	text	controller/server/tests/test_printer_storage.py
 0644	reviewed-text	controller/server/tests/test_report_camera_startup.py	0a470ae882a44ed217a8596f594d70135bc55dcd12f27e4f9f632992e9dc81e3
@@ -1105,15 +1121,16 @@
 0644	text	controller/tests/test_fresh_exclusion.py
 0644	reviewed-text	controller/tests/test_fresh_install.py	ea1b37a1e41321376d92c30823919b57450736336e07ecf4b4885eddb2d0cef3
 0644	text	controller/tests/test_fresh_night.py
-0644	reviewed-text	controller/tests/test_fresh_retarget.py	6d140aef9e813c2fd2400346286026d8dd4149237ead9189d632831c81542594
+0644	reviewed-text	controller/tests/test_fresh_retarget.py	0f94dcc134a0940254496d1ce215a63bf16745f9f8596b077830ce86fe2ec536
 0644	reviewed-text	controller/tests/test_fresh_split.py	9ce62b8d5230a6597b26380e3f6e5cce06e901a0b79003e11b2f4b4e4516345b
-0644	reviewed-text	controller/tests/test_fresh_update.py	e3440896bec9b1359635487c9cf976628662d3d0ba0d3e73a0cb17f20eefdb33
+0644	reviewed-text	controller/tests/test_fresh_update.py	9f82254eca0e278f6659054f701452461f94915b0cc79bc591c04b85959745fa
 0644	text	controller/tests/test_fresh_v3.py
 0644	reviewed-text	controller/tests/test_further_printers.py	ef8b54a9267e0907fe4f9d8db03e08e3224c14f49763194151f8143f8886bd8f
 0644	text	controller/tests/test_host_launcher.py
 0644	text	controller/tests/test_installation.py
 0644	text	controller/tests/test_legacy_packet.py
 0644	reviewed-text	controller/tests/test_lifecycle.py	fd2e25435695870092743ceaf4baf0d877973c8cf2d78d5c6b30eb605eb8d08c
+0644	text	controller/tests/test_mac_update.py
 0644	text	controller/tests/test_pairing_output_guard.py
 0644	text	controller/tests/test_pending_recovery.py
 0644	reviewed-text	controller/tests/test_prepare_setup_context.py	1a051bc97014331df3955e3f3e409ea0a2e16ed0c3c42e72784a9c2c997f55df
@@ -1126,6 +1143,9 @@
 0644	text	controller/tests/test_remote_websocket.py
 0644	text	controller/tests/test_supervised_stager.py
 0644	text	controller/tests/test_supervised_update.py
+0644	reviewed-text	controller/tests/test_update_feed.py	5d9392dbb9732b54ecddf2fe9b3a6eb5d92214145eef7242fdb5b74d0635c00c
+0644	text	controller/update_feed.py
+0644	text	controller/update_trust.py
 0644	text	controller/usage/test_usage_ingest.py
 0644	text	controller/usage/usage_ingest.py
 0644	text	controller/websocket_flow.py
@@ -1135,10 +1155,11 @@
 0644	text	controller/windows/RUNTIME-NOTICES.md
 0644	png	controller/windows/Resources/CompanionIcon.png	faf576a57c9f293b91a682d86994f85f26b2ea5cbfb8c01d4003165554da274b
 0644	text	controller/windows/__init__.py
-0644	reviewed-text	controller/windows/app.py	c9d9154af02594084b5028ab15c6b860ea797fc72cfd4ecd5351ddb1bbcbc91e
+0644	reviewed-text	controller/windows/app.py	66b08f60d5f77e9b0179fd0ef5ada39a7585ee510fbad68c1b887d45dbba1efc
 0644	text	controller/windows/artifacts.py
 0644	text	controller/windows/build.py
 0644	text	controller/windows/build_installer.py
+0644	text	controller/windows/build_update.py
 0644	text	controller/windows/ci/build-fixture.sh
 0644	text	controller/windows/ci/lifecycle.py
 0644	reviewed-text	controller/windows/ci/upgrade_profile.py	dac7dc8ee80b68cfc11c41a17d797d722e78b3cdd92934716fa34b7b3269bbf8
@@ -1175,7 +1196,7 @@
 0644	text	controller/windows/notices/mingw-w64/COPYING.winstorecompat.txt
 0644	text	controller/windows/pairing.py
 0644	text	controller/windows/pake.def
-0644	reviewed-text	controller/windows/printer.py	38a9145261a11c04f8e6e151b5ee5c4fc616e37447c54eef8f713b7e04a58671
+0644	reviewed-text	controller/windows/printer.py	020f3ed1cff9f1c9580620fa83ea76bc48d919de7b85ec71cbd7e37990c6a93a
 0644	text	controller/windows/relay.py
 0644	text	controller/windows/requirements-wheels.sha256
 0644	text	controller/windows/requirements.txt
@@ -1183,14 +1204,18 @@
 0644	text	controller/windows/sender.py
 0644	text	controller/windows/state.py
 0644	text	controller/windows/tests/test_artifacts.py
-0644	reviewed-text	controller/windows/tests/test_companion_ux.py	82ba4acc7530ebb535ba85c61a4de05d6a2bd38fa9fa4ec4f0f24a9f510b886e
-0644	reviewed-text	controller/windows/tests/test_destinations.py	640ba8be1a6e0903ac3904265c27b2ad1e0e2a55d8d434639db964076d99b153
-0644	reviewed-text	controller/windows/tests/test_device_rows.py	e460ad834c65f833450dc4f4eda8bc138d21726e8dadd1a6641d2c2a8eeeeb07
+0644	reviewed-text	controller/windows/tests/test_companion_ux.py	bf30dd2cbfac2f396adfaaf5bfe985def340607b90611ba3ef40b3c728573d78
+0644	reviewed-text	controller/windows/tests/test_destinations.py	24dc73361e29ca1719fb378e5212b64ac4eff61813a2c6dff990139bbad6ade6
+0644	reviewed-text	controller/windows/tests/test_device_rows.py	c733d35b5b9af4c53f18339a52b07dfda43b1d6adc5189f9a583ee0c2db51ba7
 0644	reviewed-text	controller/windows/tests/test_ftps.py	38d591ec80e4293044f87f651ea6cf126c7cb837c5ebb04046c52b06c3ebd8d3
 0644	text	controller/windows/tests/test_installer_upgrade.py
-0644	reviewed-text	controller/windows/tests/test_jobs.py	847daeb9d5f62f25641e4f3ecaeea97291e05a43af3ba0634280ab23e5b725d6
-0644	reviewed-text	controller/windows/tests/test_loopback.py	baef8838f7e40a9ffaabe58e2d93b9aac542f5ec01f8533dc7b792b682be9c3d
+0644	reviewed-text	controller/windows/tests/test_jobs.py	3d723bee921efbaaec31abc2002a05e4894a3b504e673ec286fee33dd1ad0434
+0644	reviewed-text	controller/windows/tests/test_loopback.py	3640ec4d5ff7f9000eba7cef8fe23619ba3e8e1098e7e2cbc98924e56def98f5
 0644	reviewed-text	controller/windows/tests/test_offline.py	146cc040fcd2715ca8e1567643b428ce31abd7a79356c0061891e189b569f1c3
+0644	text	controller/windows/tests/test_updates.py
+0644	text	controller/windows/update_activity.py
+0644	text	controller/windows/update_package.py
+0644	text	controller/windows/updater.py
 0644	text	controller/windows/vault.py
 0644	text	controller/windows/verify_previous.py
 0644	text	core/Attach.cmake
@@ -1271,6 +1296,7 @@
 0644	text	core/patches/package-gcode-pieces.patch
 0644	text	core/patches/retract-wall-distance.patch
 0644	text	core/patches/support-cooldown-overlap.patch
+0644	text	docs/PRINTERS.md
 0644	text	docs/release/APP_STORE_BUILD.md
 0644	text	docs/release/BUILD.md
 0644	text	docs/release/KNOWN_LIMITATIONS.md
@@ -1385,6 +1411,7 @@
 0644	text	scripts/tests/test_setting_rules.py
 0644	reviewed-text	scripts/tests/test_stage_resources.py	dd0f09885a74445eb1f9aab24245d20d80b4c733392f0b24c8c793379f7bdc84
 0644	text	scripts/tests/test_ui_spelling.py
+0644	text	tests/companion_scope_loopback.py
 0644	text	tests/document_compare.py
 0644	text	tests/document_tests.cpp
 0644	text	tests/filament_routing_modes.py
@@ -1398,7 +1425,7 @@
 0644	text	tests/package_integration_tests.cpp
 0644	text	tests/paint_preflight_tests.cpp
 0644	text	tests/profile_catalog_tests.cpp
-0644	reviewed-text	tests/replay_mobile_packages.py	0281e928609f1966a624a56f4670c78079f6f8c289bc641282aa8025d2e70fbd
+0644	reviewed-text	tests/replay_mobile_packages.py	570b597ec308c4a90f9208be666d10c704cfd680afd913347c9c45e6378a04a3
 0644	text	tests/retained_package_tests.cpp
 0644	text	tests/runtime_link_overlay_tests.py
 0644	text	tests/settings_schema_tests.cpp

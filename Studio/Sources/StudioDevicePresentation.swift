@@ -492,7 +492,7 @@ extension StudioDevicePresentation {
         let last: Idle.LastPrint?
         switch snapshot.state {
         case "FINISH": last = name.map { .init(name: $0, result: "Finished") }
-        case "FAILED": last = name.map { .init(name: $0, result: "Failed") }
+        case "FAILED": last = name.map { .init(name: $0, result: stopped ? "Stopped" : "Failed") }
         default: last = nil
         }
         return Idle(title: ready ? "Ready" : idleHeading(snapshot, isCurrent: isCurrent, stopped: stopped),

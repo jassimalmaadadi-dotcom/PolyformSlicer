@@ -39,7 +39,7 @@ struct LinkTimings {
 ///   from after the answer (PrintWatch.verdict); the merged report's
 ///   pre-command values (a previous job's FINISH or name) never count.
 final class PrintLinkEngine: PrinterSessionDelegate {
-    static let version = "studio-printer-link-1.0.5-feed-review"
+    static let version = "studio-printer-link-1.0.7-h2c-tools"
 
     private enum Phase {
         case connecting
@@ -57,6 +57,7 @@ final class PrintLinkEngine: PrinterSessionDelegate {
         var accessCode: String?
         var session: UUID?
         var printerFile: String?
+        var h2cTypes: [String]?
         var emittedBytes = 0
         var emittedAt: Double?
         var cancelUpload: (() -> Void)?
@@ -207,7 +208,7 @@ final class PrintLinkEngine: PrinterSessionDelegate {
         guard let age = session.report.age(at: now), age < timings.freshness else {
             return fail(job, .command, "printer_status_stale")
         }
-        guard session.report.isIdle else { return fail(job, .command, "printer_busy") }
+        guard session.report.isIdle, !session.report.firmwareBlocksPrint else { return fail(job, .command, "printer_busy") }
         if let problem = rackProblem(job, session.report, now: now) { return fail(job, .command, problem) }
         if let problem = a1VersionProblem(job, session.report, now: now) { return fail(job, .command, problem) }
         if let problem = feedProblem(job, session.report, now: now) { return fail(job, .command, problem) }
@@ -424,7 +425,10 @@ final class PrintLinkEngine: PrinterSessionDelegate {
         let now = clock()
         job.reportsAtStatusRequest = session.report.reportCount
         job.phase = .awaitingStatus(requestedAt: now, deadline: now + timings.statusWait, afterUpload: afterUpload)
-        guard (job.command.a1VersionModel == nil || session.requestA1Version()), session.requestStatus() else {
+        let requested = job.command.feedReview?.isH2CProductReview == true
+            ? session.requestH2CVersion()
+            : (job.command.a1VersionModel == nil || session.requestA1Version()) && session.requestStatus()
+        guard requested else {
             return fail(job, afterUpload ? .command : .preflight, afterUpload ? "session_changed" : "printer_unreachable")
         }
     }
@@ -432,6 +436,7 @@ final class PrintLinkEngine: PrinterSessionDelegate {
     private func evaluateStatus(_ job: Job, _ session: PrinterSession) {
         guard case .awaitingStatus(let requestedAt, _, let after) = job.phase,
               let at = session.report.lastReportAt, at >= requestedAt, session.report.gcodeState != nil else { return }
+        if session.report.firmwareBlocksPrint { return fail(job, after ? .command : .preflight, "printer_busy") }
         if job.command.rackReview != nil, session.report.lastRackFullCount <= job.reportsAtStatusRequest { return }
         if let problem = rackProblem(job, session.report, now: clock()) {
             return fail(job, after ? .command : .preflight, problem)
@@ -443,8 +448,11 @@ final class PrintLinkEngine: PrinterSessionDelegate {
                 return fail(job, after ? .command : .preflight, problem)
             }
         }
-        if job.command.feedReview != nil {
+        if let review = job.command.feedReview {
             guard let full = session.report.feedFull, full.count > job.reportsAtStatusRequest else { return }
+            if review.isH2CProductReview {
+                guard let proof = session.report.h2cVersion, full.count > proof.count else { return }
+            }
             if let problem = feedProblem(job, session.report, now: clock()) {
                 return fail(job, after ? .command : .preflight, problem)
             }
@@ -484,10 +492,21 @@ final class PrintLinkEngine: PrinterSessionDelegate {
 
     private func feedProblem(_ job: Job, _ report: PrinterReportState, now: Double) -> String? {
         if let review = job.command.feedReview {
+            if review.isH2CProductReview {
+                guard let proof = report.h2cVersion, !report.h2cConflict, !report.rackSeen,
+                      now >= proof.receipt, now - proof.receipt < timings.freshness,
+                      let full = report.feedFull, full.count > proof.count, full.receipt >= proof.receipt
+                      else { return "printer_identity_unavailable" }
+            }
             guard let full = report.feedFull, full.count > job.reportsAtStatusRequest,
                   now >= full.receipt, now - full.receipt < timings.freshness,
                   review.agrees(with: full.fields, versionModel: job.command.a1VersionModel) else {
                 return "feed_review_changed"
+            }
+            if review.isH2C {
+                guard let observed = review.h2cToolTypes(in: full.fields),
+                      job.h2cTypes == nil || job.h2cTypes == observed else { return "feed_review_changed" }
+                job.h2cTypes = observed
             }
         }
         // Preserve presence checks for legacy clients at the final handoff too.

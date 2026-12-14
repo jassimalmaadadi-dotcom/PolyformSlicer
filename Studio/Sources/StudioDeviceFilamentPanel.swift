@@ -21,8 +21,6 @@ extension StudioFilamentConfirmationScope {
 struct StudioDeviceFilamentPanel: View {
     @ObservedObject var device: StudioDeviceStore
     let snapshot: StudioPrinterSnapshot
-    let canSyncToProject: Bool
-    let syncToProject: () -> Void
     let openSheet: (StudioDeviceView.FilamentSheet) -> Void
     /// The hairline above this section (calm Device sections).
     var divider = true
@@ -193,10 +191,6 @@ struct StudioDeviceFilamentPanel: View {
             HStack(spacing: StudioSpace.x8) {
                 StudioDeviceSectionTitle("Filament")
                 Spacer(minLength: StudioSpace.x8)
-                StudioIconButton("Use these filaments in the project", symbol: "arrow.triangle.2.circlepath",
-                                 reason: canSyncToProject ? nil : "Nothing to use from this printer report yet.",
-                                 identifier: "device.filaments.syncToProject", action: syncToProject)
-                    .accessibilityHint("Updates project filaments.")
                 StudioIconButton("AMS settings", symbol: "gearshape", reason: canEdit ? mutationBlock : "Connect to the printer to change AMS settings.",
                                  identifier: "device.filaments.amsSettings") { openSheet(.settings) }
             }.frame(minHeight: StudioSize.minimumTarget)
@@ -220,10 +214,6 @@ struct StudioDeviceFilamentPanel: View {
                         .accessibilityIdentifier("device.filaments.chooseHint")
                 }
                 Spacer(minLength: StudioSpace.x8)
-                StudioIconButton("Use these filaments in the project", symbol: "arrow.triangle.2.circlepath",
-                                 reason: canSyncToProject ? nil : "Nothing to use from this printer report yet.",
-                                 identifier: "device.filaments.syncToProject", action: syncToProject)
-                    .accessibilityHint("Updates project filaments.")
                 StudioIconButton("AMS settings", symbol: "gearshape",
                                  reason: canEdit ? mutationBlock : "Connect to the printer to change AMS settings.",
                                  identifier: "device.filaments.amsSettings") { openSheet(.settings) }
@@ -332,10 +322,6 @@ struct StudioDeviceFilamentPanel: View {
                 ForEach(Array(StudioDevicePresentation.orderedExtruders(snapshot.extruders).enumerated()), id: \.offset) { _, extruder in
                     stageNozzle(extruder)
                 }
-                StudioIconButton("Use these filaments in the project", symbol: "arrow.triangle.2.circlepath",
-                                 reason: canSyncToProject ? nil : "Nothing to use from this printer report yet.",
-                                 identifier: "device.filaments.syncToProject", action: syncToProject)
-                    .accessibilityHint("Updates project filaments.")
                 StudioIconButton("AMS settings", symbol: "gearshape",
                                  reason: canEdit ? mutationBlock : "Connect to the printer to change AMS settings.",
                                  identifier: "device.filaments.amsSettings") { openSheet(.settings) }
@@ -632,10 +618,6 @@ struct StudioDeviceFilamentPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay(alignment: .topTrailing) {
             HStack(spacing: 0) {
-                StudioIconButton("Use these filaments in the project", symbol: "arrow.triangle.2.circlepath",
-                                 reason: canSyncToProject ? nil : "Nothing to use from this printer report yet.",
-                                 identifier: "device.filaments.syncToProject", action: syncToProject)
-                    .accessibilityHint("Updates project filaments.")
                 StudioIconButton("AMS settings", symbol: "gearshape",
                                  reason: canEdit ? mutationBlock : "Connect to the printer to change AMS settings.",
                                  identifier: "device.filaments.amsSettings") { openSheet(.settings) }

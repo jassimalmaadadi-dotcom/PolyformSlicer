@@ -135,7 +135,7 @@ final class StudioPrinterSyncTests: XCTestCase {
         XCTAssertEqual(proposal.selection.filaments.first, "Generic PETG @BBL H2C 0.4 nozzle")
     }
 
-    func testUnknownMaterialRequiresExplicitPresetChoice() {
+    func testUnknownMaterialCannotReplaceTheProjectPreset() {
         var unknown = slot(filament: "Pdeadbee"); unknown.material = "NEWTYPE"
         let choices = genericCatalog()
         XCTAssertNil(StudioPrinterSync.resolve(unknown, catalog: choices), "No generic and nothing to keep")
@@ -146,7 +146,7 @@ final class StudioPrinterSyncTests: XCTestCase {
         XCTAssertNil(picked.selected[unknown.id])
         XCTAssertThrowsError(try StudioPrinterSync.filaments(inventory: source, selected: picked.selected, current: current(),
             choices: choices, currentColors: ["#00FF00", "#0000FF"])) { error in
-            XCTAssertTrue(error.localizedDescription.contains("Choose a compatible slicing preset"))
+            XCTAssertEqual(error.localizedDescription, "No compatible preset was found for \(unknown.label). The project settings were kept.")
         }
         // An exact match never needs a note, and keeps the project's choice among equals.
         let exact = StudioPrinterSync.resolve(slot(), catalog: choices, current: "PLA")
@@ -154,15 +154,28 @@ final class StudioPrinterSyncTests: XCTestCase {
     }
 
     /// Support filaments: the preset's device tray_type (get_filament_type).
-    func testSupportFilamentsCompareByTrayType() {
+    func testSupportFilamentsCompareByTrayType() throws {
         var value = catalog()
         var support = StudioPreset(name: "Support for PLA @BBL H2C", alias: "Support for PLA", compatible: true, system: true,
                                    filamentType: "PLA", filamentID: "GFS00")
         support.device["tray_type"] = "PLA-S"
+        support.filamentExtruderVariants = ["Direct Drive Standard"]
         value.filaments.append(support)
         var spool = slot(filament: "GFS00"); spool.material = "PLA"
         XCTAssertEqual(StudioPrinterSync.trayType(of: spool, catalog: value), "PLA-S")
         XCTAssertEqual(support.matchTrayType, "PLA-S")
+        XCTAssertEqual(StudioPrinterSync.verifiedTrayType(of: spool, catalog: value), "PLA-S")
+        var material = current()
+        material.filaments[1] = support.name
+        let mapped = try mappedPalette(material, colors: ["#FF0000", "#220000"], spools: [spool], choices: value)
+        XCTAssertEqual(mapped.slots, [1: spool])
+        XCTAssertEqual(mapped.slots[1]?.material, "PLA", "Keep the original feed evidence")
+        XCTAssertEqual(mapped.colors, ["#FF0000", "#FF0000"])
+        var conflicting = spool
+        conflicting.material = "ABS"
+        XCTAssertNil(StudioPrinterSync.verifiedTrayType(of: conflicting, catalog: value))
+        let blocked = try mappedPalette(material, colors: mapped.colors, spools: [conflicting], choices: value)
+        XCTAssertTrue(blocked.slots.isEmpty)
         XCTAssertEqual(value.filaments[0].matchTrayType, "PLA", "Without a device tray_type the filament type stands")
 
         func print(_ material: String) -> StudioBridgePrintFilament {
@@ -335,6 +348,33 @@ final class StudioPrinterSyncTests: XCTestCase {
         XCTAssertNil(result.colors)
         XCTAssertEqual(result.selection.filaments, current().filaments)
     }
+    func testUnifiedReviewReplacesOnlyExplicitSlotsAndPreservesOtherMaterials() throws {
+        let choices = catalog(), original = current(), colors = ["#00FF00", "#0000FF"]
+        let source = StudioPrinterSyncInventory(kind: .filaments, binding: binding, model: "Bambu Lab H2C", slots: [slot()])
+        let hardware = StudioPrinterSyncProposal(selection: original, colors: nil, changes: ["Nozzles"], warnings: ["Review flow"])
+        let kept = try StudioPrinterSyncAction.projectProposal(hardware: hardware, ams: source, replacing: nil,
+            current: original, colors: colors, catalog: choices)
+        XCTAssertNil(kept.colors)
+        XCTAssertEqual(kept.selection.filaments, original.filaments)
+        let combined = try StudioPrinterSyncAction.projectProposal(hardware: hardware, ams: source,
+            replacing: [slot().id: "PLA"], current: original, colors: colors, catalog: choices)
+        XCTAssertEqual(combined.colors, ["#FF0000", "#0000FF"])
+        XCTAssertEqual(combined.selection.filaments, original.filaments)
+        XCTAssertEqual(combined.selection.filamentMap, original.filamentMap)
+        XCTAssertEqual(combined.changes, hardware.changes)
+        XCTAssertTrue(combined.warnings.contains("Review flow"))
+        XCTAssertThrowsError(try StudioPrinterSyncAction.projectProposal(hardware: hardware, ams: source, replacing: [:],
+            current: original, colors: colors, catalog: choices))
+        XCTAssertThrowsError(try StudioPrinterSyncAction.projectProposal(hardware: hardware, ams: nil, replacing: [:],
+            current: original, colors: colors, catalog: choices))
+    }
+
+    func testAbsentCurrentSizeNeedsAnExplicitChoiceOfSupportedInstalledSizes() {
+        let choices = catalog()
+        XCTAssertNil(StudioPrinterSyncAction.preferredSize(reported: [0.2, 0.6], available: [0.2, 0.4, 0.6],
+                                                           current: choices.printers.first))
+    }
+
     func testAMSProposalKeepsAdditionalProjectMaterialsAndExistingGrouping() throws {
         let choices = catalog()
         let source = StudioPrinterSyncInventory(kind: .filaments, binding: binding, model: "Bambu Lab H2C", slots: [slot()])
@@ -1001,5 +1041,371 @@ extension StudioPrinterSyncTests {
                                                 report: patch, receipt: receipt(9), binding: start)) {
             XCTAssertEqual($0.localizedDescription, StudioPrinterSyncError.incomplete("status report").localizedDescription)
         }
+    }
+}
+
+extension StudioPrinterSyncTests {
+    private func autoNozzle(_ id: Int, _ diameter: Double = 0.4, type: String = "HS01") -> StudioPrinterNozzle {
+        .init(id: id, position: nil, location: nil, diameter: diameter, type: type, status: 0,
+              filamentID: nil, color: nil, wear: nil)
+    }
+
+    @MainActor func testAutomaticPlanningAcrossAllBundledModelsWithAndWithoutAMS() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: root)
+        await model.start()
+        XCTAssertNil(model.error)
+        XCTAssertEqual(Set(StudioPrinterAcceptanceCases.catalog.map(\.model)),
+                       Set(model.catalog.printers.filter { $0.origin == .system }.map(\.printerModel)))
+        for (name, code) in StudioPrinterAcceptanceCases.catalog {
+            let id = binding
+            let printer = try XCTUnwrap(model.catalog.printers.first { $0.name == name + " 0.4 nozzle" }, code)
+            let loaded = await model.choices(printer: printer.name, process: printer.defaultProcess)
+            let choices = try XCTUnwrap(loaded, code)
+            let preset = try XCTUnwrap(choices.filaments.first {
+                $0.origin == .system && $0.compatible && $0.name.hasPrefix(code == "N6" ? "Generic PLA @BBL X2D 0.4 nozzle" : "Bambu PLA Basic")
+            }, code)
+            let physical = try XCTUnwrap(printer.physicalExtruderMap.first, code)
+            var feed = StudioPrinterSyncSlot(amsID: 0, trayID: 3, physicalExtruderID: physical,
+                filamentID: preset.filamentID, presetID: preset.settingID, material: "PLA", color: "#E24C22FF", logicalExtruderID: 1)
+            var hardware = StudioPrinterSyncInventory(kind: .printer, binding: id, model: name)
+            if let rack = StudioRackPrinter(code: code) {
+                feed.amsID = 32
+                feed.legacyTrayID = rack.trayBase + feed.trayID
+                hardware.rackFeeds = [.init(spool: feed, nozzleDiameter: 0.4, nozzleFlow: 0)]
+            } else if printer.nozzleCount == 2 {
+                hardware.nozzles = printer.physicalExtruderMap.map { autoNozzle($0) }
+            } else {
+                hardware.legacyNozzleDiameter = 0.4
+            }
+            let resolved = try StudioPrinterSyncAction.automaticTargets(hardware: hardware, current: model.selection, catalog: model.catalog)
+            XCTAssertEqual(resolved.first?.name, printer.name, code)
+            let spools = StudioPrinterSyncInventory(kind: .filaments, binding: id, model: name, slots: [feed])
+            let draft = try StudioPrinterSync.automaticDraft(inputs: .init(hardware: hardware, spools: spools),
+                printer: printer, current: model.selection, colors: ["#222222"], previous: model.catalog,
+                choices: choices, untouched: true, origin: nil)
+            XCTAssertEqual(draft.selection.printer, printer.name, code)
+            XCTAssertEqual(draft.colors, ["#E24C22"], code)
+            XCTAssertEqual(draft.slots[0], feed, code)
+            XCTAssertEqual(draft.selection.filamentMap, [1], code)
+            XCTAssertEqual(draft.changedColors, [0], code)
+            XCTAssertNil(StudioProfileChoice.nozzleIssue(draft.selection, printer: printer), code)
+            // No verified AMS/external color means no color edit.
+            let noSpools = try StudioPrinterSync.automaticDraft(inputs: .init(hardware: hardware, spools: nil),
+                printer: printer, current: draft.selection, colors: draft.colors, previous: choices,
+                choices: choices, untouched: false, origin: nil)
+            XCTAssertEqual(noSpools.colors, draft.colors, code)
+            XCTAssertTrue(noSpools.changedColors.isEmpty, code)
+            XCTAssertTrue(noSpools.slots.isEmpty, code)
+        }
+    }
+
+    func testAutomaticNozzlePreferenceAndFixedDualDisagreement() throws {
+        var choices = catalog()
+        let printer = choices.printers[0]
+        for size in [0.6, 0.2] {
+            var preset = printer
+            preset = .init(name: "H2C \(size)", alias: "", compatible: true, nozzleCount: 2,
+                           system: true, printerModel: printer.printerModel, nozzleDiameters: [size, size],
+                           nozzleCapabilities: printer.nozzleCapabilities, physicalExtruderMap: [1, 0])
+            choices.printers.append(preset)
+        }
+        var setup = current()
+        var hardware = StudioPrinterSyncInventory(kind: .printer, binding: binding, model: printer.printerModel,
+                                                  nozzles: [autoNozzle(0, 0.6), autoNozzle(1, 0.2)])
+        func first() throws -> String? {
+            try StudioPrinterSyncAction.automaticTargets(hardware: hardware, current: setup, catalog: choices).first?.name
+        }
+        XCTAssertEqual(try first(), "H2C 0.2")
+        hardware.nozzles.append(autoNozzle(17))
+        XCTAssertEqual(try first(), printer.name)
+        setup.printer = "H2C 0.6"
+        XCTAssertEqual(try first(), setup.printer)
+        setup.severalSizes = true
+        XCTAssertThrowsError(try first())
+        setup.severalSizes = false
+        hardware = .init(kind: .printer, binding: binding, model: "Bambu Lab X2D", nozzles: hardware.nozzles)
+        choices.printers[0].printerModel = hardware.model
+        choices.printers[0].physicalExtruderMap = [1, 0]
+        XCTAssertThrowsError(try first())
+    }
+
+    func testSyncNowRematchesOnlyUntouchedSystemMaterialRows() throws {
+        let choices = catalog(), printer = choices.printers[0], id = binding
+        let hardware = StudioPrinterSyncInventory(kind: .printer, binding: id, model: printer.printerModel,
+                                                  nozzles: [autoNozzle(0), autoNozzle(1)])
+        let spools = StudioPrinterSyncInventory(kind: .filaments, binding: id, model: hardware.model, slots: [slot()])
+        var previous = choices
+        previous.filaments[0] = StudioPreset(name: "PLA @A1", alias: "PLA", compatible: true, system: true,
+                                             filamentType: "PLA", filamentID: "GFA00")
+        var active = current()
+        active.filaments = ["PLA @A1", "PETG"]
+        let colors = ["#FF0000", "#123456"]
+        let origin = StudioPrinterSyncAction.AutomaticOrigin(project: UUID(), deviceKey: id.deviceKey,
+            filaments: ["PLA", "PETG"], colors: colors, slots: [0: slot()], protected: [])
+        active.printer = "Bambu Lab A1 0.4 nozzle"
+        previous.printers = [StudioPreset(name: active.printer, alias: "", compatible: true, system: true,
+                                          printerModel: "Bambu Lab A1")]
+        func draft(_ colors: [String], restoring: Bool = true, withAMS: Bool = true) throws -> StudioPrinterSyncAction.AutomaticDraft {
+            try StudioPrinterSync.automaticDraft(inputs: .init(hardware: hardware, spools: withAMS ? spools : nil),
+                printer: printer, current: active, colors: colors, previous: previous, choices: choices,
+                untouched: false, origin: origin, restoring: restoring)
+        }
+        XCTAssertNil(try draft(colors, restoring: false).slots[0])
+        let restored = try draft(colors)
+        XCTAssertEqual(restored.slots[0], slot())
+        XCTAssertEqual(restored.selection.filaments, ["PLA", "PETG"])
+        XCTAssertEqual(restored.colors, colors)
+        XCTAssertTrue(restored.protected.isEmpty)
+        let manual = try draft(["#ABCDEF", "#123456"])
+        XCTAssertEqual(manual.colors, ["#ABCDEF", "#123456"])
+        XCTAssertTrue(manual.protected.contains(0))
+        XCTAssertNil(manual.slots[0])
+        let missing = try draft(colors, withAMS: false)
+        XCTAssertEqual(missing.colors, colors)
+        XCTAssertTrue(missing.slots.isEmpty)
+        previous.filaments[0].origin = .user
+        XCTAssertThrowsError(try draft(colors, restoring: false))
+        XCTAssertThrowsError(try draft(colors)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("saved filament"))
+        }
+    }
+
+    func testAutomaticPaletteKeepsIndicesAndConvergesAcrossRefillsAndManualEdits() throws {
+        let choices = catalog(), id = binding, printer = choices.printers[0]
+        let hardware = StudioPrinterSyncInventory(kind: .printer, binding: id, model: printer.printerModel,
+                                                 nozzles: [autoNozzle(0), autoNozzle(1)])
+        var red = slot(3), green = slot(0)
+        red.color = "#DD0000FF"
+        green.color = "#00DD00FF"
+        func apply(_ selection: ProfileSelection, _ colors: [String], _ slots: [StudioPrinterSyncSlot],
+                   origin: StudioPrinterSyncAction.AutomaticOrigin? = nil) throws -> StudioPrinterSyncAction.AutomaticDraft {
+            let spools = StudioPrinterSyncInventory(kind: .filaments, binding: id, model: hardware.model, slots: slots)
+            return try StudioPrinterSync.automaticDraft(inputs: .init(hardware: hardware, spools: spools), printer: printer,
+                current: selection, colors: colors, previous: choices, choices: choices, untouched: false, origin: origin)
+        }
+        func origin(_ draft: StudioPrinterSyncAction.AutomaticDraft) -> StudioPrinterSyncAction.AutomaticOrigin {
+            .init(project: UUID(), deviceKey: id.deviceKey, filaments: draft.selection.filaments, colors: draft.colors,
+                  slots: draft.slots, protected: draft.protected)
+        }
+        var source = current()
+        source.filaments = ["PLA", "PLA"]
+        let first = try apply(source, ["#DD0000", "#00DD00"], [green, red])
+        XCTAssertEqual(first.slots[0], red)
+        XCTAssertEqual(first.slots[1], green)
+        XCTAssertTrue(first.changedColors.isEmpty)
+        red.color = "#001122FF"
+        let second = try apply(first.selection, first.colors, [green, red], origin: origin(first))
+        XCTAssertEqual(second.colors, ["#001122", "#00DD00"])
+        XCTAssertEqual(second.changedColors, [0])
+        let third = try apply(second.selection, second.colors, [red, green], origin: origin(second))
+        XCTAssertEqual(third.selection, second.selection)
+        XCTAssertTrue(third.changedColors.isEmpty)
+        let manual = try apply(third.selection, ["#ABCDEF", "#00DD00"], [red, green], origin: origin(third))
+        XCTAssertEqual(manual.colors, ["#ABCDEF", "#00DD00"])
+        XCTAssertNil(manual.slots[0])
+        XCTAssertEqual(manual.selection.filaments.count, 2)
+        var unknown = slot(2, filament: "unknown")
+        unknown.material = "Unknown"
+        let fourth = try apply(manual.selection, manual.colors, [unknown, green], origin: origin(manual))
+        XCTAssertEqual(fourth.colors, manual.colors)
+        XCTAssertEqual(fourth.unmatched, 1)
+    }
+
+    func testAutomaticUniqueCompatibleColorsPreserveManualSidesAndUnrelatedRows() throws {
+        let choices = catalog(), id = binding, printer = choices.printers[0]
+        let hardware = StudioPrinterSyncInventory(kind: .printer, binding: id, model: printer.printerModel,
+                                                 nozzles: [autoNozzle(0), autoNozzle(1)])
+        var source = current()
+        source.filamentMapMode = .custom
+        var red = slot(2)
+        red.physicalExtruderID = 1
+        let spools = StudioPrinterSyncInventory(kind: .filaments, binding: id, model: hardware.model, slots: [red])
+        let draft = try StudioPrinterSync.automaticDraft(inputs: .init(hardware: hardware, spools: spools), printer: printer,
+            current: source, colors: ["#000000", "#112233"], previous: choices, choices: choices, untouched: false, origin: nil)
+        XCTAssertEqual(draft.colors, ["#FF0000", "#112233"])
+        XCTAssertEqual(draft.selection.filaments, source.filaments)
+        XCTAssertEqual(draft.selection.filamentMap, source.filamentMap)
+        XCTAssertEqual(draft.selection.filamentMapMode, .custom)
+    }
+}
+
+extension StudioPrinterSyncTests {
+    private func mappedPalette(_ current: ProfileSelection, colors: [String], spools: [StudioPrinterSyncSlot],
+                               choices: ProfileCatalogState, untouched: Bool = false,
+                               explicit: [Int: StudioPrinterSyncSlot] = [:], usedRows: Set<Int>? = nil,
+                               remaining: [String: Int] = [:]) throws -> StudioPrinterSyncAction.AutomaticDraft {
+        let id = binding, printer = choices.printers[0]
+        let hardware = StudioPrinterSyncInventory(kind: .printer, binding: id, model: printer.printerModel,
+                                                 nozzles: [autoNozzle(0), autoNozzle(1)])
+        let inventory = StudioPrinterSyncInventory(kind: .filaments, binding: id, model: hardware.model, slots: spools)
+        return try StudioPrinterSync.automaticDraft(inputs: .init(hardware: hardware, spools: inventory), printer: printer,
+            current: current, colors: colors, previous: choices, choices: choices, untouched: untouched, origin: nil,
+            explicit: explicit, usedRows: usedRows, remainingBySlotID: remaining)
+    }
+
+    func testAutomaticDirectOverwriteRebuildsOnlyUntouchedRowsInTrayOrder() throws {
+        let choices = catalog()
+        var green = slot(1), blue = slot(3)
+        green.color = "#00FF00FF"
+        blue.color = "#0000FFFF"
+        let first = try mappedPalette(current(), colors: ["#222222", "#555555"],
+            spools: [blue, slot(2), green, slot(0)], choices: choices, untouched: true)
+        XCTAssertEqual(first.colors, ["#FF0000", "#00FF00", "#FF0000", "#0000FF"])
+        XCTAssertEqual(first.selection.filamentMap, [2, 2, 2, 2])
+        XCTAssertEqual(first.selection.filamentVolumeMap, [0, 0, 0, 0])
+        let shorter = try mappedPalette(first.selection, colors: first.colors, spools: [blue], choices: choices, untouched: true)
+        XCTAssertEqual(shorter.colors, ["#0000FF"])
+        XCTAssertEqual(shorter.selection.filaments, ["PLA"])
+        XCTAssertEqual(shorter.selection.filamentMap, [2])
+        XCTAssertEqual(shorter.selection.filamentVolumeMap, [0])
+        XCTAssertEqual(shorter.slots, [0: blue])
+        let empty = try mappedPalette(first.selection, colors: first.colors, spools: [], choices: choices, untouched: true)
+        XCTAssertEqual(empty.selection, first.selection)
+        XCTAssertEqual(empty.colors, first.colors)
+    }
+
+    func testAutomaticMappingReservesMaterialIdentityBeforeColorAndTrayOrder() throws {
+        var choices = catalog()
+        choices.filaments.append(StudioPreset(name: "PLA Matte", alias: "PLA Matte", compatible: true, system: true,
+            filamentType: "PLA", filamentID: "GFA01", settingID: "preset-matte", filamentExtruderVariants: ["Direct Drive Standard"]))
+        var source = current()
+        source.filaments = ["PLA", "PLA Matte"]
+        let basic = slot(3), matte = slot(0, filament: "GFA01")
+        let sameRGB = try mappedPalette(source, colors: ["#FF0000", "#FF0000"], spools: [matte, basic], choices: choices)
+        XCTAssertEqual(sameRGB.slots, [0: basic, 1: matte])
+        XCTAssertEqual(sameRGB.selection.filaments, source.filaments)
+        var changed = matte
+        changed.color = "#010203FF"
+        let reversed = try mappedPalette(source, colors: ["#010203", "#FF0000"], spools: [changed, basic], choices: choices)
+        XCTAssertEqual(reversed.colors, ["#FF0000", "#010203"])
+        XCTAssertEqual(reversed.selection.filaments, source.filaments)
+    }
+
+    func testAutomaticMappingRanksAllRowsAndAppendsOnlyUnrepresentedPairs() throws {
+        let choices = catalog()
+        var source = current()
+        source.filaments = ["PLA", "PLA"]
+        var near = slot(1), spare = slot(2), duplicate = slot(3)
+        near.color = "#C30000FF"
+        spare.color = "#0011FFFF"
+        duplicate.color = spare.color
+        // Row 0 is closer to bright red than row 1's alternatives. The even
+        // closer row 1 must win red regardless of source order.
+        let result = try mappedPalette(source, colors: ["#ED0000", "#FE0000"], spools: [duplicate, near, slot(0), spare], choices: choices)
+        XCTAssertEqual(result.slots, [0: near, 1: slot(0), 2: spare])
+        XCTAssertEqual(result.colors, ["#C30000", "#FF0000", "#0011FF"])
+        XCTAssertEqual(result.unmatched, 0)
+        let again = try mappedPalette(result.selection, colors: result.colors, spools: [near, slot(0), spare, duplicate], choices: choices)
+        XCTAssertEqual(again.selection, result.selection)
+        XCTAssertTrue(again.changedColors.isEmpty)
+    }
+
+    func testAutomaticMappingKeepsUserTuningWithoutBlockingHardwareOrOtherSpools() throws {
+        var choices = catalog()
+        choices.filaments.append(StudioPreset(name: "My PLA", alias: "PLA", compatible: true, system: false,
+            filamentType: "PLA", filamentID: "GFA01", settingID: "my-pla", inherits: "PLA Matte",
+            filamentExtruderVariants: ["Direct Drive Standard"], origin: .user))
+        var source = current()
+        source.filaments[0] = "My PLA"
+        let colors = ["#FF8800", "#224466"]
+        let draft = try mappedPalette(source, colors: colors, spools: [slot(0)], choices: choices)
+        XCTAssertEqual(draft.selection.filaments, ["My PLA", "PETG", "PLA"])
+        XCTAssertEqual(draft.colors, colors + ["#FF0000"])
+        XCTAssertEqual(draft.selection.nozzleConfiguration[1].first?.count, 1)
+        XCTAssertEqual(draft.slots, [2: slot(0)])
+        let exact = slot(1, filament: "GFA01", preset: "my-pla")
+        let matched = try mappedPalette(source, colors: colors, spools: [exact], choices: choices)
+        XCTAssertEqual(matched.selection.filaments, source.filaments)
+        XCTAssertEqual(matched.colors, ["#FF0000", "#224466"])
+        XCTAssertEqual(matched.slots, [0: exact])
+    }
+
+    func testAutomaticMappingKeepsPaintRowsDistinctWhenSharingAndRestocking() throws {
+        let choices = catalog()
+        var source = current()
+        source.filaments = ["PLA", "PLA"]
+        let red = slot(2)
+        let first = try mappedPalette(source, colors: ["#FF0000", "#EC0000"], spools: [red], choices: choices, explicit: [0: red])
+        XCTAssertEqual(first.slots, [0: red, 1: red])
+        XCTAssertEqual(first.selection.filaments.count, 2)
+        XCTAssertEqual(first.colors, ["#FF0000", "#FF0000"])
+        XCTAssertEqual(first.unmatched, 0)
+        let same = try mappedPalette(first.selection, colors: first.colors, spools: [red], choices: choices, explicit: first.slots)
+        XCTAssertEqual(same.slots, first.slots)
+        XCTAssertTrue(same.changedColors.isEmpty)
+        var blue = slot(0)
+        blue.color = "#2233FFFF"
+        let restocked = try mappedPalette(same.selection, colors: same.colors, spools: [red, blue],
+                                          choices: choices, explicit: same.slots)
+        XCTAssertEqual(restocked.slots, [0: red, 1: blue])
+        XCTAssertEqual(restocked.colors, ["#FF0000", "#2233FF"])
+        XCTAssertEqual(restocked.selection.filaments.count, 2)
+    }
+}
+
+extension StudioPrinterSyncTests {
+    func testAutomaticMappingUnusedRedCannotTakeThePrintedRowsClosestTray() throws {
+        var source = current()
+        source.filaments = ["PLA", "PLA"]
+        var blue = slot(1)
+        blue.color = "#0000FFFF"
+        let red = slot(0)
+        let mapped = try mappedPalette(source, colors: ["#FF0000", "#FA0000"], spools: [blue, red],
+                                       choices: catalog(), explicit: [0: red], usedRows: [1])
+        XCTAssertNil(mapped.slots[0])
+        XCTAssertEqual(mapped.slots[1], red)
+        XCTAssertEqual(mapped.slots[2], blue)
+        XCTAssertEqual(mapped.colors, ["#FF0000", "#FF0000", "#0000FF"])
+    }
+
+    func testAutomaticUsageIncludesPaintedPartsSupportModifiersAndLayerChangesAcrossPlates() throws {
+        var object = StudioObject(id: "first", name: "", instances: [], dimensions: [])
+        object.ownSettings["raft_layers"] = "2"
+        object.volumes = [try XCTUnwrap(StudioVolume(json: ["id": "modifier", "type": StudioVolumeKind.modifier.rawValue, "extruder": 6]))]
+        let settings = ["enable_support": "0", "raft_layers": "0", "support_filament": "4", "support_interface_filament": "5"]
+        let tool = StudioLayerMarker(z: 2.0, kind: .filamentChange, filament: 7)
+        let used = StudioPrinterSyncAction.usedProjectRows(parts: [2, 3], count: 7, objects: [object], settings: settings, markers: [2: [tool]])
+        XCTAssertEqual(used, Set(1...6))
+        XCTAssertNil(StudioPrinterSyncAction.usedProjectRows(parts: nil, count: 7, objects: [object], settings: settings, markers: [:]))
+    }
+
+    func testAutomaticMappingRanksColorBeforeSameClassSettingAndUsesRemainingForTies() throws {
+        let choices = catalog()
+        var white = slot(0, preset: "preset-pla")
+        white.color = "#FFFFFFFF"
+        let red = slot(1, preset: "another-pla")
+        let mapped = try mappedPalette(current(), colors: ["#FF0000", "#BBBBAA"], spools: [white, red], choices: choices)
+        XCTAssertEqual(mapped.slots[0], red)
+        var twin = red
+        twin.trayID = 3
+        let tie = try mappedPalette(current(), colors: ["#FF0000", "#BBBBAA"], spools: [red, twin],
+                                    choices: choices, remaining: [red.id: 75, twin.id: 12])
+        XCTAssertEqual(tie.slots[0], twin)
+    }
+
+    @MainActor func testAutomaticPrinterSwitchProtectsSavedFiveWallProcess() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = StudioModel(autosavePolicy: .immediate, storageRoot: root)
+        await model.start()
+        _ = await model.updateSettings(["wall_loops": "5"])
+        let saved = await model.savePreset(.init(scope: .process), name: "Five walls", replace: false)
+        XCTAssertTrue(saved, model.error ?? "")
+        XCTAssertTrue(model.presetDifference.process.isEmpty)
+        let printer = try XCTUnwrap(model.catalog.printers.first { $0.name == "Bambu Lab A1 mini 0.4 nozzle" })
+        let loaded = await model.choices(printer: printer.name, process: printer.defaultProcess)
+        let choices = try XCTUnwrap(loaded)
+        let hardware = StudioPrinterSyncInventory(kind: .printer, binding: binding, model: printer.printerModel,
+                                                  legacyNozzleDiameter: 0.4)
+        XCTAssertThrowsError(try StudioPrinterSync.automaticDraft(inputs: .init(hardware: hardware, spools: nil),
+            printer: printer, current: model.selection, colors: ["#000000"], previous: model.catalog,
+            choices: choices, untouched: false, origin: nil)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("saved process"), error.localizedDescription)
+        }
+        XCTAssertEqual(model.effectiveSettings["wall_loops"], "5")
+        XCTAssertEqual(model.selection.process, "Five walls")
     }
 }

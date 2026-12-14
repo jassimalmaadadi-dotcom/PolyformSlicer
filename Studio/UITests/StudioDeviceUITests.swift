@@ -22,18 +22,11 @@ import XCTest
         "testNativePaintedPackagePreparesAfterExplicitTowerSettingEditWithoutPhysicalSubmission",
         "testNativeSlicePrepareBackgroundReviewAndPrintCheckUseOnePackageAndNeverSubmitPhysicalPrint"]
 
-    /// The sidebar's printer and AMS Sync became one tap with Undo (owner,
-    /// 2026-10-20); StudioRobustnessUITests.testSyncIsOneTapAndUndoes covers it
-    /// and StudioSyncWorkflowTests covers the review sheet, now on Device.
-    private static let supersededSyncReview = "testPrinterAndAMSSyncAreRealReviewedPrepareEditsWithoutPhysicalCommands"
-
     override func setUp() async throws {
         if Self.supersededPrintReview.contains(where: { name.contains($0) }) {
             throw XCTSkip("Superseded: Print opens the Print sheet, not the Mac controller's prepared review.")
         }
-        if name.contains(Self.supersededSyncReview) {
-            throw XCTSkip("Superseded: sidebar Sync is one tap with Undo; the review sheet is on Device.")
-        }
+
     }
 
     func testSyntheticDeviceLampOnOffUsesOneRequestEachAndRestoresReportedState() throws {
@@ -250,6 +243,41 @@ import XCTest
             if towardTop { scroll.swipeDown(velocity: .slow) } else { scroll.swipeUp(velocity: .slow) }
         }
         XCTFail("The synthetic lamp control could not be revealed: " + element.description)
+    }
+
+    func testMQTTAwayPausedStopRechecksCancelsAndConfirmsOnce() throws {
+        #if targetEnvironment(simulator)
+        let app = launch(deviceFixture: "stop-away-paused", layout: "2")
+        addTeardownBlock { @MainActor in app.terminate() }
+        app.buttons["workspace.device"].tap(); waitSelected("device", in: app)
+        let evidence = app.staticTexts["device.stop.evidence"]
+        let stop = app.buttons["device.job.stop"], confirm = app.buttons["device.job.confirmStop"]
+        waitEnabled(app.buttons["device.job.resume"], timeout: 15)
+        waitEnabled(stop, timeout: 15)
+        XCTAssertTrue(evidence.waitForExistence(timeout: 5))
+        XCTAssertEqual(evidence.value as? String, "away;PAUSE;reads=1;commands=0")
+        capture("mqtt-away-01-paused-at-zero", in: app)
+        stop.tap(); waitEnabled(confirm, timeout: 5)
+        capture("mqtt-away-02-confirm-stop", in: app)
+        app.buttons["device.job.cancelStop"].tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertTrue((evidence.value as? String)?.hasSuffix("commands=0") == true)
+        stop.tap(); waitEnabled(confirm, timeout: 5); confirm.tap()
+        expectation(for: NSPredicate(format: "value BEGINSWITH 'away;stopped;' AND value ENDSWITH 'commands=1'"), evaluatedWith: evidence)
+        waitForExpectations(timeout: 10)
+        XCTAssertFalse(app.buttons["device.job.resume"].exists)
+        XCTAssertFalse(stop.exists)
+        let headline = app.staticTexts["device.job.state"]
+        let last = app.descendants(matching: .any)["device.idle.lastPrint"].firstMatch
+        XCTAssertTrue(headline.waitForExistence(timeout: 5))
+        XCTAssertEqual(headline.label, "Stopped")
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertTrue(last.label.contains("Synthetic bracket") && last.label.contains("Stopped"), last.label)
+        XCTAssertFalse(last.label.localizedCaseInsensitiveContains("failed"))
+        capture("mqtt-away-03-stopped", in: app)
+        #else
+        throw XCTSkip("Synthetic MQTT fixtures require a simulator.")
+        #endif
     }
 
     func testNativeTaskControlsPauseResumeAndConfirmedStopUseOneTaskWithoutPhysicalOperations() {
@@ -1113,6 +1141,8 @@ import XCTest
         app.buttons["app.settings.open"].tap()
         XCTAssertTrue(app.buttons["app.settings.connection"].waitForExistence(timeout: 10))
         app.buttons["app.settings.connection"].tap()
+        waitEnabled(app.buttons["printers.connection"])
+        app.buttons["printers.connection"].tap()
         XCTAssertTrue(app.navigationBars["Connection"].waitForExistence(timeout: 10))
         // Pairing with the Mac is the Automatic tab of the one Connection page: a printer set up
         // without a Mac shows its status there, with "Pair a computer" for away from home.
@@ -1125,34 +1155,57 @@ import XCTest
         capture("remote-access-native-pairing-settings", in: app)
     }
 
-    func testPrinterAndAMSSyncAreRealReviewedPrepareEditsWithoutPhysicalCommands() {
+    func testPrinterAndAMSFollowAutomaticallyWithOnePrintersDestination() {
         let app = launch(deviceFixture: "sync")
-        // AMS-only sync is in the Project filaments ⋯ menu (calm sidebar).
-        let filamentTools = app.inspectorButton("profiles.filament.manage")
-        XCTAssertTrue(filamentTools.waitForExistence(timeout: 10))
-        filamentTools.tap()
-        let filamentSync = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
-                                                            "profiles.filament.sync", "Use AMS materials and colors")).firstMatch
-        XCTAssertTrue(filamentSync.waitForExistence(timeout: 10))
-        filamentSync.tap()
-        let apply = app.buttons["sync.apply"]
-        XCTAssertTrue(app.buttons["sync.slot.0:0"].waitForExistence(timeout: 20))
-        waitEnabled(apply)
-        XCTAssertFalse(app.staticTexts["sync.validation"].exists)
-        capture("sync-01-ams-review", in: app)
-        apply.tap()
-        XCTAssertTrue(filamentTools.waitForExistence(timeout: 20))
+        app.buttons["workspace.device"].tap(); waitSelected("device", in: app)
+        XCTAssertTrue(app.staticTexts["device.fixture.notice"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["device.filaments.syncToProject"].exists)
+        app.buttons["workspace.prepare"].tap(); waitSelected("prepare", in: app)
+        let printer = app.inspectorButton("profiles.printer.open")
+        let automatic = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'H2C'"), object: printer)
+        XCTAssertEqual(XCTWaiter.wait(for: [automatic], timeout: 35), .completed)
+        let filament = app.inspectorButton("profiles.filament.open")
+        capture("automatic-01-prepare", in: app)
+        let printers = app.inspectorButton("profiles.printer.sync")
+        waitEnabled(printers)
+        XCTAssertEqual(printers.label, "Printers")
+        printers.tap()
+        XCTAssertTrue(app.navigationBars["Printers"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["sync.apply"].exists)
-        XCTAssertTrue(((app.inspectorButton("profiles.filament.open").value as? String) ?? "").contains("Bambu PLA Basic"))
-        capture("sync-02-applied-prepare", in: app)
-        app.inspectorButton("profiles.printer.sync").tap()
-        XCTAssertTrue(app.staticTexts["Right: 2 Standard"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Left: 1 Standard"].exists)
-        waitEnabled(app.buttons["sync.apply"])
-        capture("sync-03-hardware-review", in: app)
-        app.buttons["sync.apply"].tap()
-        XCTAssertTrue(app.inspectorButton("profiles.printer.sync").waitForExistence(timeout: 20))
-        XCTAssertFalse(app.buttons["sync.apply"].exists)
+        XCTAssertFalse(app.switches["sync.ams"].exists)
+        XCTAssertFalse(app.switches["sync.hardware"].exists)
+        let connection = app.buttons["printers.connection"], addPrinter = app.buttons["app.settings.printers.add"]
+        for (element, label) in [(connection, "Connection and remote access"), (addPrinter, "Add printer")] {
+            waitEnabled(element)
+            XCTAssertEqual(element.label, label)
+            XCTAssertTrue(element.isHittable)
+            XCTAssertGreaterThanOrEqual(element.frame.height, 44)
+            XCTAssertLessThanOrEqual(element.frame.height, 88, "A management action must not fill the visible list.")
+        }
+        let status = app.descendants(matching: .any)["printers.automatic.status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(status.isHittable, "The automatic project status should be visible without scrolling")
+        print("Synthetic H2C project status", status.label)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS '1 AMS slot'"), object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed, status.label)
+        XCTAssertTrue(status.label.contains("H2C"), status.label)
+        XCTAssertTrue(status.label.contains("1 AMS slot"), status.label)
+        let hotends = app.descendants(matching: .any)["printers.project.hotends"].firstMatch
+        XCTAssertTrue(hotends.waitForExistence(timeout: 10))
+        XCTAssertEqual(hotends.label, "Standard hotends")
+        XCTAssertEqual(hotends.value as? String, "1 left · 2 right")
+        let color = app.descendants(matching: .any)["printers.project.filament.1"].firstMatch
+        XCTAssertTrue(color.waitForExistence(timeout: 10))
+        XCTAssertTrue(color.label.contains("#218959"), color.label)
+        XCTAssertTrue(color.label.contains("Bambu PLA Basic"), color.label)
+        XCTAssertTrue(color.label.contains("AMS-A · A1"), color.label)
+        XCTAssertFalse(app.descendants(matching: .any)["printers.ams.0:0"].firstMatch.exists)
+        capture("automatic-02-printers", in: app)
+        app.buttons["printers.done"].tap()
+        XCTAssertTrue(printers.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.navigationBars["Printers"].exists)
+        let material = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'Bambu PLA Basic'"), object: filament)
+        XCTAssertEqual(XCTWaiter.wait(for: [material], timeout: 35), .completed)
     }
 
     func testPrinterDetailsKeepsExactReportedFileAndReturnsToDevice() {
@@ -1437,10 +1490,10 @@ import XCTest
         assertDisconnected(in: app)
         XCTAssertFalse(app.buttons["slice.plate"].exists, "Device must offer a connection action, not slicing.")
         XCTAssertFalse(app.buttons["device.connection.open"].exists, "Nothing set up: no second Connect in the bar")
-        XCTAssertTrue(app.staticTexts["See its job, temperatures and filaments."].exists)
+        XCTAssertTrue(app.staticTexts["Join your printer’s network to see its status. You can still prepare, slice and save to USB without a connection."].exists)
         // The calm empty page has no "What Connect does" explainer any more.
         // The empty page has its own Connect button, not only Back to Prepare.
-        XCTAssertEqual(app.buttons["device.empty.connect"].label, "Connect printer…")
+        XCTAssertEqual(app.buttons["device.empty.connect"].label, "Add printer")
         capture("device-01-offline", in: app)
 
         app.buttons["device.empty.connect"].tap()
@@ -1511,7 +1564,7 @@ import XCTest
         // Nothing set up: the empty state holds the one Connect action.
         let connection = app.buttons["device.empty.connect"]
         XCTAssertTrue(connection.isHittable)
-        XCTAssertEqual(connection.label, "Connect printer…")
+        XCTAssertEqual(connection.label, "Add printer")
         XCTAssertFalse(app.buttons["device.connection.open"].exists, "No second Connect in the bar")
         capture("device-05-keyboard-navigation", in: app)
 
@@ -1543,11 +1596,11 @@ import XCTest
         XCUIDevice.shared.orientation = .landscapeLeft
     }
 
-    private func launch(keyboardPolicy: String? = nil, deviceFixture: String? = nil) -> XCUIApplication {
+    private func launch(keyboardPolicy: String? = nil, deviceFixture: String? = nil, layout: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["STUDIO_UI_TEST_SESSION"] = UUID().uuidString
-        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = StudioDeviceLayoutChoice.value
+        app.launchEnvironment["STUDIO_DEVICE_STAGE"] = layout ?? StudioDeviceLayoutChoice.value
         if let keyboardPolicy { app.launchEnvironment["STUDIO_UI_TEST_KEYBOARD"] = keyboardPolicy }
         if let deviceFixture { app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = deviceFixture }
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -1615,6 +1668,8 @@ import XCTest
         app.buttons["app.settings.open"].tap()
         XCTAssertTrue(app.buttons["app.settings.connection"].waitForExistence(timeout: 10))
         app.buttons["app.settings.connection"].tap()
+        XCTAssertTrue(app.buttons["printers.connection"].waitForExistence(timeout: 10))
+        app.buttons["printers.connection"].tap()
         let manual = app.buttons["connection.editPrinter"]
         XCTAssertTrue(manual.waitForExistence(timeout: 10))
         manual.tap()
@@ -1627,7 +1682,12 @@ import XCTest
         let close = later.exists ? later : done
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         XCTAssertTrue(close.isHittable)
+        let returningToPrinters = done.exists
         close.tap()
+        if returningToPrinters {
+            XCTAssertTrue(app.buttons["printers.done"].waitForExistence(timeout: 10))
+            app.buttons["printers.done"].tap()
+        }
         XCTAssertTrue(app.textFields["device.host"].waitForNonExistence(timeout: 10))
         // Connected headers retain their exact route and usable printer-details action.
         // Disconnected/unconfigured states still offer the existing Connect alternatives.

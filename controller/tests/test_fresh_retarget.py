@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import signal
+import sqlite3
 import tempfile
 import unittest
 from controller import fresh_install as f
@@ -64,6 +65,33 @@ class Base(unittest.TestCase):
 
 
 class RetargetTests(Base):
+    def test_switch_checks_secondary_hold_before_commit_and_again_after_stop(self):
+        folder = self.root / "state" / ("printer-" + f.digest(OTHER["serial"].encode()))
+        folder.mkdir(mode=0o700)
+        def ledger(name, table):
+            path = folder / (name + ".sqlite3")
+            db = sqlite3.connect(path, isolation_level=None)
+            self.addCleanup(db.close)
+            path.chmod(0o600)
+            db.execute(f"CREATE TABLE {table} (state TEXT, acknowledged INTEGER)")
+            return db
+        jobs = ledger("lan-prints", "lan_print_jobs")
+        ledger("printer-storage", "printer_storage_operations")
+        jobs.execute("INSERT INTO lan_print_jobs VALUES('uncertain', 0)")
+        with self.assertRaisesRegex(f.SetupError, "printer_recovery_required"):
+            self.installer.retarget({"printer": OTHER, "rotate": True}, self.transaction, build=self.build)
+        self.assertEqual(self.services.calls, [])
+        self.assertFalse(self.changed())
+        jobs.execute("UPDATE lan_print_jobs SET acknowledged=1")
+        stop = self.transaction.stop_services
+        def raced():
+            stop()
+            jobs.execute("UPDATE lan_print_jobs SET acknowledged=0")
+        self.transaction.stop_services = raced
+        with self.assertRaisesRegex(f.SetupError, "previous_restored"):
+            self.installer.retarget({"printer": OTHER, "rotate": True}, self.transaction, build=self.build)
+        self.assertEqual(self.admitted()[2]["expectedPrinterSerial"], PRINTER["serial"])
+
     def test_switch_rewrites_only_the_printer_records_and_services_admit_them(self):
         result = self.installer.retarget({'printer': OTHER, 'rotate': True}, self.transaction, build=self.build)
         self.assertTrue(result['retargeted']); self.assertTrue(result['rotated'])

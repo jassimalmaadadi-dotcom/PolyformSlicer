@@ -132,6 +132,12 @@ enum LinkCommand {
         if let raw = project["feed_review"] {
             guard let object = raw as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: object),
                   let review = try? JSONDecoder().decode(StudioFeedReview.self, from: data),
+                  LinkJSON.int(object["schema_version"]) == review.schema_version,
+                  // JSONDecoder ignores unknown keys and collapses explicit nulls.
+                  // Require exactly the disjoint shape that the app emits.
+                  let encoded = try? JSONEncoder().encode(review),
+                  let canonical = try? JSONSerialization.jsonObject(with: encoded) as? NSDictionary,
+                  canonical.isEqual(to: object),
                   review.matches(sha: sha, plate: plate, useAMS: useAMS, trays: trays, slots: amsMapping2,
                                  mapping: nozzleMapping),
                   a1VersionModel == nil || review.printer_type == a1VersionModel else { return nil }

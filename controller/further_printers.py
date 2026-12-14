@@ -328,6 +328,7 @@ class PrinterFleet:
         self.lock = threading.Lock()
         self.revisions = {}
         self.live = {}
+        self.before_removal = None
 
     def _record(self, previous=None):
         if previous is None:
@@ -426,13 +427,39 @@ class PrinterFleet:
             if device not in record['paired_devices']:
                 updated['paired_devices'] = sorted([*record['paired_devices'], device])
             if updated != record:
-                self.store.write_document(validate_document(updated))
+                validate_document(updated)
+                if self.before_removal is not None:
+                    kept = {(p["id"], p["host"]) for p in printers}
+                    removed = {p["id"] for p in previous if (p["id"], p["host"]) not in kept}
+                    if removed:
+                        remaining = {p["id"] for item in updated["owners"] for p in item["printers"]}
+                        self.before_removal(owner, removed, remaining)
+                self.store.write_document(updated)
             now = self.clock()
             self.revisions[owner] = revision
             self.live[owner] = (now, {'device_class': device, 'session_id': session,
                                       'selected_printer_id': selected},
                                 {key: (now-age, state) for key, (age, state) in seen.items()})
         return {'schema_version': 1, 'accepted': True}
+
+    def owner_present(self, owner):
+        with self.lock:
+            current = self.live.get(owner)
+            return current is not None and 0 <= self.clock() - current[0] < FRESH_SECONDS
+
+    def registered_hosts(self, owner=None, session=None):
+        """Only explicit mobile roster entries count, never legacy IPs or dashboard picks."""
+        with self.lock:
+            if owner is not None:
+                live = self.live.get(owner)
+                if (live is None or live[1]["session_id"] != session or
+                        not 0 <= self.clock() - live[0] < FRESH_SECONDS):
+                    return {}
+            record = self._record()
+            canonical = registered(record)
+            return {row['id']: row['host'] for item in record['owners']
+                    if owner is None or item['owner'] == owner for row in item['printers']
+                    if row['id'] != self.primary['id'] and row['host'] == canonical[row['id']]['host']}
 
     def snapshot(self, primary_state=None):
         with self.lock:

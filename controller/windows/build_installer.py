@@ -1,66 +1,21 @@
 """Build a local NSIS installer from the verified Windows ZIP."""
 import argparse
-import csv
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
-import re
 import shutil
 import subprocess
 import tempfile
 import sys
-import zipfile
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from controller.companion_identity import identity
+from controller.windows.update_package import read_payload
 from controller.windows.build import sha256_file, windows_release_version
 
 HERE = Path(__file__).resolve().parent
-PRODUCT = "Polyform Slicer Companion"
-MANIFEST = "package-checksums.csv"
-ALLOWED_PART = re.compile(r"[A-Za-z0-9_+(). \-]+")
-RESERVED_NAME = re.compile(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", re.IGNORECASE)
-
-
-def read_payload(archive, destination):
-    """Only copy the manifest-verified product, including the original manifest."""
-    with zipfile.ZipFile(archive) as release:
-        records = release.infolist()
-        paths = {}
-        folded = set()
-        for record in records:
-            path = PurePosixPath(record.filename)
-            if record.is_dir() or not path.parts or path.parts[0] != PRODUCT or len(path.parts) < 2:
-                raise ValueError("unexpected package path")
-            relative = PurePosixPath(*path.parts[1:])
-            if any(not ALLOWED_PART.fullmatch(part) or part.endswith((" ", ".")) or
-                   RESERVED_NAME.fullmatch(part.partition(".")[0]) for part in relative.parts):
-                raise ValueError("unsafe package path")
-            if relative.as_posix().casefold() in folded:
-                raise ValueError("duplicate Windows path")
-            folded.add(relative.as_posix().casefold())
-            paths[relative.as_posix()] = record
-        raw_manifest = release.read(paths[MANIFEST])
-        rows = list(csv.DictReader(raw_manifest.decode("utf-8").splitlines()))
-        expected = {row["Path"]: row["SHA-256"] for row in rows}
-        if len(expected) != len(rows) or set(expected) != set(paths) - {MANIFEST}:
-            raise ValueError("incomplete package manifest")
-        for path, record in paths.items():
-            local = destination / path
-            local.parent.mkdir(parents=True, exist_ok=True)
-            digest = hashlib.sha256()
-            with release.open(record) as source, local.open("xb") as output:
-                for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                    digest.update(chunk)
-                    output.write(chunk)
-            if path != MANIFEST and digest.hexdigest() != expected[path]:
-                raise ValueError("package hash mismatch")
-    return sorted(paths)
-
-
 def generate_paths(paths, output):
     groups = {}
     directories = set()

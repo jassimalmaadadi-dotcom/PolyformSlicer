@@ -242,8 +242,8 @@ def service_definitions(root, helper, source):
     """The LaunchAgent definitions of an installation: nothing else decides them.
 
     The two services (controller, relay) and the night update agent. The update
-    agent runs only at night, never at load, and installs an update that was
-    already downloaded and checked; `fresh_update` adds it to an older install
+    agent runs only at night, never at load, and checks the official feed
+    from the installed runtime; `fresh_update` adds it to an older install
     once, as a tested definitions migration (§7.3, review relay #14).
     """
     root=Path(root);private=root/'private'
@@ -551,6 +551,10 @@ class FreshInstaller:
         intent = json.loads(before['setup-intent.json']); worker = json.loads(before['worker.json'])
         remote = json.loads(before['remote.json']); gateway = json.loads(before['gateway.json'])
         config = json.loads(before['controller.json'])
+        if selected['serial'] != worker['expectedPrinterSerial']:
+            from .server.printer_recovery import promotion_blocked
+            require(not promotion_blocked(self.root/'state', digest(selected['serial'].encode())),
+                    'printer_recovery_required')
         intent['printer'] = selected
         worker['expectedPrinterSerial'] = selected['serial']; worker['reports'] = {**worker['reports'],'host':selected['host']}
         remote['printer_host'] = selected['host']; remote['printer_serial_sha256'] = digest(selected['serial'].encode())
@@ -645,7 +649,16 @@ class FreshInstaller:
         probes = health_probes(manifest, private, connector_must_be_ready=False)
         journal = {'schema_version': 1, 'operation': operation, 'app': manifest['app'], 'records': records,
                    'health': probes, 'previous_build': build, 'candidate_build': build}
-        transaction.run(journal)
+        if operation == 'retarget' and json.loads(before['worker.json'])['expectedPrinterSerial'] != printer_value['serial']:
+            # The first check can race an incoming mobile request. Check again
+            # after both old services stopped, before replacing any record.
+            from .server.printer_recovery import promotion_blocked
+            def check_target(_):
+                require(not promotion_blocked(self.root/'state', digest(printer_value['serial'].encode())),
+                        'printer_recovery_required')
+            transaction.run(journal, switch=check_target)
+        else:
+            transaction.run(journal)
         return len(records)
 
     def launch_plists(self):

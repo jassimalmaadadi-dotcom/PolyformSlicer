@@ -47,7 +47,8 @@ import XCTest
         XCTAssertTrue(filament.waitForExistence(timeout: 30), "The filament rack")
         // The rack is one section: its title, nozzle lines and buttons keep their own names inside it.
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "device.filaments").count, 1)
-        XCTAssertTrue(app.buttons["device.filaments.amsSettings"].exists && app.buttons["device.filaments.syncToProject"].exists)
+        XCTAssertTrue(app.buttons["device.filaments.amsSettings"].exists)
+        XCTAssertFalse(app.buttons["device.filaments.syncToProject"].exists)
         XCTAssertEqual(panel.frame.width, 420, accuracy: 2, "The panel is as wide as the Prepare inspector's stage partner")
         XCTAssertGreaterThanOrEqual(camera.frame.minX, panel.frame.maxX, "The camera sits beside the panel")
         XCTAssertEqual(camera.frame.width / camera.frame.height, 16.0 / 9.0, accuracy: 0.05, "The picture keeps its 16:9 shape")

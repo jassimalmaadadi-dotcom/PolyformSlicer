@@ -145,11 +145,15 @@ import XCTest
     func testU26_secondPrinterPickedFromTheArrowThenSlice() {
         launch(["STUDIO_UI_TEST_SECOND_PRINTER": "1"])
         let arrow = app.buttons["workspace.printers"]
-        if arrow.waitForExistence(timeout: 30) {
-            arrow.tap(); sleep(1)
-            let second = app.buttons["Studio test printer"]
-            if second.waitForExistence(timeout: 5) { second.tap() } else { app.tap() }
-        }
+        XCTAssertTrue(arrow.waitForExistence(timeout: 30))
+        arrow.tap()
+        XCTAssertTrue(app.buttons["printers.choose"].waitForExistence(timeout: 10))
+        app.buttons["printers.choose"].tap()
+        let second = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Second test printer")).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        second.tap()
+        XCTAssertTrue(app.staticTexts["Second test printer"].waitForExistence(timeout: 10))
+        app.buttons["printers.done"].tap()
         sliceAndPreview("second-printer")
     }
 

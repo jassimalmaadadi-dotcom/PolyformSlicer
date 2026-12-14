@@ -23,6 +23,13 @@ enum StudioPrintHotendChoice {
         let package: StudioPrintPackage
         let filaments: [StudioBridgePrintFilament]
         let calibration: Int
+        // Sync intentionally omits wear, loaded filament and color. The V0
+        // recommendation and the subsequent send must review the query itself.
+        var v0Nozzles: [StudioBridgePrintPlan.ReportedNozzle] = []
+
+        static func queryNozzles(_ reports: [StudioBridgePrintPlan.ReportedNozzle]) -> [StudioBridgePrintPlan.ReportedNozzle] {
+            reports.filter { $0.id >= 0 && ($0.status >> 1) & 3 == 0 }.sorted { $0.id < $1.id }
+        }
     }
 
     /// H2C capability does not disappear when its rack inventory is empty or
@@ -76,6 +83,20 @@ enum StudioPrintHotendChoice {
                   !slot.material.isEmpty, slot.material.caseInsensitiveCompare(filament.material) == .orderedSame else { return false }
             return true
         }
+    }
+
+    /// A support preset can label a PLA report as PLA-S. Verify that alias
+    /// against the live slot and system catalog, but freeze the raw material
+    /// for the printer-side comparison after transfer.
+    static func verifiedAMSFeed(for filament: StudioBridgePrintFilament, source: StudioPrinterSyncSlot,
+                                catalog: ProfileCatalogState) -> StudioFeedReview.Feed? {
+        guard let selected = filament.slot, !selected.isExternal, !source.material.isEmpty,
+              selected == StudioBridgePrintSlot(syncSlot: source, catalog: catalog),
+              source.logicalExtruder == filament.extruder,
+              let type = StudioPrinterSync.verifiedTrayType(of: source, catalog: catalog),
+              type.caseInsensitiveCompare(filament.material) == .orderedSame else { return nil }
+        return .init(index: filament.index, ams_id: source.amsID, slot_id: source.trayID,
+                     physical: source.physicalExtruderID, material: source.material, color: source.color)
     }
 
     static func fixedLeftReviewProblem(reviewed: Review?, current: Review?) -> String? {
@@ -139,6 +160,14 @@ enum StudioPrintHotendChoice {
         }
         return assignmentValid(mapping, slice: current.slice, nozzles: current.inventory.nozzles,
                                replacementTarget: current.replacementTarget) ? mapping : nil
+    }
+
+    static func h2cTool(wireID: Int, nozzles: [StudioPrinterNozzle], replacementTarget: Int?) -> StudioFeedReview.Tool? {
+        guard unambiguous(nozzles, replacementTarget: replacementTarget),
+              let nozzle = nozzles.first(where: { $0.id.map { wirePosition($0, replacementTarget: replacementTarget) } == wireID }),
+              let actualID = nozzle.id, valid(nozzle), let diameter = nozzle.diameter, (0.1...1.0).contains(diameter),
+              let type = nozzle.type, StudioFeedReview.Tool.supportedType(type) else { return nil }
+        return .init(id: wireID, diameter_um: Int((diameter * 1000).rounded()), nozzle_type: type, actual_id: actualID)
     }
 
     static func name(_ position: Int) -> String {
@@ -214,6 +243,126 @@ enum StudioPrintHotendChoice {
     }
 }
 
+/// State of the read-only query. A route being ready does not prove a printer
+/// model, and an unanswered query must not be mistaken for a missing report.
+struct StudioHotendAssignment {
+    enum Route: Equatable {
+        case direct
+        case companion(StudioRemotePrintModelProof)
+
+        @MainActor func query(_ body: [String: Any], api: (any StudioControllerAPI)?,
+                              direct: @MainActor ([String: Any]) async throws -> [String: Any]) async throws -> [String: Any] {
+            switch self {
+            case .companion:
+                guard let api else { throw StudioProblem.message("Reconnect to Companion and ask again.") }
+                return try await api.lanNozzleMapping(requestID: UUID(), body: body).replyFields
+            case .direct:
+                var command = body
+                command["command"] = "get_auto_nozzle_mapping"
+                return try await direct(command)
+            }
+        }
+    }
+    struct Request: Equatable {
+        let plate: Int
+        let route: Route
+        let review: StudioPrintHotendChoice.Review
+
+        // A different, unused tray changes the full safety review, but it
+        // shouldn't cause the same query to restart on every report.
+        func sameQuery(as other: Self) -> Bool {
+            plate == other.plate && route == other.route &&
+            review.package == other.review.package && review.slice == other.review.slice &&
+            review.inventory == other.review.inventory && review.v0Nozzles == other.review.v0Nozzles &&
+            review.ams.binding == other.review.ams.binding &&
+            review.ams.model == other.review.ams.model && review.filaments == other.review.filaments &&
+            review.replacementTarget == other.review.replacementTarget && review.calibration == other.review.calibration
+        }
+    }
+    enum Input: Equatable {
+        case inactive
+        case blocked(String)
+        case eligible(Request)
+    }
+
+    static let timeout = Duration.seconds(30)
+    static let timeoutMessage = "The printer didn't answer in 30 seconds. Check the connection and ask again."
+    private(set) var input: Input = .inactive
+    private(set) var token: UUID?
+    private(set) var deadline: ContinuousClock.Instant?
+    private(set) var recommendation: [Int]?
+    private var failure: (request: Request, reason: String)?
+    private var interrupted: (request: Request, deadline: ContinuousClock.Instant)?
+
+    var request: Request? {
+        guard case .eligible(let request) = input else { return nil }
+        return request
+    }
+    var message: String? {
+        switch input {
+        case .inactive: return nil
+        case .blocked(let reason): return reason
+        case .eligible: return token == nil ? failure?.reason : "Asking the printer which hotends to use…"
+        }
+    }
+
+    /// Returns true when the sheet needs to retire its previous work.
+    /// Identical reports never restart a timeout or retry a failed request.
+    mutating func update(_ next: Input, retry: Bool = false, now: ContinuousClock.Instant = .now) -> Bool {
+        guard next != input || (retry && token == nil && request != nil) else { return false }
+        let previous = request
+        if case .blocked = next, let previous, let deadline {
+            // Retire the transport token, but keep the original budget if
+            // this same request becomes eligible again after a transient gap.
+            interrupted = (previous, deadline)
+        }
+        input = next
+        token = nil
+        deadline = nil
+        recommendation = nil
+        if next == .inactive { failure = nil; interrupted = nil }
+        guard let request else { return true }
+        let suspended = interrupted
+        interrupted = nil
+        var expires = now + Self.timeout
+        if !retry {
+            if let suspended, suspended.request.sameQuery(as: request) {
+                guard now < suspended.deadline else {
+                    failure = (request, Self.timeoutMessage)
+                    return true
+                }
+                expires = suspended.deadline
+            }
+            if failure?.request.sameQuery(as: request) == true { return true }
+            if previous?.sameQuery(as: request) == true {
+                failure = (request, "The AMS report changed. Check the slots and ask again.")
+                return true
+            }
+        }
+        failure = nil
+        token = UUID()
+        deadline = expires
+        return true
+    }
+
+    mutating func finish(_ id: UUID, current: Input, result: Result<[Int], StudioProblem>,
+                         now: ContinuousClock.Instant = .now) -> Bool {
+        guard token == id, input == current, let request, let deadline else { return false }
+        token = nil
+        self.deadline = nil
+        // Even if both tasks resume together after suspension, expiry wins.
+        if now >= deadline {
+            failure = (request, Self.timeoutMessage)
+            return true
+        }
+        switch result {
+        case .success(let mapping): recommendation = mapping
+        case .failure(let error): failure = (request, error.localizedDescription)
+        }
+        return true
+    }
+}
+
 /// Bambu Studio's "Send print job" dialog for iPad: the plate on the left; on
 /// the right the printer, which AMS slot each filament prints from, the
 /// printer's own hotend assignment (H2C) and the print options, then one Print
@@ -248,7 +397,8 @@ struct StudioPrintSheet: View {
     @Environment(\.studioSpools) private var spools
     @ObservedObject private var fileTransfers: StudioFileTransferStore
     @State private var confirmFileOnly = false
-    @State private var confirmFileChecked = false
+    @Environment(\.studioPrinterFleet) private var transferFleet
+    @State private var reviewTransfer: StudioFileTransferRecord?
     @State private var fileTransferProblem: String?
 
     init(model: StudioModel, device: StudioDeviceStore, lan: StudioLANPrinter,
@@ -277,6 +427,9 @@ struct StudioPrintSheet: View {
     @State private var slotInventoryBinding: StudioH2CObservationBinding?
     @State private var preparing = true
     @State private var problem: String?
+    @State private var directCheck: StudioDirectPrintCheck?
+    @State private var requestedDirectSession: UUID?
+    @State private var observedFullReceipt: StudioDeviceStore.TransportReceipt?
     @State private var reportRefreshNotice: String?
     @State private var reportRefreshID: UUID?
     @State private var reportRefreshStarted: TimeInterval?
@@ -289,21 +442,35 @@ struct StudioPrintSheet: View {
     @State private var nozzleOffset: Option = .auto
     @State private var timelapse = false
     @State private var nozzleMapping: [Int]?
-    @State private var recommendedNozzleMapping: [Int]?
+    @State private var assignment = StudioHotendAssignment()
+    @State private var assignmentTask: Task<Void, Never>?
+    @State private var assignmentTimeout: Task<Void, Never>?
+    @State private var lastCompanionQuery: ContinuousClock.Instant?
+    @State private var controllerRefresh: Task<Void, Never>?
+    @State private var controllerRefreshID: UUID?
+    @State private var automaticCheckGeneration: UUID?
+    @State private var checkedModelProof: StudioRemotePrintModelProof?
+    @State private var controllerCheckFailed = false
+    private var mappingRequest: UUID? { assignment.token }
+    private var recommendedNozzleMapping: [Int]? { assignment.recommendation }
+    private var recommendedHotendReview: StudioPrintHotendChoice.Review? {
+        assignment.recommendation == nil ? nil : assignment.request?.review
+    }
+    private var nozzleMappingDynamic: Bool { recommendedHotendReview?.slice.dynamic == true }
+    private var nozzleReplacementTarget: Int? { recommendedHotendReview?.replacementTarget }
     @State private var manualHotends: [Int: Int] = [:]
     @State private var manualHotendReview: StudioPrintHotendChoice.Review?
-    @State private var recommendedHotendReview: StudioPrintHotendChoice.Review?
     /// Static left-only verification, captured without a mapping query.
     @State private var fixedLeftReview: StudioPrintHotendChoice.Review?
     @State private var choosingHotendFor: Int?
-    @State private var nozzleMappingNeeded = false
-    @State private var nozzleMappingDynamic = false
-    @State private var nozzleReplacementTarget: Int?
-    @State private var nozzleMappingState: String?
-    /// The hotend query whose answer we're waiting for; older answers are ignored.
-    @State private var mappingRequest: UUID?
+    private var nozzleMappingNeeded: Bool {
+        guard package != nil, twoNozzles else { return false }
+        return StudioPrintHotendChoice.requiresMapping(isH2C: isH2CPrint, twoNozzles: twoNozzles,
+            dynamic: completedRouting?.dynamic == true, usedExtruders: filaments.map(\.extruder),
+            observedRack: device.snapshot?.nozzles.contains { $0.location == "rack" } == true)
+    }
     /// The printer hasn't reported its hotends yet (dual-nozzle printers only).
-    @State private var hotendReportMissing = false
+    private var hotendReportMissing: Bool { package != nil && twoNozzles && device.snapshot?.nozzlesReported != true }
     /// The plate uses a filament the project list doesn't have.
     @State private var unmappedFilament = false
     @State private var jobID: UUID?
@@ -352,7 +519,7 @@ struct StudioPrintSheet: View {
             return "Refresh the printer to verify the mounted nozzle size before printing."
         }
         guard abs(actual - expected) < 0.0001 else {
-            return "This plate needs a \(StudioDevicePresentation.number(expected)) mm nozzle. The printer reports \(StudioDevicePresentation.number(actual)) mm. Sync the printer in Prepare and slice again."
+            return "This plate needs a \(StudioDevicePresentation.number(expected)) mm nozzle. The printer reports \(StudioDevicePresentation.number(actual)) mm. Check the nozzle size in Printers, then slice again once the profile matches."
         }
         return nil
     }
@@ -388,7 +555,7 @@ struct StudioPrintSheet: View {
         device.snapshot?.printerName ?? device.endpoint?.displayName ?? "Printer"
     }
     private var printerIdle: Bool {
-        StudioLANPrinter.idleStates.contains((device.snapshot?.state ?? "").uppercased())
+        StudioLANPrinter.idleStates.contains((device.printReviewSnapshot?.state ?? "").uppercased())
     }
     private var reportedPrinterModel: String? {
         inventoryKey?.model ?? device.reportedSetupModel
@@ -419,6 +586,9 @@ struct StudioPrintSheet: View {
         return "This plate is set up for \(prepared). The connected printer is \(reported). Choose it in Prepare, then slice again."
     }
 
+    private static let missingModelCode = "Companion can’t verify this model yet. Update Companion if needed, then refresh the printer."
+    private static let needsH2CReport = "Refresh the H2C to verify both extruders, its hotends and AMS."
+
     private func projectPrintModelProblem(for route: StudioLANPrintJob.Route?) -> String? {
         if device.observedPrinterSyncInventory?.modelConflict == true {
             return StudioPrinterSyncError.conflictingModel.localizedDescription
@@ -447,13 +617,14 @@ struct StudioPrintSheet: View {
                   let companionModel = proof.exactModel else {
                 return "Waiting for Companion to verify this printer."
             }
-            guard let code = proof.printerModel, !code.isEmpty else {
-                return "Refresh the printer in Companion to verify its model for this plate."
-            }
+            if let mismatch = Self.modelMismatch(prepared: prepared, reported: companionModel) { return mismatch }
             guard controller?.status?.lan_print?.feed_review == 1 else {
                 return "Update Companion to verify filament and nozzle assignments, or connect directly on the printer’s network."
             }
-            if let mismatch = Self.modelMismatch(prepared: prepared, reported: companionModel) { return mismatch }
+            guard let schema = proof.feedReviewVersion(controller?.status?.lan_print) else { return Self.missingModelCode }
+            if schema == 2, device.h2cProductBinding(serial: proof.printerSerialSHA256) == nil {
+                return Self.needsH2CReport
+            }
             if reported == nil, device.authenticatedVersionA1ProjectModel == companionModel { reported = companionModel }
         }
         guard let reported else { return "Waiting to verify the printer model for this plate." }
@@ -514,14 +685,19 @@ struct StudioPrintSheet: View {
         for (physical, diameter) in zip(preset.physicalExtruderMap, preset.nozzleDiameters) {
             guard let mountedDiameter = hardware.nozzles.first(where: { $0.id == physical })?.diameter,
                   abs(mountedDiameter - diameter) < 0.0001 else {
-                return "The mounted nozzle sizes differ from this plate. Sync the printer in Prepare, then slice again."
+                return "The mounted nozzle sizes differ from this plate. Check the nozzle size in Printers, then slice again once the profile matches."
             }
         }
         return nil
     }
     /// gcode_state stays IDLE while the printer loads filament or answers another command.
+    static func firmwareBlock(_ upgrade: StudioFirmwareUpgradeState?) -> String? {
+        guard let upgrade, upgrade.isUpdating || upgrade.forceUpgrade || upgrade.consistencyRequest else { return nil }
+        return StudioLANCommandError.printerUpdating.localizedDescription
+    }
+
     private var printerOperationInFlight: String? {
-        if device.snapshot?.isChangingFilament == true { return "The printer is changing filament. Wait until it finishes." }
+        if device.printReviewSnapshot?.isChangingFilament == true { return "The printer is changing filament. Wait until it finishes." }
         if device.controlCommandInFlight != nil { return "The printer is still answering another command. Wait a moment." }
         return nil
     }
@@ -543,6 +719,7 @@ struct StudioPrintSheet: View {
     /// Why the AMS slots can't be read again now (nil when they can).
     private var slotsRefreshReason: String? {
         if sending || job != nil { return "Wait for the print to finish sending." }
+        if waitingForDirectReport { return "Waiting for the printer’s reply." }
         if package == nil { return preparing || problem == nil ? "Wait for the print file to be prepared." : "Resolve the print-file issue shown above." }
         return nil
     }
@@ -588,17 +765,9 @@ struct StudioPrintSheet: View {
         if StudioRemoteStorage.identity(controller: controller, device: device) != nil { return .viaMac }
         return nil
     }
-    private var canPrint: Bool {
-        routeIdentityBlock(gate.route, forProject: true) == nil && !preparing && !sending && !reviewingPreviousMotion && fileTransfers.blockingRecord == nil && job == nil && package != nil &&
-        projectPrintModelProblem(for: gate.route) == nil && singleToolProblem == nil && fixedDualNozzleProblem == nil && rackReviewProblem == nil &&
-        (confirmedExternalSpool != nil || printSlotsAreCurrent(filaments, binding: slotInventoryBinding)) && printerIdle && !unmappedFilament &&
-        printerModelMismatch == nil && printerOperationInFlight == nil &&
-        packagePlateNumber == chosenPlate.number &&
-        gate.allowsPrint && lan.blockingJob == nil && lan.watchingJob == nil && !hotendReportMissing &&
-        StudioStorageStore.printFromStorageBlocker == nil &&
-        manualHotendProblem == nil && fixedLeftProblem == nil &&
-        (!nozzleMappingNeeded || (mappingRequest == nil && nozzleMapping != nil && hotendsAssigned))
-    }
+    // The footer and Print both use the same check. The sender rechecks
+    // these facts at the upload and command boundaries.
+    private var canPrint: Bool { !preparing && blocker == nil }
 
     /// The Mac route's view of the paired controller.
     private var link: (any StudioRemotePrintLink)? { controller.map { StudioControllerRemotePrintLink($0) } }
@@ -669,16 +838,16 @@ struct StudioPrintSheet: View {
         } message: {
             Text("Save this plate to \(printerName)'s storage. Start it later from the printer or Storage.")
         }
-        .alert("Have you checked storage?", isPresented: $confirmFileChecked) {
+        .alert("Have you checked storage?", isPresented: Binding(
+            get: { reviewTransfer != nil }, set: { if !$0 { reviewTransfer = nil } }), presenting: reviewTransfer) { record in
             Button("I checked storage") {
-                if let record = fileTransfers.blockingRecord {
-                    if record.controllerID == nil { fileTransfers.acknowledge(record.id) }
-                    else { Task { await fileTransfers.checkWithMac(controller: controller, device: device, acknowledge: true) } }
-                }
+                guard fileTransfers.blockingRecord?.id == record.id else { return }
+                if record.controllerID == nil { fileTransfers.acknowledge(record.id) }
+                else { checkTransfer(record, acknowledge: true) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The earlier transfer could have left a complete or partial file. Check the printer's storage before sending another copy. This doesn't delete or start anything.")
+        } message: { record in
+            Text("Check storage on " + transferPrinterName(record) + " for a complete or partial file before sending another copy. This doesn’t delete or start anything.")
         }
         .sheet(item: $previousMotionReview) { reviewed in previousMotionReviewSheet(reviewed) }
         .alert("Previous action review", isPresented: Binding(
@@ -691,12 +860,41 @@ struct StudioPrintSheet: View {
         .onReceive(device.jobObservations) { observation in
             recordFullReportForRefresh(observation)
         }
+        .onReceive(device.groupingInventoryChanges) { _ in
+            // Identical full reports can renew expired slots without any
+            // display change. Ignore temperature traffic and other deltas.
+            guard observedFullReceipt != device.printFullReceipt, device.directPrintReadSession != nil else { return }
+            observedFullReceipt = device.printFullReceipt
+            refreshSlotsIfWaiting()
+        }
+        .task(id: directReviewWindow) { await checkDirectReview() }
+        .onChange(of: device.activitySessionID) { directCheck = nil }
         .onChange(of: device.phase) { _, phase in
             if ![.connected, .stale].contains(phase) || device.activitySessionID != reportRefreshSession {
                 retireReportRefresh()
             }
         }
-        .onDisappear { retireReportRefresh() }
+        .onDisappear {
+            retireReportRefresh()
+            controllerRefresh?.cancel()
+            controllerRefresh = nil
+            controllerRefreshID = nil
+            setAssignment(.inactive)
+        }
+        .onChange(of: automaticProofCheck) { _, generation in
+            guard let generation, automaticCheckGeneration != generation else { return }
+            automaticCheckGeneration = generation
+            refreshCompanion(automatic: true)
+        }
+        .task(id: controllerRefreshID) {
+            guard let id = controllerRefreshID else { return }
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            guard controllerRefreshID == id else { return }
+            controllerRefresh?.cancel()
+            controllerRefresh = nil
+            controllerRefreshID = nil
+            controllerCheckFailed = true
+        }
         .alert("Clear this print warning?", isPresented: Binding(
             get: { directAcknowledgement != nil }, set: { if !$0 { directAcknowledgement = nil } }),
                presenting: directAcknowledgement) { pending in
@@ -747,15 +945,15 @@ struct StudioPrintSheet: View {
         }
         .onChange(of: flowCalibration) {
             saveOptions()
-            if fixedLeftReviewNeeded { refreshFixedLeftReview(); return }
-            guard nozzleMappingNeeded, completedRouting?.dynamic == false else { return }
-            nozzleMapping = nil
-            Task { await refreshNozzleMapping() }
+            if fixedLeftReviewNeeded { refreshFixedLeftReview() }
         }
         // While no job exists, the slots follow the printer's report: a sheet opened
         // before the printer connected fills in once it reports its AMS.
         .onChange(of: inventoryKey) { refreshSlotsIfWaiting() }
         .onChange(of: gate.route) { refreshSlotsIfWaiting() }
+        // Includes same-route Companion proof changes even when the printer
+        // and AMS inventories did not change at all.
+        .onChange(of: assignmentInput) { setAssignment(assignmentInput) }
         .onChange(of: bedLeveling) { saveOptions() }
         .onChange(of: nozzleOffset) { saveOptions() }
         .onChange(of: timelapse) { saveOptions() }
@@ -812,12 +1010,34 @@ struct StudioPrintSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func transferPrinterName(_ record: StudioFileTransferRecord) -> String {
+        let candidates = transferFleet?.members.map(\.store) ?? [device]
+        for candidate in candidates {
+            if let endpoint = candidate.endpoint,
+               StudioRemotePrintPolicy.printerSerialSHA256(endpoint.serial) == record.printerSHA256 {
+                return endpoint.displayName + " (ending in " + endpoint.serialSuffix + ")"
+            }
+        }
+        return "the original printer"
+    }
+
+    private func checkTransfer(_ record: StudioFileTransferRecord, acknowledge: Bool) {
+        let owner = transferFleet?.firstController ?? controller
+        Task {
+            await fileTransfers.checkWithMac(controller: owner, device: device, acknowledge: acknowledge, expectedID: record.id)
+        }
+    }
+
     @ViewBuilder private var fileTransferPanel: some View {
-        if let record = fileTransfers.latest {
+        if let record = fileTransfers.blockingRecord ?? fileTransfers.latest {
             VStack(alignment: .leading, spacing: StudioSpace.x8) {
                 Label(record.state == .completed ? "File saved" : "File transfer", systemImage: "doc.badge.arrow.up")
                     .studioFont(.body, weight: .semibold)
                 Text(record.title).studioFont(.footnote)
+                if record.blocks {
+                    Text("Destination: " + transferPrinterName(record)).studioFont(.footnote)
+                        .accessibilityIdentifier("print.fileTransfer.destination")
+                }
                 if fileTransfers.isSending {
                     ProgressView(value: Double(fileTransfers.sentBytes), total: Double(max(1, record.byteCount)))
                     Button(record.controllerID == nil ? "Stop transfer" : "Stop waiting") { fileTransfers.cancel() }
@@ -828,12 +1048,15 @@ struct StudioPrintSheet: View {
                     }
                 } else {
                     Text(record.reason ?? "").studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
-                    if record.controllerID != nil && record.state == .uncertain {
-                        Button("Check with Companion") { Task { await fileTransfers.checkWithMac(controller: controller, device: device) } }
-                            .buttonStyle(.studioSecondary).disabled(fileTransfers.checkingID != nil)
+                    if record.controllerID != nil && record.blocks {
+                        Button(fileTransfers.checkingID == nil ? "Check with Companion" : "Checking…") {
+                            checkTransfer(record, acknowledge: false)
+                        }
+                        .buttonStyle(.studioSecondary).disabled(fileTransfers.checkingID != nil)
+                        .accessibilityIdentifier("print.fileTransfer.check")
                     }
                     if record.blocks {
-                        Button("Check storage…") { confirmFileChecked = true }.buttonStyle(.studioSecondary)
+                        Button("Check storage…") { reviewTransfer = record }.buttonStyle(.studioSecondary)
                             .disabled(fileTransfers.checkingID != nil)
                     }
                 }
@@ -1044,12 +1267,14 @@ struct StudioPrintSheet: View {
             .background(StudioColor.warning.opacity(0.1), in: RoundedRectangle(cornerRadius: StudioRadius.tile, style: .continuous))
             .studioErased()
         }
-        if let reportRefreshNotice, !conflictingPrinter {
+        if showsDirectCheck {
+            StudioDirectPrintCheckNotice(device: device, check: $directCheck, prefix: "print", retry: refreshSlots)
+        } else if let reportRefreshNotice, !conflictingPrinter {
             Label(reportRefreshNotice, systemImage: "clock")
                 .studioFont(.footnote).foregroundStyle(StudioColor.warning)
                 .accessibilityIdentifier("print.report-refresh-notice")
         }
-        if let problem, !((gate.route == nil || conflictingPrinter) && problem == Self.needsReportText) {
+        if let problem, !((gate.route == nil || conflictingPrinter || showsDirectCheck) && problem == Self.needsReportText) {
             VStack(alignment: .leading, spacing: StudioSpace.x12) {
                 Label(problem, systemImage: "exclamationmark.triangle.fill").studioFont(.body)
                     .foregroundStyle(StudioColor.warning).fixedSize(horizontal: false, vertical: true)
@@ -1097,15 +1322,8 @@ struct StudioPrintSheet: View {
         .background(StudioColor.surface, in: RoundedRectangle(cornerRadius: StudioRadius.tile, style: .continuous))
     }
 
-    /// A completed assignment query with no usable result needs a retry, not a waiting label.
-    /// This only affects presentation; the print admission checks remain authoritative.
-    private var hotendAssignmentFailed: Bool {
-        job == nil && nozzleMappingNeeded && mappingRequest == nil &&
-            nozzleMapping == nil && nozzleMappingState != nil
-    }
-
     /// The status pill: neutral text on a neutral capsule; only the dot carries state.
-    /// It shows the printer's own state only (Ready, Busy, Not connected, or
+    /// It shows the printer's own state only (Idle, Busy, Not connected, or
     /// Connected before it reports one). What stops this print is said once,
     /// in the card it concerns, with the footer's one line.
     private var printerState: (text: String, color: Color) {
@@ -1114,7 +1332,7 @@ struct StudioPrintSheet: View {
         let reported = device.statusIsFresh && !(device.snapshot?.state ?? "").isEmpty
         let text = connected && !reported ? "Connected"
             : StudioRemotePrintText.printerStatus(connected: connected, needsAttention: false, printerIdle: printerIdle)
-        let color = text == "Ready" ? StudioColor.success : text == "Busy" ? StudioColor.warning : StudioColor.textTertiary
+        let color = text == "Busy" ? StudioColor.warning : StudioColor.textTertiary
         return (text, color)
     }
 
@@ -1244,19 +1462,21 @@ struct StudioPrintSheet: View {
                     !unmappedFilament && gate.route != nil &&
                     (!nozzleMappingNeeded || (hotendsAssigned && !hotendReportMissing && mappingRequest == nil &&
                                               manualHotendProblem == nil && currentHotendReview != nil)))
-                Button { refreshSlots() } label: {
-                    StudioSymbol("arrow.clockwise", size: 15, relativeTo: .subheadline, weight: .medium)
-                        .frame(width: StudioSize.minimumTarget, height: StudioSize.minimumTarget).contentShape(Rectangle())
+                if !showsDirectCheck {
+                    Button { refreshSlots() } label: {
+                        StudioSymbol("arrow.clockwise", size: 15, relativeTo: .subheadline, weight: .medium)
+                            .frame(width: StudioSize.minimumTarget, height: StudioSize.minimumTarget).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(StudioColor.textSecondary)
+                    .help(slotsRefreshReason ?? "Read the AMS slots again")
+                    .accessibilityLabel("Read the AMS slots again")
+                    .accessibilityIdentifier("print.sheet.slots.refresh")
+                    .studioDisabledReason(slotsRefreshReason)
                 }
-                .buttonStyle(.plain).foregroundStyle(StudioColor.textSecondary)
-                .help(slotsRefreshReason ?? "Read the AMS slots again")
-                .accessibilityLabel("Read the AMS slots again")
-                .accessibilityIdentifier("print.sheet.slots.refresh")
-                .studioDisabledReason(slotsRefreshReason)
             }
             // With no printer the Printer card already says to connect; only a
             // connected printer's missing report is worth a line here.
-            if !isRackPrint && availableExternalSpool == nil && slots.isEmpty && gate.route != nil {
+            if !showsDirectCheck && !isRackPrint && availableExternalSpool == nil && slots.isEmpty && gate.route != nil {
                 HStack(spacing: StudioSpace.x12) {
                     Label(inventoryKey == nil ? "Waiting for the printer's AMS report…" : "No AMS spools reported.",
                           systemImage: inventoryKey == nil ? "hourglass" : "tray")
@@ -1315,13 +1535,13 @@ struct StudioPrintSheet: View {
                                         .studioFont(.caption).foregroundStyle(StudioColor.textSecondary).lineLimit(1)
                                 }
                             } else {
-                                let offline = slots.isEmpty && gate.route == nil
-                                let tone = offline ? StudioColor.textTertiary : StudioColor.warning
-                                Image(systemName: offline ? "minus.circle" : "exclamationmark.circle.fill")
+                                let placeholder = slots.isEmpty && (gate.route == nil || showsDirectCheck)
+                                let tone = placeholder ? StudioColor.textTertiary : StudioColor.warning
+                                Image(systemName: placeholder ? "minus.circle" : "exclamationmark.circle.fill")
                                     .foregroundStyle(tone)
-                                Text(offline ? "AMS slot" : slots.isEmpty && inventoryKey == nil ? "Waiting…" : "Choose slot")
+                                Text(placeholder ? "AMS slot" : slots.isEmpty && inventoryKey == nil ? "Waiting…" : "Choose slot")
                                     .studioFont(.body)
-                                    .foregroundStyle(offline ? StudioColor.textTertiary : StudioColor.textPrimary)
+                                    .foregroundStyle(placeholder ? StudioColor.textTertiary : StudioColor.textPrimary)
                             }
                             Spacer(minLength: 0)
                             StudioSymbol("chevron.up.chevron.down", size: 11, relativeTo: .caption, weight: .semibold,
@@ -1503,9 +1723,8 @@ struct StudioPrintSheet: View {
                   let index = filaments.firstIndex(of: filament) else { return }
             filaments[index].slot = slot
             manualSlotChoices[filament.index] = filaments[index]
-            nozzleMapping = nil; choosingSlotFor = nil
+            choosingSlotFor = nil
             if fixedLeftReviewNeeded { refreshFixedLeftReview() }
-            else { Task { await refreshNozzleMapping() } }
         } label: {
             VStack(alignment: .leading, spacing: StudioSpace.x4) {
                 HStack(spacing: StudioSpace.x8) {
@@ -1605,19 +1824,16 @@ struct StudioPrintSheet: View {
             .studioFont(.footnote)
             .tint(StudioColor.textSecondary)
             .foregroundStyle(StudioColor.textSecondary)
-        } else {
+        } else if let message = assignmentMessage {
             HStack(spacing: StudioSpace.x12) {
-                if nozzleMappingState == nil { ProgressView() }
-                Text(nozzleMappingState ?? "Asking the printer which hotends to use…")
+                if mappingRequest != nil { ProgressView() }
+                Text(message)
                     .studioFont(.body).foregroundStyle(StudioColor.textSecondary).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("print.sheet.hotends.status")
-                // The next step sits with the reason: the same read-only
-                // assignment query the footer used to offer.
-                if hotendAssignmentFailed {
+                if let action = assignmentAction {
                     Spacer(minLength: StudioSpace.x8)
-                    Button("Ask again") { Task { await refreshNozzleMapping() } }
+                    Button(action.title, action: action.run)
                         .buttonStyle(.studioSecondary).fixedSize()
-                        .disabled(sending)
                         .accessibilityIdentifier("print.sheet.hotends.askAgain")
                 }
             }
@@ -1688,10 +1904,17 @@ struct StudioPrintSheet: View {
     /// What still stands between this plate and Print, each with its fix.
     private var blocker: (text: String, action: (title: String, run: () -> Void)?)? {
         if preparing { return nil }
+        if sending || lan.isSending { return ("Sending the print file…", nil) }
+        if job != nil { return ("Check the existing print before starting another.", nil) }
+        if reviewingPreviousMotion { return ("Checking the previous action…", nil) }
         if let issue = lan.recordIssue { return (issue, nil) }
         if fileTransfers.blockingRecord != nil { return ("Finish or check the file transfer above before printing.", nil) }
-        if let package, let issue = model.printPreparationProblem(package, plate: chosenPlate.index) {
+        guard let package else { return ("Prepare this plate before printing.", ("Back to Prepare", { backToPrepare() })) }
+        if let issue = model.printPreparationProblem(package, plate: chosenPlate.index) {
             return (issue, ("Back to Prepare", { backToPrepare() }))
+        }
+        guard packagePlateNumber == chosenPlate.number else {
+            return ("The print file belongs to another plate. Prepare this plate again.", ("Back to Prepare", { backToPrepare() }))
         }
         if conflictingPrinter {
             return ("Verify the printer model before sending. You can still save the sliced file.", nil)
@@ -1705,21 +1928,28 @@ struct StudioPrintSheet: View {
             }
             return (StudioRemotePrintText.admissionIssue(admission), ("Check again", { Task { await controller?.refresh() } }))
         }
+        if routeGate.route == nil, directReviewSession != nil {
+            return ("The printer’s status is out of date.", showsDirectCheck ? nil : printerRefreshAction)
+        }
+        if routeGate.route == nil, let reason = controller?.additionalPrinterGuidance {
+            return (controllerRefresh == nil ? reason : "Checking Companion and printer status…", printerRefreshAction)
+        }
         if routeGate.route == nil, let reason = routeGate.mac?.reason,
-           link?.remotePrintStatusIsFresh == true { return (reason, ("Check again", { Task { await controller?.refresh() } })) }
+           link?.remotePrintStatusIsFresh == true { return (reason, printerRefreshAction) }
         // The Printer card says "Not connected" once, with Connect printer; the
         // footer only gives the step.
         if routeGate.route == nil {
             return (device.statusIsFresh ? "Live printer status is available. Set up a print connection to send this job." : "Connect the printer to print.", nil)
         }
         if let mismatch = printerModelMismatch { return (mismatch, ("Back to Prepare", { backToPrepare() })) }
-        if let identity = routeIdentityBlock(routeGate.route, forProject: true) {
-            if isRackPrint, routeGate.route == .direct { return (identity, ("Refresh printer", { requestPrinterReport() })) }
-            return (identity, nil)
+        if let identity = routeIdentityBlock(routeGate.route, forProject: true) ?? projectPrintModelProblem(for: routeGate.route) {
+            return (controllerRefresh == nil ? identity : "Checking Companion and printer status…", printerRefreshAction)
         }
-        if let identity = projectPrintModelProblem(for: routeGate.route) { return (identity, nil) }
+        if let firmware = Self.firmwareBlock(device.printReviewSnapshot?.firmwareUpgradeState) {
+            return (firmware, ("Open printer", { close(); showPrinter() }))
+        }
         if let nozzles = fixedDualNozzleProblem ?? rackReviewProblem {
-            return (nozzles, isRackPrint ? ("Refresh printer", { requestPrinterReport() }) : nil)
+            return (nozzles, printerRefreshAction)
         }
         if let operation = printerOperationInFlight { return (operation, ("Open printer", { close(); showPrinter() })) }
         if lan.watchingJob != nil {
@@ -1743,7 +1973,8 @@ struct StudioPrintSheet: View {
             let limit = gate.maximumMacPackageBytes / 1_048_576
             return ("This print file is \(size) MB. Printing through your computer is limited to \(limit) MB for now; print on the printer’s local network instead.", nil)
         }
-        if package == nil, problem != nil { return ("Resolve the print-file issue shown above.", nil) }
+        guard routeGate.allowsPrint else { return ("Check the printer connection and previous print.", printerRefreshAction) }
+        if showsDirectCheck { return ("Print requires a verified nozzle and filament.", nil) }
         if let singleToolProblem { return (singleToolProblem, ("Read again", { refreshSlots() })) }
         if let fixedLeftProblem {
             return (fixedLeftProblem, ("Read again", { refreshSlots() }))
@@ -1752,10 +1983,13 @@ struct StudioPrintSheet: View {
             if canUseRecommendedHotends {
                 return (manualHotendProblem, ("Review hotends", { reviewJump = .init(section: "print.review.hotends") }))
             }
-            return (manualHotendProblem, ("Ask again", { Task { await refreshNozzleMapping() } }))
+            return (manualHotendProblem, ("Ask again", { setAssignment(assignmentInput, retry: true) }))
         }
         if unmappedFilament { return ("This plate uses a filament that isn't in the project's list. Slice the plate again.", nil) }
-        if hotendReportMissing { return ("Waiting for the printer to report its hotends.", ("Ask again", { Task { await prepare() } })) }
+        if hotendReportMissing { return ("Waiting for the printer to report its hotends.", ("Refresh printer", { refreshSlots() })) }
+        if !device.statusIsFresh || (device.snapshot?.state ?? "").isEmpty {
+            return ("Refresh the printer to check that it’s idle.", printerRefreshAction)
+        }
         if !printerIdle { return ("The printer is busy. Wait until it finishes.", ("Open printer", { close(); showPrinter() })) }
         if confirmedExternalSpool == nil && !allMapped {
             if !slots.isEmpty {
@@ -1796,13 +2030,20 @@ struct StudioPrintSheet: View {
         if confirmedExternalSpool == nil && !printSlotsAreCurrent(filaments, binding: slotInventoryBinding) {
             return ("Waiting for the printer's AMS report.", ("Read again", { refreshSlots() }))
         }
-        // Ask again sits with the reason in the Hotends card.
-        if hotendAssignmentFailed {
-            return ("Check the hotend assignment.", ("Review hotends", { reviewJump = .init(section: "print.review.hotends") }))
+        if nozzleMappingNeeded, mappingRequest != nil || nozzleMapping == nil {
+            return (assignment.message ?? "Check the hotend assignment.", assignmentAction)
         }
-        if nozzleMappingNeeded && nozzleMapping == nil { return ("Waiting for the printer's hotend assignment.", nil) }
         if nozzleMappingNeeded && !hotendsAssigned {
-            return ("The printer didn't assign a hotend to every filament.", ("Ask again", { Task { await refreshNozzleMapping() } }))
+            return ("The printer didn't assign a hotend to every filament.", ("Ask again", { setAssignment(assignmentInput, retry: true) }))
+        }
+        if !isRackPrint {
+            guard let evidence = feedEvidence(for: reviewedFilaments, mapping: nozzleMappingNeeded ? nozzleMapping : nil) else {
+                return ("Refresh the printer and check the loaded filament and nozzle size before printing.", printerRefreshAction)
+            }
+            if routeGate.route == .viaMac, isH2CPrint, let proof = link?.remoteProjectPrintModelProof,
+               evidence.handoffTools(proof: proof, lan: controller?.status?.lan_print) == nil {
+                return ("Update Companion to verify the H2C hotend positions and flow, then refresh the printer.", printerRefreshAction)
+            }
         }
         return nil
     }
@@ -1820,8 +2061,9 @@ struct StudioPrintSheet: View {
             .padding(.horizontal, StudioSpace.x20).padding(.vertical, StudioSpace.x12)
             .background { footerGround }
         } else {
+            let currentBlocker = blocker
             HStack(spacing: StudioSpace.x16) {
-                if let blocker {
+                if let blocker = currentBlocker {
                     Label(blocker.text, systemImage: "info.circle").studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if let action = blocker.action {
@@ -1851,7 +2093,7 @@ struct StudioPrintSheet: View {
                     .frame(minWidth: 110)
                 }
                 .buttonStyle(.studioPrimary)
-                .disabled(!canPrint)
+                .disabled(preparing || currentBlocker != nil)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("print.sheet.send")
             }
@@ -1923,7 +2165,9 @@ struct StudioPrintSheet: View {
               StudioPrintHotendChoice.slotsMatch(filaments, current: reportedSlots(ams)),
               StudioPrintHotendChoice.unambiguous(inventory.nozzles, replacementTarget: reported.replacementTarget) else { return nil }
         return .init(slice: slice, inventory: inventory, ams: ams, replacementTarget: reported.replacementTarget,
-                     package: package, filaments: filaments, calibration: flowCalibration.rawValue)
+                     package: package, filaments: filaments, calibration: flowCalibration.rawValue,
+                     v0Nozzles: !slice.dynamic && nozzleMappingNeeded
+                        ? StudioPrintHotendChoice.Review.queryNozzles(reported.nozzles) : [])
     }
 
     @MainActor private func refreshFixedLeftReview() {
@@ -1942,6 +2186,9 @@ struct StudioPrintSheet: View {
         // A printer recommendation needs the same current semantic validation
         // as an override. While no reply exists, the existing waiting UI applies.
         guard nozzleMappingNeeded, let mapping = nozzleMapping else { return nil }
+        guard assignment.input == assignmentInput else {
+            return "The printer or print setup changed. Ask for hotend assignments again."
+        }
         let current = currentHotendReview
         if let problem = StudioPrintHotendChoice.reviewProblem(mapping: mapping, reviewed: recommendedHotendReview, current: current) {
             return problem
@@ -2171,6 +2418,9 @@ struct StudioPrintSheet: View {
     /// Re-prepares the package for another plate (its own G-code and filaments).
     private func choosePlate(_ index: Int) {
         guard index != chosenPlate.index, !preparing, !sending, job == nil else { return }
+        setAssignment(.inactive)
+        controllerRefresh?.cancel(); controllerRefresh = nil; controllerRefreshID = nil
+        checkedModelProof = nil; controllerCheckFailed = false
         plateIndex = index; package = nil; problem = nil; filaments = []; nozzleMapping = nil
         manualSlotChoices = [:]; manualHotends = [:]; manualHotendReview = nil
         Task { await prepare() }
@@ -2196,7 +2446,62 @@ struct StudioPrintSheet: View {
         reportRefreshNotice = nil
     }
 
+    private var directReviewSession: UUID? {
+        guard gate.route == .direct || (gate.route == nil && device.phase == .stale) else { return nil }
+        return device.directPrintReadSession
+    }
+
+    /// The report notice owns recovery until a new full report arrives.
+    /// A timeout enables Retry only, never Print.
+    private var showsDirectCheck: Bool {
+        guard let directCheck, !sending, job == nil, !conflictingPrinter else { return false }
+        return directReviewSession == directCheck.session
+    }
+
+    private var waitingForDirectReport: Bool { showsDirectCheck && directCheck?.timedOut == false }
+
+    private struct DirectReviewWindow: Equatable {
+        let session: UUID
+        let received: TimeInterval?
+    }
+
+    private var directReviewWindow: DirectReviewWindow? {
+        guard !preparing, !sending, package != nil, job == nil,
+              let session = directReviewSession, printerModelMismatch == nil else { return nil }
+        let report = device.printerSyncObservation()
+        let hardware = try? device.printerSyncInventory(.printer, catalog: model.catalog)
+        let source = inventoryKey != nil ? report?.amsReceipt?.receivedUptime :
+            (availableExternalSpool != nil ? device.printFullReceipt?.receivedUptime : nil)
+        guard hardware != nil, let nozzle = report?.nozzleReceipt?.receivedUptime, let source else {
+            return .init(session: session, received: nil)
+        }
+        return .init(session: session, received: min(nozzle, source))
+    }
+
+    /// One recovery on opening a review with missing evidence, or when the
+    /// current evidence expires during review. Further reads require a tap.
+    @MainActor private func checkDirectReview() async {
+        guard let window = directReviewWindow else { return }
+        if let received = window.received {
+            let remaining = received + 30.05 - ProcessInfo.processInfo.systemUptime
+            if remaining > 0 {
+                do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+            }
+        }
+        guard !Task.isCancelled, let current = directReviewWindow,
+              current.session == window.session, current.received == nil else { return }
+        refreshSlotsIfWaiting()
+        if requestedDirectSession != window.session { requestPrinterReport() }
+    }
+
     @MainActor private func requestPrinterReport() {
+        if let session = directReviewSession {
+            guard !waitingForDirectReport else { return }
+            retireReportRefresh()
+            requestedDirectSession = session
+            directCheck = StudioDirectPrintCheck(device: device, session: session)
+            return
+        }
         let refreshID = UUID(), started = ProcessInfo.processInfo.systemUptime
         reportRefreshID = refreshID
         reportRefreshNotice = nil
@@ -2226,7 +2531,9 @@ struct StudioPrintSheet: View {
         preparing = true
         defer { preparing = false }
         if package == nil { loadPrintOptions() }
-        requestPrinterReport()
+        // Direct P-series review checks the assembled plate before requesting
+        // anything. A current report needs no extra pushall.
+        if directReviewSession == nil { requestPrinterReport() }
         if plateIndex == nil { plateIndex = model.plateLayout.active }
         let target = plateIndex ?? model.plateLayout.active
         guard let built = await model.prepareControllerPackage(plate: target, confirmedConflict: confirmedConflict),
@@ -2256,9 +2563,10 @@ struct StudioPrintSheet: View {
             // The tray type the printer uses for this preset (Support for PLA is PLA-S).
             return StudioBridgePrintFilament(index: index, presetName: preset?.displayName ?? name,
                 material: preset?.matchTrayType ?? "", filamentID: preset?.filamentID ?? "",
-                color: colors.indices.contains(index) ? colors[index] : "#808080", extruder: extruder, slot: nil)
+                color: colors.indices.contains(index) ? colors[index] : "#808080", extruder: extruder, slot: nil,
+                settingID: preset?.settingID ?? "")
         }
-        await readSlots()
+        readSlots()
     }
 
     static let needsReportText = "Waiting for the printer's report to match filaments to AMS slots."
@@ -2280,9 +2588,9 @@ struct StudioPrintSheet: View {
            printSlotsAreCurrent(filaments, binding: slotInventoryBinding) {
             // An unrelated tray changed. Show it in the picker and retain the reviewed choices.
             slots = reportedSlots(inventory)
-            if !nozzleMappingNeeded || recommendedHotendReview == currentHotendReview { return }
+            return
         }
-        Task { await readSlots() }
+        readSlots()
     }
 
     // MARK: Remembered print options (per printer model, as on desktop)
@@ -2310,7 +2618,42 @@ struct StudioPrintSheet: View {
     private func refreshSlots() {
         guard job == nil, !sending, package != nil else { return }
         requestPrinterReport()
-        Task { await readSlots() }
+        refreshCompanion(automatic: false)
+        readSlots()
+    }
+
+    /// A single read on an incomplete connection can recover proof that
+    /// arrived during preparation. Never loop on unsupported firmware or hosts.
+    private var automaticProofCheck: UUID? {
+        guard !preparing, !sending, job == nil, package != nil, gate.route == .viaMac,
+              printerModelMismatch == nil, let controller,
+              routeIdentityBlock(.viaMac, forProject: true) != nil || projectPrintModelProblem(for: .viaMac) != nil
+        else { return nil }
+        return controller.recoveryConnectionGeneration
+    }
+
+    private func refreshCompanion(automatic: Bool) {
+        guard gate.route != .direct, let controller, controllerRefresh == nil else { return }
+        let id = UUID(), proof = link?.remoteProjectPrintModelProof
+        controllerRefreshID = id
+        checkedModelProof = nil
+        controllerCheckFailed = false
+        controllerRefresh = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            let refreshed = await controller.refreshPrintStatus()
+            guard !Task.isCancelled, controllerRefreshID == id else { return }
+            controllerRefresh = nil
+            controllerRefreshID = nil
+            controllerCheckFailed = !refreshed
+            if !automatic, refreshed, proof == link?.remoteProjectPrintModelProof {
+                checkedModelProof = proof
+            }
+        }
+    }
+
+    private var printerRefreshAction: (title: String, run: () -> Void)? {
+        guard !showsDirectCheck, controllerRefresh == nil, slotsRefreshReason == nil else { return nil }
+        return ("Refresh printer", { refreshSlots() })
     }
 
     private func reportedSlots(_ inventory: StudioPrinterSyncInventory) -> [StudioBridgePrintSlot] {
@@ -2320,10 +2663,10 @@ struct StudioPrintSheet: View {
     /// Reads the AMS slots (and hotend needs) from the printer's report and
     /// maps each filament; a slot the owner already chose is kept while it is
     /// still loaded with the same filament.
-    @MainActor private func readSlots() async {
+    @MainActor private func readSlots() {
         fixedLeftReview = nil
-        let routing = completedRouting
         var syncedSlots: [Int: StudioBridgePrintSlot] = [:]
+        var remaining: [String: Int] = [:]
         mappedPrinterSerialSHA256 = nil
         if problem == Self.needsReportText { problem = nil }
         do {
@@ -2334,100 +2677,163 @@ struct StudioPrintSheet: View {
             slotInventoryBinding = inventory.binding
             // A known system filament ID decides the spool's type, as on desktop.
             slots = reportedSlots(inventory)
+            remaining = StudioAMSPairing.remainingBySlotID(device: device, slots: inventory.slots)
             syncedSlots = model.currentSyncedFilamentSlots(in: inventory, device: device).mapValues {
                 StudioBridgePrintSlot(syncSlot: $0, catalog: model.catalog)
             }
         } catch {
             slots = []
-            slotInventoryBinding = nil
-            manualSlotChoices = [:]
-            manualHotendReview = nil
+            // Keep choices while a report is unavailable. The next report
+            // must still match their binding and contents to restore them.
             if !conflictingPrinter && confirmedExternalSpool == nil && !isRackPrint { problem = Self.needsReportText }
         }
         let rackFeeds = rackPrinter.flatMap { try? device.rackPrintFeeds(for: $0, includeCompanionReports: true).feeds } ?? []
         filaments = StudioBridgePrintPlan.autoMap(filaments, slots: slots, syncedSlots: syncedSlots,
-                                                 manualChoices: manualSlotChoices, uniqueSlots: isRackPrint) {
+                                                 manualChoices: manualSlotChoices, uniqueSlots: isRackPrint,
+                                                 remainingBySlotID: remaining) {
             !isRackPrint || compatibleRackFeed(for: $1, filament: $0, in: rackFeeds) != nil
         }
-        manualSlotChoices = manualSlotChoices.filter { filaments.contains($0.value) }
-        // Use the source-backed preset model or authenticated H2C inventory,
-        // never rack occupancy, to identify an H2C. Missing inventory still
-        // blocks the assignment review below.
-        hotendReportMissing = twoNozzles && device.snapshot?.nozzlesReported != true
-        nozzleMappingNeeded = StudioPrintHotendChoice.requiresMapping(isH2C: isH2CPrint, twoNozzles: twoNozzles,
-            dynamic: routing?.dynamic == true, usedExtruders: filaments.map(\.extruder),
-            observedRack: device.snapshot?.nozzles.contains { $0.location == "rack" } == true)
-        if nozzleMappingNeeded { await refreshNozzleMapping() }
-        else { refreshFixedLeftReview() }
+        if !slots.isEmpty { manualSlotChoices = manualSlotChoices.filter { filaments.contains($0.value) } }
+        refreshFixedLeftReview()
     }
 
-    /// Asks the printer for its hotend assignment, the read-only query Bambu
-    /// Studio sends before an H2C print (V1 for dynamic nozzle mapping, else V0),
-    /// built field for field like Bambu's DevMappingNozzle.cpp.
-    @MainActor private func refreshNozzleMapping() async {
-        let token = UUID()
-        recommendedNozzleMapping = nil
-        recommendedHotendReview = nil; choosingHotendFor = nil
-        mappingRequest = token; nozzleMapping = nil; nozzleMappingState = nil
-        guard nozzleMappingNeeded, allMapped, projectPrintModelProblem(for: gate.route) == nil,
-              let routing = completedRouting else { mappingRequest = nil; return }
-        do {
-            let diameters = model.catalog.printers.first { $0.name == model.selection.printer }?.nozzleDiameters ?? []
-            let body: [String: Any]
-            guard let queriedReview = currentHotendReview else {
-                throw StudioProblem.message("A current hotend and AMS report is needed to review this slice.")
-            }
-            nozzleMappingDynamic = routing.dynamic
-            nozzleReplacementTarget = queriedReview.replacementTarget
-            if routing.dynamic {
-                body = try StudioBridgePrintPlan.nozzleQueryV1(routing: routing, diameters: diameters)
-            } else {
-                let reported = try device.reportedNozzlesForMapping()
-                body = try StudioBridgePrintPlan.nozzleQueryV0(filaments: filaments, routing: routing, diameters: diameters,
-                    changeSequence: try changeSequence(), nozzles: reported.nozzles, replacementTarget: reported.replacementTarget,
-                    calibration: flowCalibration.rawValue, manualMode: 0)
-            }
-            let reply: [String: Any]
-            if gate.route == .viaMac, let api = link?.remotePrintAPI {
-                // Away from the printer's network the Mac asks it, on its own
-                // LAN session; the same read-only query, the same reply fields.
-                reply = try await api.lanNozzleMapping(requestID: UUID(), body: body).replyFields
-            } else {
-                var query = body; query["command"] = "get_auto_nozzle_mapping"
-                reply = try await device.sendPrinterCommand(query, timeout: 15)
-            }
-            // A newer query (slot or option changed) owns the result now.
-            guard mappingRequest == token else { return }
-            mappingRequest = nil
-            let keys = routing.dynamic ? routing.materials.flatMap { $0.nozzles.map(\.group) } : filaments.map(\.index)
-            guard let mapping = StudioPrintHotendChoice.mapping(reply, dynamic: routing.dynamic, requiredKeys: keys,
-                                                                replacementTarget: nozzleReplacementTarget) else {
-                nozzleMappingState = "The printer couldn't assign hotends" +
-                    ((reply["reason"] as? String).map { " (\($0))" } ?? "") + ". Check the hotends on the printer, then ask again."
-                return
-            }
-            if let problem = StudioPrintHotendChoice.reviewProblem(mapping: mapping, reviewed: queriedReview, current: currentHotendReview) {
-                nozzleMappingState = problem
-                return
-            }
-            recommendedNozzleMapping = mapping
-            recommendedHotendReview = queriedReview
-            if let restored = StudioPrintHotendChoice.restoring(manualHotends, from: manualHotendReview,
-                                                                to: queriedReview, recommendation: mapping) {
-                manualHotendReview = queriedReview
-                nozzleMapping = restored
-            } else {
-                // If earlier manual choices cannot be restored together, the owner must review
-                // the fresh recommendation before Print can use it.
-                manualHotendReview = nil
-                nozzleMapping = mapping
-            }
-        } catch {
-            guard mappingRequest == token else { return }
-            mappingRequest = nil; nozzleMapping = nil
-            let reason = (error as? LocalizedError)?.errorDescription ?? "The printer didn't answer."
-            nozzleMappingState = "Couldn't get the hotend assignment. " + reason
+    private var assignmentInput: StudioHotendAssignment.Input {
+        guard !preparing, !sending, job == nil, nozzleMappingNeeded, let package else { return .inactive }
+        if let issue = model.printPreparationProblem(package, plate: chosenPlate.index) { return .blocked(issue) }
+        guard let route = gate.route else {
+            return .blocked(controller?.additionalPrinterGuidance ?? gate.mac?.reason ?? "Connect the printer to print.")
         }
+        if let reason = printerModelMismatch ?? routeIdentityBlock(route, forProject: true) ?? projectPrintModelProblem(for: route) {
+            return .blocked(reason)
+        }
+        guard !hotendReportMissing else { return .blocked("Waiting for the printer to report its hotends.") }
+        guard allMapped else {
+            return .blocked(slots.isEmpty ? "Waiting for the printer's AMS report." : "Choose a slot for each filament.")
+        }
+        guard let review = currentHotendReview else {
+            return .blocked("A current hotend and AMS report is needed to review this slice.")
+        }
+        let transport: StudioHotendAssignment.Route
+        switch route {
+        case .direct: transport = .direct
+        case .viaMac:
+            guard let proof = link?.remoteProjectPrintModelProof, link?.remotePrintAPI != nil else {
+                return .blocked("Waiting for Companion to verify this printer.")
+            }
+            transport = .companion(proof)
+        }
+        return .eligible(.init(plate: chosenPlate.index, route: transport, review: review))
+    }
+
+    private var assignmentMessage: String? {
+        guard assignment.input == .blocked(Self.missingModelCode), let proof = link?.remoteProjectPrintModelProof else {
+            return assignment.message
+        }
+        if controllerRefresh != nil { return "Refreshing Companion and printer status…" }
+        if controllerCheckFailed { return "Couldn’t check Companion. Check the connection and refresh the printer." }
+        guard checkedModelProof == proof else {
+            return "Companion has the printer name but no model code. Hotend assignments haven’t been requested."
+        }
+        return "Companion still has no printer model code. No hotend request was sent. Save to Files or connect directly on the printer’s network."
+    }
+
+    private var assignmentAction: (title: String, run: () -> Void)? {
+        guard !sending, job == nil, mappingRequest == nil, nozzleMapping == nil else { return nil }
+        switch assignment.input {
+        case .inactive: return nil
+        case .blocked: return printerRefreshAction
+        case .eligible: return ("Ask again", { setAssignment(assignmentInput, retry: true) })
+        }
+    }
+
+    @MainActor private func cancelAssignmentTasks() {
+        assignmentTask?.cancel()
+        assignmentTask = nil
+        assignmentTimeout?.cancel()
+        assignmentTimeout = nil
+    }
+
+    @MainActor private func setAssignment(_ input: StudioHotendAssignment.Input, retry: Bool = false) {
+        guard assignment.update(input, retry: retry) else { return }
+        cancelAssignmentTasks()
+        nozzleMapping = nil
+        choosingHotendFor = nil
+        guard let token = assignment.token, let request = assignment.request, let deadline = assignment.deadline else { return }
+        // A transport may not resume its waiter on cancellation. Retire the
+        // token independently so a late reply can never undo the timeout.
+        assignmentTimeout = Task { @MainActor in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            finishAssignment(token, result: .failure(.message(StudioHotendAssignment.timeoutMessage)))
+        }
+        assignmentTask = Task { @MainActor in
+            do {
+                if case .companion = request.route, let previous = lastCompanionQuery {
+                    // Companion accepts at most one mapping request every three seconds.
+                    try await Task.sleep(until: previous + .seconds(3), clock: .continuous)
+                }
+                guard !Task.isCancelled, mappingRequest == token else { return }
+                guard ContinuousClock.now < deadline else {
+                    finishAssignment(token, result: .failure(.message(StudioHotendAssignment.timeoutMessage)))
+                    return
+                }
+                guard assignmentInput == .eligible(request) else { setAssignment(assignmentInput); return }
+                let mapping = try await queryAssignment(request)
+                finishAssignment(token, result: .success(mapping))
+            } catch {
+                let reason = (error as? LocalizedError)?.errorDescription ?? "The printer didn't answer."
+                finishAssignment(token, result: .failure(.message("Couldn't get the hotend assignment. " + reason)))
+            }
+        }
+    }
+
+    @MainActor private func finishAssignment(_ token: UUID, result: Result<[Int], StudioProblem>) {
+        guard mappingRequest == token else { return }
+        let current = assignmentInput
+        guard assignment.finish(token, current: current, result: result) else {
+            setAssignment(current)
+            return
+        }
+        cancelAssignmentTasks()
+        guard let review = recommendedHotendReview, let mapping = recommendedNozzleMapping else { return }
+        if let restored = StudioPrintHotendChoice.restoring(manualHotends, from: manualHotendReview,
+                                                            to: review, recommendation: mapping) {
+            manualHotendReview = review
+            nozzleMapping = restored
+        } else {
+            // Unrestorable overrides must still be explicitly reviewed before Print.
+            manualHotendReview = nil
+            nozzleMapping = mapping
+        }
+    }
+
+    /// Read-only V1 (dynamic) or V0 query, sent only via the reviewed route.
+    @MainActor private func queryAssignment(_ request: StudioHotendAssignment.Request) async throws -> [Int] {
+        guard let routing = completedRouting else {
+            throw StudioProblem.message("The project or plate changed. Prepare the print file again.")
+        }
+        let review = request.review
+        let diameters = model.catalog.printers.first { $0.name == model.selection.printer }?.nozzleDiameters ?? []
+        let body: [String: Any]
+        if routing.dynamic {
+            body = try StudioBridgePrintPlan.nozzleQueryV1(routing: routing, diameters: diameters)
+        } else {
+            body = try StudioBridgePrintPlan.nozzleQueryV0(filaments: review.filaments, routing: routing, diameters: diameters,
+                changeSequence: try changeSequence(), nozzles: review.v0Nozzles, replacementTarget: review.replacementTarget,
+                calibration: review.calibration, manualMode: 0)
+        }
+        if case .companion = request.route { lastCompanionQuery = .now }
+        let reply = try await request.route.query(body, api: link?.remotePrintAPI) { command in
+            try await device.sendPrinterCommand(command, timeout: 15)
+        }
+        guard let mapping = StudioPrintHotendChoice.mapping(reply, dynamic: routing.dynamic,
+            requiredKeys: review.slice.requirements.map(\.key), replacementTarget: review.replacementTarget) else {
+            throw StudioProblem.message("The printer couldn't assign hotends" +
+                ((reply["reason"] as? String).map { " (\($0))" } ?? "") + ". Check the hotends on the printer, then ask again.")
+        }
+        if let issue = StudioPrintHotendChoice.reviewProblem(mapping: mapping, reviewed: review, current: currentHotendReview) {
+            throw StudioProblem.message(issue)
+        }
+        return mapping
     }
 
     /// First-use order of each filament along the toolpath, the order Bambu
@@ -2446,36 +2852,52 @@ struct StudioPrintSheet: View {
               let hw = try? device.printerSyncInventory(.printer, catalog: model.catalog),
               let preset = model.catalog.printers.first(where: { $0.name == model.selection.printer }) else { return nil }
         var feeds: [StudioFeedReview.Feed] = []
-        let slots = inventoryKey?.slots ?? []
+        let inventory = inventoryKey
         var required = Set((mapping ?? []).filter { $0 >= 0 })
         for filament in submitted {
             guard let selected = filament.slot else { return nil }
-            let physical: Int
-            let material: String
+            let feed: StudioFeedReview.Feed
             if selected.isExternal {
                 guard let holder = device.verifiedExternalHolder, holder.id == selected.amsID, !twoNozzles,
                       holder.material.caseInsensitiveCompare(filament.material) == .orderedSame else { return nil }
-                physical = preset.physicalExtruderMap.first ?? 0
-                material = holder.material
+                feed = .init(index: filament.index, ams_id: selected.amsID, slot_id: selected.slotID,
+                             physical: preset.physicalExtruderMap.first ?? 0, material: holder.material, color: "")
             } else {
-                guard let source = slots.first(where: { $0.id == selected.id }),
-                      source.logicalExtruder == filament.extruder, !source.material.isEmpty,
-                      source.material.caseInsensitiveCompare(selected.material) == .orderedSame else { return nil }
-                physical = source.physicalExtruderID
-                material = source.material
+                guard let inventory, inventory.binding == hw.binding, inventory.model == hw.model,
+                      let source = inventory.slots.first(where: { $0.id == selected.id }),
+                      let verified = StudioPrintHotendChoice.verifiedAMSFeed(for: filament, source: source,
+                                                                           catalog: model.catalog) else { return nil }
+                feed = verified
             }
-            feeds.append(.init(index: filament.index, ams_id: selected.amsID, slot_id: selected.slotID,
-                               physical: physical, material: material, color: selected.isExternal ? "" : selected.color))
-            if mapping == nil { required.insert(physical) }
+            feeds.append(feed)
+            if mapping == nil { required.insert(feed.physical) }
         }
         var tools: [StudioFeedReview.Tool] = []
         for id in required.sorted() {
+            if hw.model == StudioRemotePrintModelProof.h2cProduct {
+                guard let reported = try? device.reportedNozzlesForMapping(),
+                      let tool = StudioPrintHotendChoice.h2cTool(wireID: id, nozzles: hw.nozzles,
+                                                               replacementTarget: reported.replacementTarget) else { return nil }
+                tools.append(tool)
+                continue
+            }
             guard let diameter = hw.nozzles.first(where: { $0.id == id })?.diameter ?? hw.legacyNozzleDiameter,
                   (0.1...1.0).contains(diameter) else { return nil }
             tools.append(.init(id: id, diameter_um: Int((diameter * 1000).rounded())))
         }
         guard !tools.isEmpty else { return nil }
         return .init(feeds: feeds, tools: tools)
+    }
+
+    private var reviewedFilaments: [StudioBridgePrintFilament] {
+        guard let spool = confirmedExternalSpool else { return filaments }
+        return filaments.map { filament in
+            guard spool.filament == filament.index else { return filament }
+            var external = filament
+            external.slot = .init(amsID: spool.holder.id, slotID: 0, material: spool.holder.material, color: filament.color,
+                                  filamentID: filament.filamentID, extruder: 1)
+            return external
+        }
     }
 
     @MainActor private func send() async {
@@ -2490,13 +2912,7 @@ struct StudioPrintSheet: View {
         let submittedPrinterSerialSHA = controller?.status?.printer?.identity?.serial_sha256
         let submittedPrinterSubscription = controller?.status?.printer_model_subscription?.session_id
         let submittedExternal = confirmedExternalSpool
-        let submittedFilaments = filaments.map { filament in
-            guard let submittedExternal, submittedExternal.filament == filament.index else { return filament }
-            var external = filament
-            external.slot = .init(amsID: submittedExternal.holder.id, slotID: 0, material: submittedExternal.holder.material, color: filament.color,
-                                  filamentID: filament.filamentID, extruder: 1)
-            return external
-        }
+        let submittedFilaments = reviewedFilaments
         let submittedSlotBinding = slotInventoryBinding
         let submittedRack = rackReview
         // Freeze the exact mapping/review carried by this request. Both sender
@@ -2514,6 +2930,12 @@ struct StudioPrintSheet: View {
             return
         }
         func submissionReviewProblem() -> String? {
+            if let firmware = Self.firmwareBlock(device.printReviewSnapshot?.firmwareUpgradeState) { return firmware }
+            if route == .viaMac {
+                if let operation = printerOperationInFlight { return operation }
+                if let storage = StudioStorageStore.printFromStorageBlocker { return storage }
+                guard device.statusIsFresh, printerIdle else { return "The printer is no longer confirmed idle. Refresh the printer." }
+            }
             if let issue = model.printPreparationProblem(package, plate: submittedPlate) { return issue }
             guard device.endpoint?.host == submittedEndpoint?.host, device.endpoint?.serial == submittedEndpoint?.serial else { return "The printer changed. Review the print again." }
             if let block = routeIdentityBlock(route, forProject: true) { return block }
@@ -2591,6 +3013,10 @@ struct StudioPrintSheet: View {
                     throw StudioLANCommandError.printerUpdating
                 }
                 try await lan.startViaMac(request, link: macLink,
+                                         h2cProductBinding: {
+                                             guard let serial = submittedPrinterSerialSHA else { return nil }
+                                             return device.h2cProductBinding(serial: serial)
+                                         },
                                          reviewProblem: { submissionReviewProblem() }, created: { id in created(id) })
             } else {
                 // The other ledgers are read again right before the print command.

@@ -21,6 +21,8 @@ struct PrinterReportState {
     private(set) var a1FullModel: String?
     private(set) var a1StartReport: (taskID: String, state: WatchState)?
     private(set) var a1FullStatus: (code: String?, count: Int, receipt: Double, idle: Bool)?
+    private(set) var h2cVersion: (count: Int, receipt: Double)?
+    private(set) var h2cConflict = false
     private(set) var a1VersionModel: String?
     private(set) var a1VersionChecked = false
     private(set) var a1IdentityConflict = false
@@ -34,11 +36,20 @@ struct PrinterReportState {
     private(set) var feedFull: (count: Int, receipt: Double, fields: [String: Any])?
 
     mutating func apply(_ report: [String: Any], at receipt: Double) {
+        if report["result"] == nil && (report["msg"] == nil || LinkJSON.int(report["msg"]) == 0) {
+            // Firmware fields on a full report replace earlier partial progress.
+            print.removeValue(forKey: "upgrade_state")
+            print.removeValue(forKey: "cfg")
+        }
         Self.merge(&print, report)
         lastReportAt = receipt
         reportCount += 1
         for key in report.keys { carriedBy[key] = reportCount }
         a1StartReport = nil
+        if report["printer_type"] != nil { h2cConflict = true }
+        if h2cVersion != nil && (report["result"] != nil || LinkJSON.int(report["msg"]) == nil ||
+            report["fun"] != nil || (report["device"] as? [String: Any])?["holder"] != nil ||
+            report["gcode_state"] != nil) { feedFull = nil }
         guard report["result"] == nil else { return }
         let kind = report["msg"] == nil ? 0 : (report["msg"] as? NSNumber).flatMap { Self.integer($0) }
         if kind == 0 || kind == 1 { observeRack(report, full: kind == 0, receipt: receipt) }
@@ -72,6 +83,38 @@ struct PrinterReportState {
         case "PAUSE", "FAILED": a1StartReport = (taskID, .attention)
         default: break
         }
+    }
+
+    mutating func requestH2CVersion() {
+        h2cVersion = nil
+    }
+
+    mutating func observeH2CVersion(_ info: [String: Any], correlated: Bool, at receipt: Double) {
+        guard Self.h2cProduct(info) else {
+            h2cConflict = true
+            return
+        }
+        if correlated && !h2cConflict { h2cVersion = (reportCount, receipt) }
+    }
+
+    private static func h2cProduct(_ info: [String: Any]) -> Bool {
+        guard info["command"] as? String == "get_version",
+              info["result"] == nil || info["result"] as? String == "success",
+              let modules = info["module"] as? [[String: Any]] else { return false }
+        var names = Set<String>()
+        for module in modules {
+            guard let name = module["name"] as? String, !name.isEmpty, name.utf8.count <= 128,
+                  name == name.trimmingCharacters(in: .whitespacesAndNewlines),
+                  names.insert(name).inserted else { return false }
+            let product = module["product_name"] as? String
+            if name == "ota" && product != "Bambu Lab H2C" { return false }
+            if name == "ota" || name == "esp32" {
+                let project = module["project_name"] as? String
+                if module["product_name"] != nil && product != "" && product != "Bambu Lab H2C" ||
+                    a1Models.contains(project ?? "") || RackPrintModel(code: project) != nil { return false }
+            }
+        }
+        return names.contains("ota")
     }
 
     mutating func requestA1Version() {
@@ -160,6 +203,22 @@ struct PrinterReportState {
     var printError: Int? { Self.integer(print["print_error"]) }
 
     var isIdle: Bool { gcodeState.map { Self.idleStates.contains($0.uppercased()) } ?? false }
+
+    var firmwareBlocksPrint: Bool {
+        let upgrade = print["upgrade_state"] as? [String: Any]
+        if print["upgrade_state"] != nil && upgrade == nil { return true }
+        for key in ["force_upgrade", "consistency_request"] where upgrade?[key] != nil {
+            if LinkJSON.bool(upgrade?[key]) == nil { return true }
+        }
+        var force = LinkJSON.bool(upgrade?["force_upgrade"]) == true
+        if let cfg = print["cfg"] as? String, let digit = cfg.last?.hexDigitValue, cfg.allSatisfy(\.isHexDigit) {
+            force = digit & 4 != 0
+        }
+        return force || LinkJSON.bool(upgrade?["consistency_request"]) == true ||
+            Self.integer(upgrade?["dis_state"]) == 2 ||
+            ["DOWNLOADING", "FLASHING", "UPGRADE_REQUEST", "PRE_FLASH_START", "PRE_FLASH_SUCCESS"]
+                .contains(upgrade?["status"] as? String ?? "")
+    }
 
     func age(at now: Double) -> Double? { lastReportAt.map { max(0, now - $0) } }
 
@@ -330,6 +389,81 @@ enum PrintWatch {
 }
 
 extension StudioFeedReview {
+    /// Normalize the installed positions to their wire IDs. An active
+    /// replacement target cannot alias another installed nozzle.
+    func h2cToolTypes(in report: [String: Any]) -> [String]? {
+        typealias Record = [String: Any]
+        guard let nozzle = (report["device"] as? Record)?["nozzle"] as? Record,
+              let items = nozzle["info"] as? [Record] else { return nil }
+        let target = RackPrintReview.integer(nozzle["tar_id"])
+        guard nozzle["tar_id"] == nil || (16...31).contains(target ?? -1) else { return nil }
+        var seen = Set<Int>(), wires: [Int: Record] = [:]
+        for item in items {
+            guard let actual = RackPrintReview.integer(item["id"]), actual == 0 || actual == 1 || (16...31).contains(actual),
+                  seen.insert(actual).inserted else { return nil }
+            let size = (item["diameter"] as? String).flatMap(Double.init) ?? (item["diameter"] as? NSNumber)?.doubleValue
+            if item["type"] as? String == "N/A" && size == 0 && LinkJSON.bool(item["diameter"]) == nil { continue }
+            let wire = actual == 0 ? target ?? 0 : actual
+            guard wires.updateValue(item, forKey: wire) == nil else { return nil }
+        }
+        var result: [String] = []
+        for tool in tools {
+            guard let entry = wires[tool.id], RackPrintReview.integer(entry["id"]) == (tool.actual_id ?? tool.id),
+                  let type = entry["type"] as? String, Tool.supportedType(type),
+                  tool.nozzle_type == nil || tool.nozzle_type == type else { return nil }
+            result.append(type)
+        }
+        return result
+    }
+
+    /// Require the H2C dual footprint independently of the OTA product name.
+    private static func h2cTopology(_ report: [String: Any]) -> Bool {
+        typealias Record = [String: Any]
+        guard report["printer_type"] == nil, LinkJSON.int(report["msg"]) == 0,
+              report["result"] == nil, let fun = report["fun"] as? String, fun.utf8.count == 16,
+              let flags = UInt64(fun, radix: 16), flags & (1 << 60) != 0,
+              let device = report["device"] as? Record,
+              let extruder = device["extruder"] as? Record,
+              let state = RackPrintReview.integer(extruder["state"]), state & 15 == 2,
+              let identities = extruder["info"] as? [Record], identities.count == 2,
+              Set(identities.compactMap({ RackPrintReview.integer($0["id"]) })) == [0, 1],
+              let nozzle = device["nozzle"] as? Record, let items = nozzle["info"] as? [Record],
+              (1...18).contains(items.count) else { return false }
+        if let raw = device["holder"] {
+            // Keep unsigned decimal fields in step with native_server.h2c_topology.
+            func unsigned(_ value: Any) -> Int? {
+                if let text = value as? String {
+                    guard (1...19).contains(text.utf8.count),
+                          text.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+                }
+                return RackPrintReview.integer(value)
+            }
+            guard let holder = raw as? Record else { return false }
+            if let status = holder["stat"], unsigned(status) != 0 { return false }
+            // DevNozzleRack V1: info2 bits 1...4 must identify AB. Only
+            // legacy AB reports use the calibration flag alone.
+            if let value = holder["info2"] {
+                guard let flags = unsigned(value), flags & 30 == 0 else { return false }
+            } else {
+                guard let info = LinkJSON.int(holder["info"]), info == 0 || info == 1 else { return false }
+            }
+        }
+        var seen = Set<Int>(), installed = false
+        for item in items {
+            guard let id = RackPrintReview.integer(item["id"]), id == 0 || id == 1 || (16...31).contains(id),
+                  seen.insert(id).inserted, let type = item["type"] as? String, !type.isEmpty,
+                  type == type.trimmingCharacters(in: .whitespacesAndNewlines), type.utf8.count <= 128,
+                  LinkJSON.bool(item["diameter"]) == nil,
+                  let size = (item["diameter"] as? String).flatMap(Double.init) ??
+                             (item["diameter"] as? NSNumber)?.doubleValue else { return false }
+            if size == 0 && type == "N/A" { continue }
+            guard (0.1...1.0).contains(size), type != "N/A",
+                  RackPrintReview.integer(item["stat"]) != nil else { return false }
+            installed = true
+        }
+        return installed
+    }
+
     /// Use one post-request full status. A later relevant delta revokes it.
     func agrees(with report: [String: Any], versionModel: String?) -> Bool {
         typealias Record = [String: Any]
@@ -342,9 +476,14 @@ extension StudioFeedReview {
             guard let text = raw as? String, let mask = UInt64(text, radix: 16) else { return false }
             return mask & (1 << position) != 0
         }
-        let dual = ["O1C", "O1D", "O1E", "N6"].contains { printer_type.hasPrefix($0) }
-        guard (report["printer_type"] == nil ? versionModel : report["printer_type"] as? String) == printer_type,
-              let state = report["gcode_state"] as? String, PrinterReportState.idleStates.contains(state.uppercased()) else { return false }
+        let dual = isH2CProductReview || ["O1C", "O1D", "O1E", "N6"].contains { printer_type?.hasPrefix($0) == true }
+        if isH2CProductReview {
+            guard versionModel == nil, Self.h2cTopology(report) else { return false }
+        } else {
+            guard let printer_type,
+                  (report["printer_type"] == nil ? versionModel : report["printer_type"] as? String) == printer_type else { return false }
+        }
+        guard let state = report["gcode_state"] as? String, PrinterReportState.idleStates.contains(state.uppercased()) else { return false }
         for feed in feeds {
             let amsID = feed.ams_id, slot = feed.slot_id
             let tray: Record
@@ -368,6 +507,10 @@ extension StudioFeedReview {
                 if unit["info"] != nil {
                     guard let info = unit["info"] as? String, let value = UInt64(info, radix: 16),
                           Int((value >> 8) & 15) == feed.physical else { return false }
+                    if isH2CProductReview {
+                        guard (amsID < 4 && (1...3).contains(value & 15)) ||
+                              ((128...135).contains(amsID) && value & 15 == 4) else { return false }
+                    }
                 } else if dual { return false }
                 tray = item
             }
@@ -378,7 +521,7 @@ extension StudioFeedReview {
         for tool in tools {
             let raw: Any?
             if let nozzle = device?["nozzle"] {
-                guard let entry = unique((nozzle as? Record)?["info"], tool.id),
+                guard let entry = unique((nozzle as? Record)?["info"], tool.actual_id ?? tool.id),
                       let status = PrinterReportState.integer(entry["stat"]), status >= 0, status & 7 == 0 else { return false }
                 raw = entry["diameter"]
             } else {

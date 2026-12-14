@@ -1,6 +1,6 @@
 # Polyform Slicer Privacy Policy
 
-Updated 12 December 2026. The optional sharing terms apply from version 1.1.3 when the feature is offered.
+Updated 13 December 2026. The optional sharing terms apply from version 1.1.3 when the feature is offered.
 
 This policy covers Polyform Slicer for iPad and iPhone. Contact POLYFORM privately at [info@polyform.qa](mailto:info@polyform.qa) about privacy or deletion.
 
@@ -18,15 +18,17 @@ A configured Companion and relay are required to use the optional non-local conn
 
 The relay forwards printer traffic to the paired endpoints. Its forwarding code does not create a project or camera archive. Information you send to a printer or Companion is subject to that endpoint's storage and history. The service does not use project files, camera frames, or route records for advertising. Polyform Slicer does not request permission to track you across other companies' apps or websites.
 
-## Optional measurement on your device
-
-**Measure usage on this device** starts off. Turning it on never enables sharing with Polyform, including after an update. The app keeps your consent time, the device type, a random receipt and yes/no milestones on this device. **On this device** shows whether you requested or completed a new slice on iPad, connected to a computer or printer, submitted a print, confirmed a running job or returned on another day, including days 7 and 30.
-
-The app checks for expiry when it starts or records activity and removes the record after 90 calendar days measured in UTC. If you leave the app closed, the record can remain until you open it again. Turn off this setting or choose **Delete on-device record** to erase it sooner. The app marks the record’s folder for exclusion from device backups.
-
 ## Optional sharing with Polyform
 
-In versions offering this feature, only **Share Analytics** starts sharing. **Not Now** keeps sharing off for this version and build. The app may ask again after an update. A choice to share continues across updates. Turn off **Share usage with Polyform** at any time to stop sending. This switch stays off across updates. Removing the app’s data can reset these choices.
+Slicer asks about analytics the first time you open the app. If you’re setting up a printer, importing a project or printing, it waits until you’re free. Choosing **Share Analytics** starts sharing. Choosing **Not Now** keeps sharing off for this version and build. Slicer may ask again after an update.
+
+Your choice to share carries over to new versions. You can turn **Share Analytics** off at any time in Settings on iPad or Tools on iPhone. Turning it off there keeps it off across updates. Removing the app’s data can reset these choices.
+
+### If you used an earlier version
+
+Earlier versions offered a separate option to measure usage on your device for up to 90 days. The app retires that option and clears its local record when you upgrade. A local measurement choice cannot enable sharing. Slicer never sends those earlier records to Polyform.
+
+### What we collect and why
 
 We use these reports to estimate how many installations use Slicer, understand feature use and find reliability problems. Sharing begins with a report for the day you agree. Opening the app can record an active day even if you never print. The app sends updated counts over an encrypted connection as you use it. We receive the UTC date, iPad or iPhone, app version, a random installation code and daily counts of the following activity.
 
@@ -34,7 +36,7 @@ We use these reports to estimate how many installations use Slicer, understand f
 - Confirmed print starts by route, which can be direct to a local printer, through a local Companion, through a remote relay or unknown. Failed and unconfirmed submissions are counted separately. These reports cannot establish how many prints finished.
 - Companion pairing attempts, requested reconnections to a printer or Companion and their outcomes.
 
-Only activity begun after consent is eligible. We never upload the on-device milestone record. Analytics reports exclude models, filenames, print files, commands, camera frames, names, printer and job identifiers, network addresses, location, credentials, logs and detailed errors.
+Only activity begun after consent is eligible. Analytics reports exclude models, filenames, print files, commands, camera frames, names, printer and job identifiers, network addresses, location, credentials, logs and detailed errors.
 
 The code is specific to this Slicer installation. The app creates a new one on first activity after 30 UTC days or when you enable sharing again. Our service stores a one-way hash of the code with each day’s counts, device type and app version. This lets us recognise repeat use while the code lasts. These records are pseudonymous. The owner dashboard shows totals only. We do not match reports to accounts, printers, orders or relay records, use them for advertising, sell them or track you across apps or websites.
 

@@ -1,7 +1,7 @@
 import XCTest
 
 /// The owner's "fragile" flows, driven like a person would: quick repeated
-/// taps, edits while a slice runs, filament removal, one-tap sync from the
+/// taps, edits while a slice runs, filament removal, automatic sync from the
 /// offline "sync" printer fixture, and adding a 3MF to an open project.
 /// No printer is contacted. Screenshots are kept for the robustness report.
 @MainActor final class StudioRobustnessUITests: XCTestCase {
@@ -128,39 +128,43 @@ import XCTest
         attach("robustness-07-removal-undone")
     }
 
-    func testSyncIsOneTapAndUndoes() throws {
+    func testAutomaticPrinterAndMaterialSetupIsOneUndoableChange() throws {
         app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "sync"
         app.launchEnvironment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] = "saved-connection-one-button"
         app.launch()
-        waitEnabled(app.inspectorButton("profiles.printer.open"), timeout: 120)
-        let before = app.inspectorButton("profiles.filament.open").value as? String ?? ""
-        let sync = app.inspectorButton("profiles.printer.sync")
-        waitEnabled(sync)
-        sync.tap()
-        let banner = app.descendants(matching: .any)["undo.banner"]
-        let message = app.descendants(matching: .any)["sync.result"]
-        let appeared = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"), object: banner)], timeout: 30)
-        attach("robustness-08-sync-result")
-        XCTAssertEqual(appeared, .completed, "Sync shows its result inline: " + (message.exists ? message.label : "no message"))
-        XCTAssertTrue(banner.label.hasPrefix("Synced 1 filament"), banner.label)
-        XCTAssertFalse(app.navigationBars["Sync printer information"].exists, "No sheet for a one-tap sync")
+        let profile = app.inspectorButton("profiles.printer.open")
+        wait(profile, "value CONTAINS %@", value: "H2C", timeout: 90)
         let filament = app.inspectorButton("profiles.filament.open")
-        XCTAssertTrue((filament.value as? String ?? "").contains("Bambu PLA Basic"), String(describing: filament.value))
-        app.buttons["undo.banner.undo"].tap()
-        wait(filament, "value == %@", value: before, timeout: 30)
-        attach("robustness-09-sync-undone")
+        wait(filament, "value CONTAINS %@", value: "Bambu PLA Basic", timeout: 30)
+        XCTAssertFalse(app.navigationBars["Printers"].exists)
+        XCTAssertFalse(app.buttons["sync.apply"].exists)
+        attach("robustness-08-automatic-result")
+        waitEnabled(app.buttons["document.undo"])
+        app.buttons["document.undo"].tap()
+        wait(app.buttons["document.redo"], "enabled == true", timeout: 30)
+        XCTAssertFalse(app.buttons["document.undo"].isEnabled, "The initial setup should make one combined edit")
+        let before = try XCTUnwrap(profile.value as? String)
+        let material = try XCTUnwrap(filament.value as? String)
+        app.inspectorButton("profiles.printer.sync").tap()
+        waitEnabled(app.buttons["printers.done"])
+        XCTAssertFalse(app.buttons["sync.apply"].exists)
+        app.buttons["printers.done"].tap()
+        waitEnabled(profile)
+        XCTAssertEqual(profile.value as? String, before, "Opening Printers must not override Undo")
+        XCTAssertEqual(filament.value as? String, material)
+        XCTAssertTrue(app.buttons["document.redo"].isEnabled)
+        attach("robustness-09-automatic-undone")
+        app.buttons["document.redo"].tap()
+        wait(profile, "value CONTAINS %@", value: "H2C", timeout: 30)
+        wait(filament, "value CONTAINS %@", value: "Bambu PLA Basic", timeout: 30)
     }
 
     func testSyncWithoutAPrinterAsksToConnect() throws {
         app.launch()
         waitEnabled(app.inspectorButton("profiles.printer.open"), timeout: 120)
         app.inspectorButton("profiles.printer.sync").tap()
-        let message = app.descendants(matching: .any)["sync.result"]
-        XCTAssertTrue(message.waitForExistence(timeout: 10))
-        XCTAssertEqual(message.label, "Connect to your printer to sync.")
-        XCTAssertTrue(app.buttons["sync.connect"].exists)
+        XCTAssertFalse(app.buttons["sync.apply"].exists)
         attach("robustness-10-sync-needs-connection")
-        app.buttons["sync.connect"].tap()
         XCTAssertTrue(app.buttons["setup.close"].waitForExistence(timeout: 15), "Connect opens setup without a second Device tap")
         XCTAssertTrue(app.buttons["setup.way.home"].waitForExistence(timeout: 10))
         app.buttons["setup.close"].tap()
@@ -238,10 +242,14 @@ import XCTest
         XCTAssertEqual(arrow.value as? String, "Studio test printer")
         attach("printers-01-prepare")
         arrow.tap()
+        waitEnabled(app.buttons["printers.choose"])
+        app.buttons["printers.choose"].tap()
         let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Second test printer'")).firstMatch
         XCTAssertTrue(second.waitForExistence(timeout: 10))
         attach("printers-02-menu")
         second.tap()
+        XCTAssertTrue(app.staticTexts["Second test printer"].waitForExistence(timeout: 10))
+        app.buttons["printers.done"].tap()
         wait(arrow, "value == 'Second test printer'", timeout: 15)
         // Prepare's panel names the picked printer.
         let status = app.descendants(matching: .any)["inspector.status"]
@@ -252,12 +260,15 @@ import XCTest
         wait(app.buttons["device.details.open"], "label == 'Second test printer'", timeout: 15)
         attach("printers-04-device")
 
-        // App Settings lists the printers and takes another one's details.
+        // App Settings opens the same selected printer and Add action.
         app.buttons["app.settings.open"].tap()
+        waitEnabled(app.buttons["app.settings.connection"])
+        app.buttons["app.settings.connection"].tap()
         let add = app.buttons["app.settings.printers.add"]
         XCTAssertTrue(add.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["app.settings.connection"].exists)
-        XCTAssertTrue(app.buttons["app.settings.printer"].exists)
+        XCTAssertTrue(app.buttons["printers.connection"].exists)
+        XCTAssertTrue(app.buttons["printers.choose"].exists)
+        XCTAssertTrue(app.staticTexts["Second test printer"].exists)
         attach("printers-05-settings")
         add.tap()
         // Add a printer: the one Studio found is already chosen; only its code is typed.
@@ -281,8 +292,116 @@ import XCTest
         app.buttons["printers.add.find"].tap()
         XCTAssertTrue(found.waitForExistence(timeout: 10))
         // Left without a printer: the new entry is not kept, the first printer shows again.
-        app.buttons["connection.page.done"].tap()
+        app.buttons["setup.close"].tap()
         wait(arrow, "value == 'Studio test printer'", timeout: 15)
+    }
+
+    private func openSecondPrinterSetup() {
+        app.launchEnvironment["STUDIO_UI_TEST_DEVICE_FIXTURE"] = "sync-p1s-capture"
+        app.launchEnvironment["STUDIO_UI_TEST_SECOND_PRINTER_FIXTURE"] = "add-p2s"
+        app.launchEnvironment["STUDIO_UI_TEST_FOUND_PRINTER"] = "1"
+        app.launchEnvironment["STUDIO_CONTROLLER_TEST_CONFIGURATION"] = "0"
+        launchCube()
+        app.buttons["app.settings.open"].tap()
+        let printers = app.buttons["app.settings.connection"]
+        waitEnabled(printers); printers.tap()
+        let status = app.staticTexts["printers.connectionStatus"]
+        wait(status, "exists == true AND label CONTAINS 'P1S' AND label CONTAINS 'Local network'")
+        XCTAssertFalse(app.buttons["printers.choose"].exists, "Start with only the P1S")
+        let add = app.buttons["app.settings.printers.add"]
+        waitEnabled(add); add.tap()
+        waitEnabled(app.textFields["printers.add.code"])
+        XCTAssertTrue(app.buttons["printers.add.found.0003"].isSelected)
+    }
+
+    func testAddingP2SAfterP1SShowsRejectionAndKeepsBothPrinters() throws {
+        openSecondPrinterSetup()
+        let status = app.staticTexts["printers.connectionStatus"]
+        let code = app.textFields["printers.add.code"]
+        let submit = app.buttons["printers.add.connect"]
+        code.tap(); code.typeText("1234567")
+        XCTAssertFalse(submit.isEnabled, "A partial code cannot be submitted")
+        code.typeText("9")
+        waitEnabled(submit); submit.tap()
+        let refusal = app.staticTexts["printers.add.message"]
+        wait(refusal, "exists == true AND label CONTAINS 'The printer rejected the LAN access code.'")
+        XCTAssertTrue(refusal.isHittable)
+        XCTAssertFalse(app.textFields["device.host"].exists, "A rejected code must not drop into manual setup")
+        XCTAssertEqual(app.buttons["setup.close"].label, "Not now")
+        code.tap()
+        code.typeText(XCUIKeyboardKey.delete.rawValue + "8")
+        XCTAssertTrue(refusal.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(code.value as? String, "12345678")
+        waitEnabled(submit); submit.tap()
+        let done = app.buttons["setup.close"]
+        wait(done, "label == 'Done'")
+        wait(app.textFields["device.serial"], "value == 'STUDIOTEST0003'")
+        XCTAssertTrue(app.descendants(matching: .any)["device.saved-code"].exists)
+        done.tap()
+        let arrow = app.buttons["workspace.printers"]
+        wait(arrow, "exists == true AND value == 'Bambu printer'")
+        arrow.tap()
+        wait(status, "exists == true AND label CONTAINS 'P2S' AND label CONTAINS 'Local network'")
+        let choose = app.buttons["printers.choose"]
+        waitEnabled(choose); choose.tap()
+        let choices = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'printers.select.'"))
+        wait(choices, "count == 2")
+        let first = choices.matching(NSPredicate(format: "label == 'Studio test printer'")).firstMatch
+        let second = choices.matching(NSPredicate(format: "label == 'Bambu printer'")).firstMatch
+        XCTAssertTrue(second.isSelected)
+        first.tap()
+        wait(status, "label CONTAINS 'P1S' AND label CONTAINS 'Local network'")
+        choose.tap()
+        waitEnabled(second); second.tap()
+        wait(status, "label CONTAINS 'P2S' AND label CONTAINS 'Local network'")
+    }
+
+    func testInterruptedSecondPrinterSetupCanCancelAndRetry() throws {
+        openSecondPrinterSetup()
+        let cancel = app.buttons["printers.add.cancel"]
+        let scroll = app.scrollViews["connection.scroll"]
+        func reveal(_ control: XCUIElement) {
+            waitEnabled(control)
+            for _ in 0..<4 where !control.isHittable {
+                if control.frame.minY < scroll.frame.minY { scroll.swipeDown(velocity: .slow) }
+                else { scroll.swipeUp(velocity: .slow) }
+            }
+            XCTAssertTrue(control.isHittable)
+        }
+        func interrupt(_ field: XCUIElement, _ submit: XCUIElement, _ error: XCUIElement) {
+            reveal(field); field.tap(); field.typeText("12345677")
+            XCTAssertTrue(app.studioHideVisibleKeyboard(timeout: 5))
+            reveal(submit); submit.tap()
+            wait(error, "exists == true AND label CONTAINS 'Reconnecting automatically'")
+            XCTAssertFalse(submit.isEnabled)
+            XCTAssertFalse(field.isEnabled)
+            reveal(cancel)
+            XCTAssertEqual(cancel.label, "Cancel connection")
+            cancel.tap()
+            waitEnabled(field)
+            XCTAssertTrue(error.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(cancel.exists)
+            XCTAssertEqual(app.buttons["setup.close"].label, "Not now")
+        }
+        let code = app.textFields["printers.add.code"]
+        let submit = app.buttons["printers.add.connect"]
+        interrupt(code, submit, app.staticTexts["printers.add.message"])
+        XCTAssertTrue(submit.isEnabled)
+        let manual = app.buttons["printers.add.byHand"]
+        reveal(manual); manual.tap()
+        wait(app.textFields["device.host"], "value == '192.168.1.22'")
+        wait(app.textFields["device.serial"], "value == 'STUDIOTEST0003'")
+        let manualCode = app.secureTextFields["device.access-code"]
+        let connect = app.buttons["device.connect"]
+        interrupt(manualCode, connect, app.staticTexts["device.form.message"])
+        reveal(manualCode); manualCode.tap(); manualCode.typeText("12345678")
+        XCTAssertTrue(app.studioHideVisibleKeyboard(timeout: 5))
+        reveal(connect); connect.tap()
+        let done = app.buttons["setup.close"]
+        wait(done, "label == 'Done'")
+        XCTAssertFalse(cancel.exists)
+        done.tap()
+        wait(app.buttons["workspace.printers"], "exists == true AND value == 'Bambu printer'")
     }
 
     /// First setup without a Mac (owner, 13 Nov 2026: "so easy my mom can do it"): the printer
@@ -307,10 +426,8 @@ import XCTest
         attach("first-setup-01-found")
     }
 
-    /// First setup, nothing saved (owner, 14 Nov 2026: "if you only want to connect locally do
-    /// this, if you want to connect locally and outside, do that"): two big boxes. At home: tap
-    /// the printer and type its code. At home and away: the same printer step first (design I-2),
-    /// then the Mac's six digits on the keypad.
+    /// Direct discovery works without choosing an access mode. The optional
+    /// away flow still proves the printer before the six-digit computer code.
     func testFirstSetupOffersAtHomeOrAtHomeAndAway() throws {
         app.launchEnvironment["STUDIO_UI_TEST_PACKAGE_FIXTURE"] = "cube"
         app.launchEnvironment["STUDIO_UI_TEST_FOUND_PRINTER"] = "1"
@@ -324,11 +441,15 @@ import XCTest
         XCTAssertTrue(home.waitForExistence(timeout: 10)); XCTAssertTrue(away.exists)
         XCTAssertFalse(app.textFields["device.host"].exists, "No address or serial number to type")
         attach("first-setup-01-ways")
-        home.tap()
         let printer = app.buttons["setup.find.printer.0003"]
         XCTAssertTrue(printer.waitForExistence(timeout: 10))
         let code = app.textFields["setup.find.code"]
-        XCTAssertTrue(code.waitForExistence(timeout: 10), "The only printer found is picked for the person")
+        XCTAssertFalse(code.exists)
+        home.tap()
+        XCTAssertTrue(app.staticTexts["setup.network.help"].exists)
+        home.tap()
+        printer.tap()
+        XCTAssertTrue(code.waitForExistence(timeout: 10), "Tapping a printer opens its code directly")
         let go = app.buttons["setup.find.connect"]
         XCTAssertFalse(go.isEnabled, "Nothing to send before the code is typed")
         code.tap(); code.typeText("12345678")
@@ -377,6 +498,8 @@ import XCTest
         app.buttons["app.settings.open"].tap()
         let connection = app.buttons["app.settings.connection"]
         XCTAssertTrue(connection.waitForExistence(timeout: 10)); connection.tap()
+        waitEnabled(app.buttons["printers.connection"])
+        app.buttons["printers.connection"].tap()
         XCTAssertFalse(app.segmentedControls["connection.tab"].exists)
         XCTAssertTrue(app.staticTexts["connection.headline"].waitForExistence(timeout: 10))
         let pair = app.buttons["setup.pairMac"]

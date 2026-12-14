@@ -17,12 +17,16 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from controller.server.http_server import ControllerHTTPServer
+from controller import further_printers
+from controller.server.http_server import ControllerHTTPServer, ControllerHandler
+from controller.server.printer_contexts import PrinterContexts, RECORD, enrolled
+from controller.server.printer_recovery import promotion_blocked
 
 from . import lan, printer, relay
 from .destinations import FurtherPrinterStore
 from .pairing import PairingError, canonical, private_ip, valid_printer
 from .state import WindowsControllerService
+from .update_activity import ActivityGate
 
 PORT = 9443
 
@@ -80,6 +84,17 @@ def setup_data(state):
                       "remote": remote})
 
 
+class HealthOnly(ControllerHandler):
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if (self.client_address[0] != "127.0.0.1" or self.command != "GET" or self.path != "/v1/health"
+                or self.headers.get_all("X-Polyform-Device-Class")):
+            self.respond(503, {"error": "update_in_progress"})
+            return False
+        return True
+
+
 class WindowsHTTPServer(ControllerHTTPServer):
     # A Windows SO_REUSEADDR listener can share a live port. Exclusive use is
     # needed here before the bind, and independent of the database lock.
@@ -90,6 +105,18 @@ class WindowsHTTPServer(ControllerHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
+    def process_request_thread(self, request, client_address):
+        gate = getattr(self, "update_gate", None)
+        if gate is not None and not gate.enter():
+            self.slots.release()
+            request.close()
+            return
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            if gate is not None:
+                gate.leave()
+
     def verify_request(self, request, client_address):
         return client_address[0] == "127.0.0.1" or private_ip(client_address[0])
 
@@ -98,6 +125,10 @@ class Host:
     def __init__(self, vault, anchors, notify, relay_host=None):
         self.vault, self.anchors, self.notify = vault, anchors, notify
         self.relay_host = relay_host
+        self.activity = ActivityGate()
+        self.service = None
+        self.trial = False
+        self.trial_ready = threading.Event()
         self.identity = vault.read("installation")
         if self.identity is not None and self.identity.get("schema_version") != 1:
             raise OSError("invalid_companion_installation")
@@ -108,6 +139,7 @@ class Host:
         self.thread = None
         self.renew_route = False
         self.further_printers_lock = threading.RLock()
+        self._desktop_recovery = None
 
     def prepare_identity(self):
         with self.lock:
@@ -120,6 +152,106 @@ class Host:
         with self.further_printers_lock:
             self.vault.write("installation", state)
             self.identity = state
+
+    def _verify_printer(self, selected, progress):
+        progress("checking")
+        try:
+            printer.probe(selected, self.anchors)
+        except printer.PrinterRefused:
+            raise PairingError("printer_refused") from None
+        except (printer.PrinterIdentityRejected, ssl.SSLCertVerificationError):
+            raise PairingError("printer_identity_rejected") from None
+        except printer.ReportAccessDenied:
+            raise PairingError("report_access_denied") from None
+        except (OSError, ValueError, EOFError):
+            raise PairingError("printer_unreachable") from None
+
+    def _print_printers(self, state, store):
+        with self.further_printers_lock:
+            if self.identity is not state:
+                raise OSError("printer_list_scope_changed")
+            primary = state["printer"]
+            record = self.vault.read(RECORD)
+            if type(record) is dict and record.get("scope") != store.scope:
+                return {}  # A previous pairing has no authority in this one.
+            return enrolled(record, store.scope, further_printers.primary_member(primary["serial"], primary["host"]),
+                            validate_windows=valid_printer)
+
+    def enable_print_files(self, selected, progress, cancelled):
+        """Enroll a registered secondary without changing installation credentials or services."""
+        with self.lock:
+            state = self.identity
+            if not state or not state.get("printer") or not valid_printer(selected):
+                raise PairingError("needs_printer")
+            primary = state["printer"]
+            if selected["host"] == primary["host"] or selected["serial"] == primary["serial"]:
+                raise PairingError("needs_printer")
+            store = self.further_printers(state)
+            key = hashlib.sha256(selected["serial"].encode("ascii")).hexdigest()
+
+            def check_member():
+                record = store.read_document()
+                if (record.get("primary", {}).get("id") != hashlib.sha256(primary["serial"].encode("ascii")).hexdigest()
+                        or further_printers.registered(record).get(key, {}).get("host") != selected["host"]):
+                    raise PairingError("needs_printer")
+
+            try:
+                check_member()
+                self._verify_printer(selected, progress)
+                with self.further_printers_lock:
+                    check_member()
+                    printers = self._print_printers(state, store)
+                    printers[key] = dict(selected, credential_revision=str(uuid.uuid4()))
+                    record = dict(schema_version=1, scope=store.scope, printers=list(printers.values()))
+                    enrolled(record, store.scope, further_printers.primary_member(primary["serial"], primary["host"]),
+                             validate_windows=valid_printer)
+                    if cancelled.is_set():
+                        raise PairingError("setup_failed")
+                    progress("saving")
+                    self.vault.write(RECORD, record)
+            except PairingError:
+                raise
+            except (ValueError, TypeError, OSError):
+                raise PairingError("code_not_saved") from None
+
+    def print_file_members(self):
+        with self.lock:
+            state = self.identity
+            if not state or not state.get("printer"):
+                return []
+            try:
+                enrolled = self._print_printers(state, self.further_printers(state))
+                return [dict(id=key, host=p["host"], name=p["name"]) for key, p in enrolled.items()]
+            except (OSError, ValueError, TypeError):
+                return []
+
+    def disable_print_files(self, printer_id, host):
+        with self.lock, self.further_printers_lock:
+            state = self.identity
+            if not state or not state.get("printer"):
+                raise PairingError("needs_printer")
+            try:
+                store = self.further_printers(state)
+                printers = self._print_printers(state, store)
+                if printers.get(printer_id, {}).get("host") != host:
+                    raise PairingError("needs_printer")
+                del printers[printer_id]
+                self.vault.write(RECORD, dict(schema_version=1, scope=store.scope, printers=list(printers.values())))
+            except PairingError:
+                raise
+            except (OSError, TypeError, ValueError):
+                raise PairingError("code_not_saved") from None
+
+    def print_file_recoveries(self):
+        recovery = self._desktop_recovery
+        return recovery.choices() if recovery is not None and not self.cancel.is_set() else []
+
+    def resolve_print_file_operation(self, item):
+        with self.lock:
+            recovery = self._desktop_recovery
+            if self.cancel.is_set() or recovery is None or not recovery.resolve(item):
+                raise PairingError("printer_recovery_required")
+            return True
 
     def configure(self, selected, confirmed, progress, cancelled, *, mobile_handoff=False):
         with self.lock:
@@ -134,20 +266,14 @@ class Host:
             switching = current is not None and current["serial"] != selected["serial"]
             if switching and not confirmed:
                 raise PairingError("needs_switch")
+            if switching:
+                target = hashlib.sha256(selected["serial"].encode("ascii")).hexdigest()
+                if promotion_blocked(self.vault.root / "controller", target):
+                    raise PairingError("printer_recovery_required")
             changed = selected != current or state["activation"] is None or self.renew_route
             if changed:
                 if selected != current:
-                    progress("checking")
-                    try:
-                        printer.probe(selected, self.anchors)
-                    except printer.PrinterRefused:
-                        raise PairingError("printer_refused") from None
-                    except (printer.PrinterIdentityRejected, ssl.SSLCertVerificationError):
-                        raise PairingError("printer_identity_rejected") from None
-                    except printer.ReportAccessDenied:
-                        raise PairingError("report_access_denied") from None
-                    except (OSError, ValueError, EOFError):
-                        raise PairingError("printer_unreachable") from None
+                    self._verify_printer(selected, progress)
                 if cancelled.is_set():
                     raise PairingError("setup_failed")
                 progress("preparing")
@@ -168,11 +294,20 @@ class Host:
                 if cancelled.is_set():
                     raise PairingError("setup_failed")
                 progress("saving")
+                running = switching and self.thread is not None and self.thread.is_alive()
+                if running and not self.stop():
+                    raise PairingError("setup_failed")
+                if switching and (cancelled.is_set() or promotion_blocked(self.vault.root / "controller", target)):
+                    if running:
+                        self.start()
+                    raise PairingError("printer_recovery_required")
                 try:
                     self._save_identity(stage)
                     self.renew_route = False
                     self.vault.remove("pending")
                 except (OSError, ValueError):
+                    if running:
+                        self.start()
                     raise PairingError("code_not_saved") from None
             else:
                 stage = state
@@ -202,7 +337,7 @@ class Host:
         return setup_data(stage)
 
     @staticmethod
-    def controller_healthy(state):
+    def controller_healthy(state, *, expected_release=None):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_verify_locations(cadata=state["certificate"])
@@ -214,7 +349,9 @@ class Host:
             if response.status != 200 or len(payload) > 32768:
                 return False
             result = json.loads(payload)
-            return type(result) is dict and result.get("ok") is True and result.get("controller_id") == state["controller_id"]
+            return (type(result) is dict and result.get("ok") is True
+                    and result.get("controller_id") == state["controller_id"]
+                    and (expected_release is None or result.get("companion_build") == expected_release))
         except (OSError, ValueError, http.client.HTTPException):
             return False
         finally:
@@ -279,30 +416,54 @@ class Host:
         self.start()
         return True
 
+    def _attach_printer(self, lifetime, service, selected):
+        from .jobs import WindowsPrinterTransport, attach
+        serial_sha = hashlib.sha256(selected["serial"].encode()).hexdigest()
+        transport = WindowsPrinterTransport(selected, self.anchors, service.artifacts,
+                                            model_fence=lambda *, a1_project: service.model_write_block(serial_sha, a1_project=a1_project),
+                                            print_model=lambda: printer.current_print_model_code(service, serial_sha),
+                                            rack_model=lambda: service.lan_rack_printer_model(serial_sha))
+        lifetime.enter_context(attach(service, selected, transport=transport))
+
+    def _attach_secondary(self, lifetime, service, selected):
+        self._attach_printer(lifetime, service, selected)
+        stop = threading.Event()
+        watcher = threading.Thread(target=printer.reports, args=(service, selected, self.anchors, stop, lambda _: None),
+                                   name="companion-printer-reports", daemon=True)
+        watcher.start()
+        lifetime.callback(watcher.join, 10)
+        lifetime.callback(stop.set)
+
     def serve(self, state, cancelled, ready):
         try:
             from contextlib import suppress
-            from .jobs import WindowsPrinterTransport, attach
             with ExitStack() as lifetime:
                 service = WindowsControllerService(self.vault.root / "controller", state["controller_id"])
                 lifetime.callback(service.close)
                 destinations = self.further_printers(state)
                 service.further_printers_store = destinations
                 service.configure_fleet(destinations, state["printer"]["serial"], state["printer"]["host"], state["printer"]["name"])
-                serial_sha = hashlib.sha256(state["printer"]["serial"].encode()).hexdigest()
-                transport = WindowsPrinterTransport(state["printer"], self.anchors, service.artifacts,
-                                                    model_fence=lambda *, a1_project: service.model_write_block(serial_sha, a1_project=a1_project),
-                                                    print_model=lambda: printer.current_print_model_code(service, serial_sha),
-                                                    rack_model=lambda: service.lan_rack_printer_model(serial_sha))
-                lifetime.enter_context(attach(service, state["printer"], transport=transport))
+                self._attach_printer(lifetime, service, state["printer"])
+                contexts = PrinterContexts(service, lambda: self._print_printers(state, destinations), self._attach_secondary)
+                lifetime.callback(contexts.close)
+                self._desktop_recovery = contexts.recovery
                 with self.vault.materialize_certificate(state["certificate"], state["key"]) as (certificate, key):
                     server = WindowsHTTPServer(("0.0.0.0", PORT), service, state["token"], certificate, key)
+                    server.update_gate = self.activity
+                    if self.trial:
+                        server.RequestHandlerClass = HealthOnly
                     lifetime.callback(server.server_close)
                     remote_tls = relay.relay_context(certificate, key)
                 http = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
                 http.start()
                 lifetime.callback(http.join, 2)
                 lifetime.callback(server.shutdown)
+                if self.trial:
+                    self.trial_ready.set()
+                    while self.trial:
+                        if cancelled.wait(.1):
+                            return
+                    server.RequestHandlerClass = ControllerHandler
                 # A DNS firewall or a disconnected LAN must leave the loopback
                 # relay and UI controls available. Report advertisement failure.
                 advertised = False
@@ -322,16 +483,18 @@ class Host:
                         asyncio.run(relay.run_carrier(state, remote_tls, cancelled,
                                                       lambda online, gone: self.relay_status(state, online, gone),
                                                       additional_targets=destinations.targets,
-                                                      mobile_connections=server.mobile_connections))
+                                                      mobile_connections=server.mobile_connections,
+                                                      update_gate=self.activity))
                     except (OSError, ValueError):
                         self.notify("relay", False)
 
                 connector = threading.Thread(target=run_relay, daemon=True)
                 connector.start()
+                self.service = service
                 ready.set()
                 self.notify("running", True)
                 last_connections = None
-                last_fleet = None
+                last_fleet = last_recoveries = None
                 while not cancelled.is_set():
                     connections = server.mobile_connections.snapshot()
                     if connections != last_connections:
@@ -341,12 +504,19 @@ class Host:
                     if fleet != last_fleet:
                         self.notify("printer_fleet", fleet)
                         last_fleet = fleet
+                    recoveries = contexts.recovery.choices()
+                    if recoveries != last_recoveries:
+                        self.notify("print_file_recoveries", recoveries)
+                        last_recoveries = recoveries
                     cancelled.wait(1)
                 connector.join(2)
         except Exception:
             self.notify("failure", "host_start_failed")
         finally:
             cancelled.set()
+            self.service = None
+            self._desktop_recovery = None
+            self.notify("print_file_recoveries", [])
             self.notify("printer_fleet", None)
             for name in ("running", "printer", "relay"):
                 self.notify(name, False)

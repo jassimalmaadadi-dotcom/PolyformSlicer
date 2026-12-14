@@ -703,7 +703,7 @@ import XCTest
         XCTAssertEqual(up.value(.route, now: now), "Non-local connection via Companion")
         XCTAssertEqual(up.value(.directLink, now: now), "Connected over IPv6 for 4 min, 3 streams open")
         XCTAssertEqual(up.value(.lastAttempt, now: now), "Attempt 2, 4 min ago, connected in 1.4 s (handshake 240 ms)")
-        XCTAssertEqual(up.value(.reason, now: now), "Earlier: Your Mac couldn't be reached directly in time. This network may block it.")
+        XCTAssertEqual(up.value(.reason, now: now), "Earlier: Your computer couldn't be reached directly in time. This network may block it.")
         XCTAssertTrue(up.ticks(.directLink)); XCTAssertTrue(up.ticks(.lastAttempt)); XCTAssertFalse(up.ticks(.reason))
 
         var waiting = StudioDirectLinkSnapshot()
@@ -719,7 +719,7 @@ import XCTest
         let trying = StudioConnectionDetails(route: .macRelay, snapshot: connecting, enabled: true)
         XCTAssertEqual(trying.value(.directLink, now: now), "Connecting…")
         XCTAssertEqual(trying.value(.lastAttempt, now: now), "Attempt 4, 0 s ago, in progress")
-        XCTAssertEqual(trying.value(.reason, now: now), "Earlier: Your Mac turned the direct connection down. It may be off or need an update.")
+        XCTAssertEqual(trying.value(.reason, now: now), "Earlier: Your computer turned the direct connection down. It may be off or need an update.")
 
         // Every reason code has words, and none of them is the bare code.
         let codes: [StudioDirectReason] = [.localPort, .noCandidates, .signalNoResponse, .answerMissing, .answerFormat, .answerKeys,

@@ -27,6 +27,7 @@ from controller.windows.app import TITLE, startup
 from controller.windows.host import Host, new_identity
 from controller.windows.lan import addresses
 from controller.windows.vault import Vault
+from controller.windows.updater import installed_feed
 
 title = f"{TITLE} {identity()['version']}"
 
@@ -109,6 +110,14 @@ def main():
     print("First launch and clean close passed", flush=True)
 
     vault = Vault()
+    feed = installed_feed(vault.root)
+    if os.environ.get("RUNNER_ARCH") == "X64":
+        if not feed or not feed.automatic() or not feed.set_automatic(False) or feed.automatic():
+            raise RuntimeError("Automatic update preference could not be disabled in the installed application")
+        if installed_feed(vault.root).automatic():
+            raise RuntimeError("Automatic update preference did not persist")
+    elif feed is not None:
+        raise RuntimeError("Portable copy admitted an in-place update")
     host_addresses = addresses()
     if not host_addresses:
         raise RuntimeError("runner requires a private local adapter")

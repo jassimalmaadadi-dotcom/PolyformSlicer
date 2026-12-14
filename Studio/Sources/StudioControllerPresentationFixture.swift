@@ -5,14 +5,19 @@ import UIKit
 private enum StudioControllerPresentationFixtureMode: String {
     case phase3CompanionOnly = "phase3-companion-only"
     case phase3Camera = "phase3-camera-offline"
+    case phase3CameraH264 = "phase3-camera-h264"
     case phase3CameraStalled = "phase3-camera-stalled"
     case phoneAwayCamera = "phone-away-camera-h264"
+    case awayHotends = "print-hotends-away"
+    case companionInvitation = "companion-invitation"
+    var usesAwayRoute: Bool { self == .phoneAwayCamera || self == .awayHotends || self == .companionInvitation }
     case phase3Storage = "phase3-storage-offline"
     case phase3StorageUnavailable = "phase3-storage-unavailable"
     case phase3StorageMismatch = "phase3-storage-mismatch"
-    var isPhase3: Bool { rawValue.hasPrefix("phase3-") || self == .phoneAwayCamera }
-    var hasPhase3Camera: Bool { self == .phase3Camera || self == .phase3CameraStalled || self == .phoneAwayCamera }
-    static let phase3WholeAppNames = ["phase3-companion-only", "phase3-camera-offline", "phase3-camera-stalled", "phase3-storage-offline", "phase3-storage-unavailable", "phase3-storage-mismatch", "phone-away-camera-h264"]
+    var isPhase3: Bool { rawValue.hasPrefix("phase3-") || usesAwayRoute }
+    var hasH264Camera: Bool { self == .phase3CameraH264 || self == .phoneAwayCamera }
+    var hasPhase3Camera: Bool { self == .phase3Camera || self == .phase3CameraStalled || hasH264Camera }
+    static let phase3WholeAppNames = ["phase3-companion-only", "phase3-camera-offline", "phase3-camera-h264", "phase3-camera-stalled", "phase3-storage-offline", "phase3-storage-unavailable", "phase3-storage-mismatch", "phone-away-camera-h264", "print-hotends-away", "companion-invitation"]
     case configurationError = "connected-configuration-error"
     case connectionRetry = "connection-retry-after-health-failure"
     case savedConnection = "saved-connection-one-button"
@@ -46,6 +51,17 @@ private enum StudioControllerPresentationFixtureMode: String {
         self.modelHistory = modelHistory
         let api = StudioControllerPresentationFixtureAPI()
         api.mode = mode
+        if mode == .companionInvitation {
+            let env = ProcessInfo.processInfo.environment
+            guard case .fixture(let session) = StudioUISessionAdmission.decide(environment: env),
+                  let digest = env["STUDIO_UI_TEST_COMPANION_BUILD"],
+                  let version = env["STUDIO_UI_TEST_COMPANION_VERSION"] else { fatalError("Missing synthetic Companion") }
+            // Keep installation preferences stable even when the paired computer changes.
+            api.controllerID = env["STUDIO_UI_TEST_COMPANION_ID"].flatMap(UUID.init(uuidString:)) ?? session
+            api.pauseUntilIdle = env["STUDIO_UI_TEST_COMPANION_ROLLOUT"] == "pauseThenIdle"
+            api.invitationBuild = .init(build_id: digest, version: version, client_min: 1, client_max: 2,
+                remote_protocol: 3, data_read_min: 1, data_read_max: 1, data_write: 1)
+        }
         api.startSyntheticMotionPulse()
         self.api = api
         let persistence = StudioControllerMemoryPersistence()
@@ -61,8 +77,17 @@ private enum StudioControllerPresentationFixtureMode: String {
                 persistence.state = .init(configuration: configured, attempt: nil, printReview: nil)
             } else if mode == .savedConnection || mode == .nativeWorkflow || mode == .taskControls || mode == .lampControls || mode == .motionControls || mode == .motionAdmission || mode.isPhase3 {
                 persistence.state = .init(configuration: configured, attempt: nil, printReview: nil,
-                    reconnectAutomatically: mode == .phoneAwayCamera, pairedControllerID: api.controllerID,
+                    reconnectAutomatically: mode.usesAwayRoute, pairedControllerID: api.controllerID,
                     pairedPrinterID: "synthetic-ui-printer")
+                if mode == .companionInvitation || mode == .phoneAwayCamera,
+                   ProcessInfo.processInfo.environment["STUDIO_UI_TEST_COMPANION_ROLLOUT"] == "saved77" {
+                    var stop = try api.completedStop()
+                    if mode == .phoneAwayCamera {
+                        api.heldStop = stop.job
+                        stop.job = nil
+                    }
+                    persistence.state.taskControlAttempt = stop
+                }
                 if mode == .nativeWorkflow || mode == .taskControls || mode == .motionAdmission {
                     let session = UUID(uuidString: ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"]!)!
                     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("StudioNativeWorkflowUIFixture", isDirectory: true).appendingPathComponent(session.uuidString, isDirectory: true)
@@ -103,7 +128,7 @@ private enum StudioControllerPresentationFixtureMode: String {
             try? credentials.save("synthetic-offline-ui-fixture", account: configuration.credentialAccount)
         }
         let automaticClient: ((StudioConnectionRoute, StudioControllerConfiguration, String) async throws -> (any StudioControllerAPI)?)?
-        if mode == .phoneAwayCamera {
+        if mode.usesAwayRoute {
             automaticClient = { route, _, _ in
                 guard route == .remote else { return nil }
                 api.clientCreations += 1
@@ -121,7 +146,7 @@ private enum StudioControllerPresentationFixtureMode: String {
                 }
                 return api
             }, makeAutomaticClient: automaticClient, clientIdentity: identity,
-            routeRace: mode == .phoneAwayCamera
+            routeRace: mode.usesAwayRoute
                 ? .init(remoteDelay: { _ in 0 }, localRouteLikely: { _ in false }, schedule: { _, work in work() })
                 : nil)
         // This simulator-only fixture has no live Device or transfer work.
@@ -202,7 +227,15 @@ private enum StudioControllerPresentationFixtureMode: String {
 }
 
 @MainActor private final class StudioControllerPresentationFixtureAPI: ObservableObject, StudioControllerAPI {
-    let controllerID = UUID()
+    var controllerID = UUID()
+    var invitationBuild: StudioCompanionBuild?
+    var pauseUntilIdle = false
+    // Hold the route-change fence closed throughout the saved-pairing
+    // reminder tests, like a host that is continuously answering status GETs.
+    var hasActiveRequests: Bool {
+        mode != .companionInvitation ||
+            ["saved", "saved77"].contains(ProcessInfo.processInfo.environment["STUDIO_UI_TEST_COMPANION_ROLLOUT"] ?? "")
+    }
     let sessionID = UUID()
     private let replacementSessionID = UUID()
     var mode: StudioControllerPresentationFixtureMode = .configurationError
@@ -227,6 +260,7 @@ private enum StudioControllerPresentationFixtureMode: String {
     @Published var preparationSubmits = 0
     @Published var authorizationChecks = 0
     @Published var physicalSubmits = 0
+    @Published private(set) var hotendQueries = 0
     @Published var taskControlSubmits = 0
     @Published var preparationJobReads = 0
     // Lamp requests are in-memory protocol simulations. They never reach a
@@ -323,19 +357,19 @@ private enum StudioControllerPresentationFixtureMode: String {
     }()
 
     func startH264Camera(controllerID: UUID, sessionID: UUID, printerID: String) async throws -> StudioCameraSession {
-        guard mode == .phoneAwayCamera else { throw StudioCameraError.unavailable }
+        guard mode.hasH264Camera else { throw StudioCameraError.unavailable }
         return try await startCamera(controllerID: controllerID, sessionID: sessionID, printerID: printerID)
     }
 
     func heartbeatH264Camera(sessionID: UUID, nonce: UUID) async throws -> StudioH264Heartbeat {
-        guard mode == .phoneAwayCamera, cameraLeases[sessionID] != nil else { throw StudioCameraError.changedSource }
+        guard mode.hasH264Camera, cameraLeases[sessionID] != nil else { throw StudioCameraError.changedSource }
         return .init(sessionID: sessionID, printerID: "synthetic-ui-printer", nonce: nonce,
                      serverMonotonic: ProcessInfo.processInfo.systemUptime)
     }
 
     func streamH264Camera(sessionID: UUID, printerID: String,
                           receive: @escaping @MainActor @Sendable (StudioH264CameraRecord) throws -> Void) async throws {
-        guard mode == .phoneAwayCamera, printerID == "synthetic-ui-printer", cameraLeases[sessionID] != nil else {
+        guard mode.hasH264Camera, printerID == "synthetic-ui-printer", cameraLeases[sessionID] != nil else {
             throw StudioCameraError.changedSource
         }
         let sps = SyntheticCameraPicture.sps, pps = SyntheticCameraPicture.pps
@@ -421,8 +455,8 @@ private enum StudioControllerPresentationFixtureMode: String {
         return .init(api_version: 1, controller_id: controllerID, session_id: sessionID,
             worker: .init(connected: true, heartbeat_age_seconds: 0),
             capabilities: ["refresh_status": true, "camera": mode.hasPhase3Camera,
-                           "camera_h264_live": mode == .phoneAwayCamera],
-            printer: .init(id: "synthetic-ui-printer", name: "Synthetic UI printer", state: mode.hasPhase3Camera ? "unknown" : "idle",
+                           "camera_h264_live": mode.hasH264Camera],
+            printer: .init(id: "synthetic-ui-printer", name: "Synthetic UI printer", state: pauseUntilIdle ? "paused" : (mode.hasPhase3Camera ? "unknown" : "idle"),
                 observed_at: Date(), cloud_connected: nil,
                 identity: .init(schema_version: 1, serial_sha256: hash, source: "lan_authenticated_mqtt")),
             printer_storage: storage)
@@ -497,6 +531,22 @@ private enum StudioControllerPresentationFixtureMode: String {
             "observation_id": .string(taskObservationID.uuidString.lowercased()), "state": .string(taskState),
             "observed_at": .string(formatter.string(from: date))])
     }
+    // Construct a validated receipt in the saved ledger, without submitting a control.
+    func completedStop() throws -> StudioControllerTaskControlAttempt {
+        let now = Date()
+        let observation = try taskObservation(at: now)
+        let request = try StudioControllerTaskControlRequest(fields: [
+            "schema_version": .integer(1), "id": .string(UUID().uuidString.lowercased()),
+            "controller_id": .string(controllerID.uuidString.lowercased()), "session_id": .string(sessionID.uuidString.lowercased()),
+            "client_instance_id": .string(UUID().uuidString.lowercased()), "action": .string("stop"),
+            "task": .object(observation.target), "stop_confirmed": .bool(true),
+            "confirmed_at": .string(ISO8601DateFormatter().string(from: now.addingTimeInterval(-3)))])
+        var result = observation.fields
+        result["state"] = .string(request.action.resultState)
+        let job = try StudioControllerTaskControlJob(fields: ["request": .object(request.fields), "state": .string("succeeded"),
+            "input_started_at": .number(now.timeIntervalSince1970 - 2), "result": .object(result), "error": .null])
+        return .init(request: request, job: job)
+    }
     func submitTaskControl(_ request: StudioControllerTaskControlRequest) async throws -> StudioControllerTaskControlJob {
         guard mode == .taskControls else { throw unsupported() }
         if let old = taskJobs[request.id] { guard old.request == request else { throw unsupported() }; return old }
@@ -510,7 +560,14 @@ private enum StudioControllerPresentationFixtureMode: String {
         taskJobs[request.id] = job
         return job
     }
+    var heldStop: StudioControllerTaskControlJob?
+    var cameraCoverOpened = false
     func taskControl(id: UUID) async throws -> StudioControllerTaskControlJob {
+        if let heldStop, id == heldStop.request.id {
+            if cameraCoverOpened { return heldStop }
+            return try .init(fields: ["request": .object(heldStop.request.fields), "state": .string("accepted"),
+                "input_started_at": .null, "result": .null, "error": .null])
+        }
         guard mode == .taskControls, let job = taskJobs[id] else { throw unsupported() }; return job
     }
     private var motionAdmissionReview: StudioControllerMotionReview {
@@ -536,11 +593,30 @@ private enum StudioControllerPresentationFixtureMode: String {
             try await Task.sleep(for: .seconds(6))
             throw URLError(.networkConnectionLost)
         }
-        return .init(api_version: 1, controller_id: controllerID, ok: true)
+        return .init(api_version: 1, controller_id: controllerID, ok: true, companion_build: invitationBuild)
     }
     func status() async throws -> StudioControllerStatus {
         statusReads += 1
-        if mode.isPhase3 { return phase3Status() }
+        if mode == .awayHotends {
+            let report = StudioControllerStatus(api_version: 1, controller_id: controllerID, session_id: sessionID,
+                worker: .init(connected: true, heartbeat_age_seconds: 0), capabilities: ["refresh_status": true],
+                printer: .init(id: "synthetic-ui-printer", name: "Synthetic H2C", state: "idle", observed_at: Date(), cloud_connected: nil,
+                    identity: .init(schema_version: 1, serial_sha256: phase3SerialHash, source: "lan_authenticated_mqtt")),
+                lan_print: .init(enabled: true, helper: "ready", blocking_job_id: nil, blocking_state: nil, active: nil,
+                    printer_serial_sha256: phase3SerialHash, feed_review: 1,
+                    h2c_product_review: StudioDeviceUIFixture.productOnlyH2C ? 1 : nil,
+                    h2c_tool_review: StudioDeviceUIFixture.productOnlyH2C ? 1 : nil))
+            // Preparation and the first manual refresh return product only.
+            // Polls alone never supply the code. The next explicit refresh does.
+            return attachingModelObservation(report, session: sessionID,
+                printerType: !StudioDeviceUIFixture.productOnlyH2C && StudioDeviceUIFixture.awayHotendEvidence.reads >= 3
+                    ? "O1C2" : nil, product: "Bambu Lab H2C")
+        }
+        if mode.isPhase3 {
+            var report = phase3Status()
+            report.companion_build = invitationBuild
+            return report
+        }
         if mode == .motionAdmission {
             let review = motionAdmissionReview
             return .init(api_version: 1, controller_id: controllerID, session_id: sessionID,
@@ -610,7 +686,8 @@ private enum StudioControllerPresentationFixtureMode: String {
     /// reports once it has identified the printer. Resume, movement, storage
     /// and printing through the Mac all pass the same identified-model gate
     /// (StudioControllerStore.modelIdentityChangeBlock).
-    private func attachingModelObservation(_ report: StudioControllerStatus, session: UUID) -> StudioControllerStatus {
+    private func attachingModelObservation(_ report: StudioControllerStatus, session: UUID,
+                                           printerType: String? = "O1C2", product: String = "H2C") -> StudioControllerStatus {
         guard let identity = report.printer?.identity else { return report }
         var report = report
         let observedAt = Date()
@@ -621,8 +698,25 @@ private enum StudioControllerPresentationFixtureMode: String {
             subscribed_at: subscription.subscribedAt, unqualified_observed: false)
         report.printer_model_evidence = .init(session_id: subscription.id,
             printer_serial_sha256: identity.serial_sha256,
-            printer_type: "O1C2", product_name: "H2C", observed_at: observedAt)
+            printer_type: printerType, product_name: product, observed_at: observedAt)
         return report
+    }
+    func lanNozzleMapping(requestID: UUID, body: [String: Any]) async throws -> StudioLanNozzleMapping {
+        guard mode == .awayHotends else { throw StudioControllerError.incompatibleAPI }
+        hotendQueries += 1
+        guard StudioDeviceUIFixture.productOnlyH2C || StudioDeviceUIFixture.awayHotendEvidence.reads >= 3,
+              let mapping = body["ams_mapping"] as? [Int], mapping.indices.contains(1), mapping[1] == 3,
+              let filaments = body["fila_info"] as? [[String: Any]], filaments.count == 1,
+              filaments.first?["direction"] as? Int == 2 else { throw unsupported() }
+        if !StudioDeviceUIFixture.productOnlyH2C, hotendQueries == 1 {
+            throw StudioLanPrintFailure.serverError(status: 504, code: "mapping_timeout")
+        }
+        return .init(request_id: requestID, reply: ["result": .string("success"), "version": .integer(0),
+                                                  "errno": .integer(0), "mapping": .array([.integer(0)])])
+    }
+    func submitLanPrint(_ submission: StudioLanPrintSubmission) async throws -> StudioLanPrintReceipt {
+        if mode == .awayHotends { physicalSubmits += 1 }
+        throw StudioControllerError.incompatibleAPI
     }
     private func taskSnapshot() -> StudioControllerTaskControlSnapshot? {
         taskObservationID = UUID()
@@ -857,6 +951,21 @@ private enum StudioControllerPresentationFixtureMode: String {
             .accessibilityIdentifier("controller.presentationFixture")
             .accessibilityValue(StudioControllerPresentationFixtureBanner(api: api, store: store).receipt)
             .allowsHitTesting(false)
+            .task(id: store.status?.printer?.state) {
+                // Exercise the same foreground session from pause through a
+                // new idle report. Only the synthetic API can enter this path.
+                guard api.pauseUntilIdle, store.status?.printer?.state == "paused" else { return }
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                api.pauseUntilIdle = false
+                await store.refresh()
+            }
+            .task {
+                // The root receipt appears before Watch Live. The camera
+                // cover mounts its own receipt with the same playing lease.
+                guard api.heldStop != nil, store.camera.phase == .live, !api.cameraCoverOpened else { return }
+                api.cameraCoverOpened = true
+                await store.checkTaskControl()
+            }
     }
 }
 @MainActor private struct StudioControllerPresentationFixtureBanner: View {
@@ -878,7 +987,7 @@ private enum StudioControllerPresentationFixtureMode: String {
         return StudioControllerConfiguration.sha256(data)
     }
     var receipt: String {
-        let fields: [String: Any] = ["schema_version": 1, "fixture": api.mode.rawValue,
+        var fields: [String: Any] = ["schema_version": 1, "fixture": api.mode.rawValue,
             "store_connected": store.phase == .connected, "client_creations": api.clientCreations,
             "health_reads": api.healthReads, "status_reads": api.statusReads,
             "model_history_waits": api.modelHistoryWaits, "model_history_ready": api.modelHistoryReady,
@@ -930,6 +1039,19 @@ private enum StudioControllerPresentationFixtureMode: String {
             "physical_capability_count": StudioControllerCommand.allCases.filter { $0 != .preparePrint && store.status?.capabilities[$0.rawValue] == true }.count,
             "reported_printer_exists": store.status?.printer != nil,
             "credentials": "memory-only", "persistence": "memory-only"]
+        if api.mode == .companionInvitation {
+            fields["reminder_state"] = store.status?.printer?.state
+            fields["reminder_host"] = store.status?.controller_id.uuidString
+        }
+        if let stop = api.heldStop {
+            fields["camera_stop_reconciled"] = store.taskControlAttempt?.job == stop
+        }
+        if api.mode == .awayHotends {
+            fields["hotend_queries"] = api.hotendQueries
+            let evidence = StudioDeviceUIFixture.awayHotendEvidence
+            fields["inventory_reads"] = evidence.reads
+            fields["direct_commands"] = evidence.commands
+        }
         let data = try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)
     }

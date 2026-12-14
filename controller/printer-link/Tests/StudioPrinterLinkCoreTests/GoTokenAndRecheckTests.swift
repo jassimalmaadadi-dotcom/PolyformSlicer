@@ -140,6 +140,163 @@ final class GoTokenAndRecheckTests: XCTestCase {
         ]
     }
 
+    private func h2cProject(alias: Bool = false) throws -> [String: Any] {
+        let wire = alias ? 18 : 16
+        var project = Harness.defaultProject
+        let serial = SHA256.hash(data: Data(Fixture.serial.utf8)).map { String(format: "%02x", $0) }.joined()
+        let review = StudioFeedReview(schema_version: 2, printer_serial_sha256: serial, printer_type: nil,
+            subscription_id: UUID().uuidString.lowercased(), artifact_sha256: String(repeating: "a", count: 64),
+            plate_index: 2, feeds: [.init(index: 0, ams_id: 0, slot_id: 3, physical: 0, material: "PLA", color: "#ABCDEF12")],
+            tools: [.init(id: wire, diameter_um: 400, nozzle_type: "HS01", actual_id: alias ? 0 : wire)],
+            nozzle_mapping: [wire], product_name: "Bambu Lab H2C")
+        project["mapping"] = ["ams_mapping": [3], "ams_mapping2": [["ams_id": 0, "slot_id": 3]],
+                              "nozzle_mapping": [wire]] as [String: Any]
+        project["feed_review"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(review))
+        return project
+    }
+
+    private func h2cReport(_ fault: String = "", holder: [String: Any]? = nil) -> [String: Any] {
+        let tray = ["id": "3", "tray_type": fault == "material" ? "PETG" : "PLA",
+                    "tray_color": fault == "color" ? "000000FF" : "ABCDEF12"]
+        let ams: [String: Any] = ["ams_exist_bits": "1", "tray_exist_bits": fault == "removed" ? "0" : "8",
+                                  "ams": [["id": "0", "info": fault == "left" ? "103" : "003", "tray": [tray]]]]
+        let extruder: [String: Any] = ["state": 2, "info": [["id": 0], ["id": fault == "ids" ? 0 : 1]]]
+        let nozzle: [String: Any] = ["id": 16, "type": fault == "flow" ? "HH01" : "HS01", "diameter": fault == "size" ? 0.6 : 0.4,
+                                     "stat": fault == "unusable" ? 1 : 0]
+        var device: [String: Any] = ["extruder": extruder, "nozzle": ["info": fault == "duplicate" ? [nozzle, nozzle] : [nozzle]]]
+        device["holder"] = holder
+        var report: [String: Any] = ["fun": fault == "fun" ? "0" : "1000000000000000", "ams": ams, "device": device]
+        if fault == "code" { report["printer_type"] = "O1C2" }
+        if fault == "firmware" { report["upgrade_state"] = ["consistency_request": true] }
+        if fault == "running" { report["gcode_state"] = "RUNNING" }
+        return report
+    }
+
+    private func h2cVersionReply(_ h: Harness, fault: String = "") throws {
+        let sequence = try a1VersionSequence(h)
+        let ota = ["name": "ota", "product_name": fault == "wrong" ? "Bambu Lab H2D" : "Bambu Lab H2C"]
+        let info: [String: Any] = ["command": "get_version", "sequence_id": fault == "sequence" ? "0" : sequence,
+                                   "result": fault == "failure" ? "fail" : "success",
+                                   "module": fault == "ambiguous" ? [ota, ota] : [ota]]
+        h.channel.deliver(Harness.publish(["info": info]))
+    }
+
+    func testProductOnlyH2CRequiresCorrelatedVersionThenFullA4BeforeAndAfterUpload() throws {
+        let legacy: [String: Any] = ["stat": 0, "pos": 1, "info": 1]
+        let holders: [String: [String: Any]] = ["legacy": legacy, "uncalibrated": ["info": 0],
+            "ab": ["stat": 0, "info2": 129], "decimal": ["stat": "0", "info2": "129"]]
+        let changed: [String: [String: Any]] = [
+            "empty": [:], "bool": ["info": true], "string": ["info": "1"], "range": ["info": 2],
+            "null": ["info": 1, "info2": NSNull()], "malformed": ["info": 1, "info2": false],
+            "blank": ["info": 1, "info2": ""], "signed": ["info": 1, "info2": "+1"],
+            "unknown": ["info": 1, "info2": 30], "h3c": ["info": 1, "info2": 131],
+            "p3c": ["info": 1, "info2": 133], "busy": ["info": 1, "stat": 1]]
+        let faults = ["", "wrong", "ambiguous", "sequence", "failure", "left", "material", "color", "removed",
+                      "size", "unusable", "ids", "duplicate", "fun", "code", "expired", "delta", "otherProduct",
+                      "flow", "firmware", "running", "holderDelta"]
+        for fault in faults + holders.keys.sorted() + changed.keys.sorted() {
+            let holder = fault.isEmpty ? nil : holders[fault] ?? legacy
+            let accepted = fault.isEmpty || holders[fault] != nil
+            let h = try Harness()
+            h.command(h.startCommand(project: try h2cProject()))
+            h.subscribe()
+            h.idleReport(h2cReport(holder: holder))
+            try h2cVersionReply(h)
+            XCTAssertTrue(h.uploader.requests.isEmpty)
+            h.idleReport(h2cReport(holder: holder))
+            XCTAssertEqual(h.uploader.requests.count, 1)
+            h.uploader.finish(.success(Fixture.printerFile))
+            let first = try a1VersionSequence(h)
+            try h2cVersionReply(h, fault: fault)
+            if fault == "expired" { h.advance(5.1) }
+            h.idleReport(h2cReport(fault, holder: changed[fault] ?? holder))
+            if fault == "delta" { h.report(["msg": 1, "fun": "0"]) }
+            if fault == "holderDelta" { h.report(["msg": 1, "device": ["holder": ["stat": 1]]]) }
+            if fault == "otherProduct" { try h2cVersionReply(h, fault: "wrong") }
+            if !h.events("ready").isEmpty {
+                XCTAssertTrue(accepted || ["delta", "holderDelta", "otherProduct"].contains(fault), fault)
+                h.go()
+                h.go()
+            }
+            XCTAssertEqual(h.channel.projectFileCount(), accepted ? 1 : 0, fault)
+            if accepted {
+                let requests = h.channel.publishedObjects().compactMap { $0["info"] as? [String: Any] }
+                XCTAssertEqual(requests.count, 2)
+                XCTAssertNotEqual(requests.first?["sequence_id"] as? String, first)
+                let sent = try XCTUnwrap(h.channel.publishedObjects().compactMap { $0["print"] as? [String: Any] }.first)
+                XCTAssertEqual(sent["ams_mapping"] as? [Int], [3])
+                XCTAssertEqual(sent["nozzle_mapping"] as? [Int], [16])
+                XCTAssertNil(sent["feed_review"])
+                XCTAssertNil(sent["printer_type"])
+            }
+        }
+    }
+
+    func testReplacementAliasUsesActualRightToolAndRejectsCollisionOrChange() throws {
+        for fault in ["", "collision", "target", "firmware"] {
+            let h = try Harness()
+            h.command(h.startCommand(project: try h2cProject(alias: true)))
+            h.subscribe()
+            for after in [false, true] {
+                try h2cVersionReply(h)
+                var report = h2cReport()
+                var device = try XCTUnwrap(report["device"] as? [String: Any])
+                let tool: [String: Any] = ["id": 0, "type": "HS01", "diameter": 0.4, "stat": 0]
+                var nozzles = [tool]
+                if after && fault == "collision" { nozzles.append(tool.merging(["id": 18]) { _, new in new }) }
+                device["nozzle"] = ["tar_id": after && fault == "target" ? 17 : 18, "info": nozzles] as [String: Any]
+                report["device"] = device
+                h.idleReport(report)
+                if !after {
+                    XCTAssertEqual(h.uploader.requests.count, 1)
+                    h.uploader.finish(.success(Fixture.printerFile))
+                }
+            }
+            if fault == "firmware" { h.report(["msg": 1, "upgrade_state": ["consistency_request": true]]) }
+            h.go()
+            XCTAssertEqual(h.channel.projectFileCount(), fault.isEmpty ? 1 : 0, fault)
+        }
+    }
+
+    func testRawH2CLegacyAndEnhancedReviewRejectSameDiameterFlowSwap() throws {
+        for legacy in [true, false] {
+            let h = try Harness()
+            var project = try h2cProject()
+            var review = try XCTUnwrap(project["feed_review"] as? [String: Any])
+            review.removeValue(forKey: "product_name")
+            review["schema_version"] = 1
+            review["printer_type"] = "O1C2"
+            if legacy { review["tools"] = [["id": 16, "diameter_um": 400]] }
+            project["feed_review"] = review
+            h.command(h.startCommand(project: project))
+            h.subscribe()
+            h.idleReport(h2cReport("code"))
+            XCTAssertEqual(h.uploader.requests.count, 1)
+            h.uploader.finish(.success(Fixture.printerFile))
+            var changed = h2cReport("flow")
+            changed["printer_type"] = "O1C2"
+            h.idleReport(changed)
+            h.go()
+            XCTAssertEqual(h.channel.projectFileCount(), 0)
+            XCTAssertEqual(h.events("not_sent").last?["code"] as? String, "feed_review_changed")
+        }
+    }
+
+    func testProductReviewRejectsExplicitNullMixedAndDowngradeBeforeUpload() throws {
+        for (key, value) in [("printer_type", NSNull() as Any), ("printer_type", "O1C2"),
+                             ("product_name", "Bambu Lab H2D"), ("schema_version", 1)] {
+            let h = try Harness()
+            var project = try h2cProject()
+            var review = try XCTUnwrap(project["feed_review"] as? [String: Any])
+            review[key] = value
+            project["feed_review"] = review
+            h.command(h.startCommand(project: project))
+            XCTAssertEqual(h.events("not_sent").last?["code"] as? String, "invalid_request")
+            XCTAssertTrue(h.uploader.requests.isEmpty)
+            XCTAssertTrue(h.channels.isEmpty)
+        }
+    }
+
     func testOrdinaryReviewIsBoundToActualFeedAndToolThroughGo() throws {
         for (unit, change) in [(0, ""), (254, ""), (255, ""), (0, "removed"), (0, "material"),
                                (0, "diameter"), (0, "delta"), (254, "wrong"), (255, "blank")] {
@@ -202,7 +359,7 @@ final class GoTokenAndRecheckTests: XCTestCase {
                                     "ams": [["id": String(unit), "info": info, "tray": trays]]]
             var status: [String: Any] = ["printer_type": model, "nozzle_diameter": "0.4", "ams": ams]
             if ["N6", "O1D", "O1E", "O1C2"].contains(model) {
-                status["device"] = ["nozzle": ["info": [["id": 0, "diameter": 0.4, "stat": 0], ["id": 1, "diameter": 0.6, "stat": 0]]]]
+                status["device"] = ["nozzle": ["info": [["id": 0, "diameter": 0.4, "stat": 0, "type": "HS01"], ["id": 1, "diameter": 0.6, "stat": 0]]]]
             }
             h.command(h.startCommand(project: project))
             h.subscribe()

@@ -93,9 +93,9 @@ final class StudioNozzleGroupingTests: XCTestCase {
         XCTAssertEqual(modes.map(\.mode), [.automatic, .convenience, .custom, .customNozzles], "Quality only with different extruder types")
         XCTAssertEqual(modes[1].reason, "Connect to the printer in Device to use this.")
         XCTAssertNil(modes[0].reason)
-        XCTAssertEqual(G.convenienceReason(inventory: nil, projectPrinterModel: "Bambu Lab H2C"), "A current filament report is needed. Check the connection in Device, then tap Sync in Prepare.")
+        XCTAssertEqual(G.convenienceReason(inventory: nil, projectPrinterModel: "Bambu Lab H2C"), "A current filament report is needed. Check the connection in Printers.")
         XCTAssertEqual(G.convenienceReason(inventory: .failure(StudioPrinterSyncError.needsConnection), projectPrinterModel: "Bambu Lab H2C"),
-                       "A current filament report is needed. Check the connection in Device, then tap Sync in Prepare.")
+                       "A current filament report is needed. Check the connection in Printers.")
         XCTAssertEqual(G.convenienceReason(inventory: nil, projectPrinterModel: "Bambu Lab X1 Carbon"), "Convenience works with an H2C project.")
     }
 

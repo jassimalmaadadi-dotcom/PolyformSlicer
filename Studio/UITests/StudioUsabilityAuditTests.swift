@@ -100,7 +100,9 @@ import XCTest
         wait(app.buttons["home.settings"]); app.buttons["home.settings"].tap()
         wait(app.buttons["app.settings.connection"])
         try capture("usability-02-app-settings")
-        app.buttons["app.settings.connection"].tap() // App Settings › Connection
+        app.buttons["app.settings.connection"].tap()
+        wait(app.buttons["printers.connection"])
+        app.buttons["printers.connection"].tap()
         wait(app.navigationBars["Connection"])
         // The fixture's printer was not paired through a Mac: Automatic shows its status, with
         // "Pair a computer" for away from home.
@@ -109,10 +111,9 @@ import XCTest
         XCTAssertFalse(app.textFields["device.host"].exists)
         try capture("usability-03-connection-offline")
         // The fixture's search finds nothing; no pairing or printer control is invoked.
-        // Connection › App Settings
-        let settingsBack = app.navigationBars["Connection"].buttons.firstMatch
-        wait(settingsBack); settingsBack.tap()
-        wait(app.buttons["app.settings.done"]); app.buttons["app.settings.done"].tap()
+        // Connection › Printers › Projects
+        wait(app.buttons["connection.page.done"]); app.buttons["connection.page.done"].tap()
+        wait(app.buttons["printers.done"]); app.buttons["printers.done"].tap()
         wait(app.buttons["home.new"])
     }
 

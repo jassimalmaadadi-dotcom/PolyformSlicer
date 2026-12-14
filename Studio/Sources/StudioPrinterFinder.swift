@@ -56,6 +56,10 @@ import Security
     nonisolated static var testFixture: [Found]? {
         let environment = ProcessInfo.processInfo.environment
         guard environment["STUDIO_UI_TEST_SESSION"] != nil else { return nil }
+        if environment["STUDIO_UI_TEST_FOUND_PRINTER"] == "moved" {
+            return [Found(host: "192.168.1.33", serial: "OTHERTEST0001"),
+                    Found(host: "192.168.1.44", serial: "31BTEST000001")]
+        }
         return environment["STUDIO_UI_TEST_FOUND_PRINTER"] == "1" ? [Found(host: "192.168.1.22", serial: "STUDIOTEST0003")] : []
     }
 

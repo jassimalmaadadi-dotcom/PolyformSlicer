@@ -687,6 +687,11 @@ struct StudioStoragePrintPlan {
                 candidates[filament.index] = options
                 if let chosen = choices[filament.index], let slot = options.first(where: { $0.id == chosen }) {
                     filaments[index].slot = slot
+                } else if choices[filament.index] == nil, problems.isEmpty, twoNozzles, context.printerIsH2C == true,
+                          plate.routing != nil, filament.slot == nil {
+                    // Only an explicitly reported, uniquely matching storage
+                    // holder is eligible. Never invent an external feed.
+                    filaments[index].slot = StudioBridgePrintPlan.reportedStorageHolder(for: filament, options: options)
                 }
             }
             for filament in filaments where filament.slot == nil {
@@ -966,6 +971,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
     }
     /// Copy only. Availability and browser creation continue to use their existing gates.
     func unavailableReason(_ device: StudioDeviceStore) -> String? {
+        if !isAvailable(device), let guidance = controller?.additionalPrinterGuidance { return guidance }
         let storage = controller?.status?.printer_storage
         let serial = device.endpoint?.serial
         let matches = storage.flatMap { storage in
@@ -1582,8 +1588,6 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
         }
         printJob = pending
         let baseline = StudioLANStartWatch.Report(device.snapshot)
-        let startedAt = Date()
-        StudioUsageMilestones.shared.record(.printAttempt, startedAt: startedAt)
         if optedInAtTap && usage.enabled {
             pendingPrintUsage = (id, admittedAt, device.storedPrintRoute)
         }
@@ -1597,7 +1601,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
             }
             updateJob(id, .accepted, "Waiting for the printer to report it's printing this file…")
             watch(id, path: item.path, taskName: StudioStorageCommand.taskName(item.name), baseline: baseline,
-                  binding: admission, device: device, startedAt: startedAt)
+                  binding: admission, device: device)
         } catch let error as StudioFilamentCommandError {
             switch error {
             case .busy: updateJob(id, .notSent, error.errorDescription)
@@ -1648,7 +1652,7 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
     /// (StudioLANStartWatch). Only reports from the printer and session the
     /// command went to count, and only a gcode_file naming exactly this file.
     private func watch(_ id: UUID, path: PrinterStoragePath, taskName: String, baseline: StudioLANStartWatch.Report,
-                       binding: StudioStoragePrintBinding, device: StudioDeviceStore, startedAt: Date) {
+                       binding: StudioStoragePrintBinding, device: StudioDeviceStore) {
         watchTask?.cancel()
         let marker = path.relativePath
         watchTask = Task { [weak self, weak device] in
@@ -1669,7 +1673,6 @@ struct StudioStoragePrintJob: Equatable, Identifiable {
                     self.updateJob(id, .completed, "The printer reported completion before a running status was seen.")
                     return
                 case .printing?:
-                    StudioUsageMilestones.shared.record(.printStarted, startedAt: startedAt)
                     self.updateJob(id, .printing, "Seen in the printer's report: it's running this file.")
                     return
                 case .attention(let what)?:

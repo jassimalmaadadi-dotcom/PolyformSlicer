@@ -30,6 +30,53 @@ private actor BlockingSyntheticUpload {
     func finish() { continuation?.resume(returning: "native-fixture.gcode.3mf"); continuation = nil }
 }
 
+private final class PrintReviewClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: TimeInterval = 100
+    func advance(_ seconds: TimeInterval) { lock.withLock { time += seconds } }
+    func now() -> TimeInterval { lock.withLock { time } }
+    func receipt() -> StudioDeviceStore.TransportReceipt {
+        let time = now()
+        return .init(receivedAt: Date(timeIntervalSince1970: time), receivedUptime: time)
+    }
+}
+
+/// Keep the production limiter between the actual Direct sender and the
+/// synthetic subscription, including its initial full read and command reply.
+private final class LimitedPrintTransport: StudioLANTransport {
+    let clock = PrintReviewClock()
+    lazy var limiter = StudioStatusRequestLimiter(clock: clock.now)
+    let wire = AuthorityGraceTransport()
+    var verifiedCertificateChain: [Data]? { wire.verifiedCertificateChain }
+    var reads: [StudioStatusRequestLimiter.PrintRead] = []
+    var onRead: ((StudioStatusRequestLimiter.PrintRead) -> Void)?
+    private var serial = ""
+    private var emit: (@Sendable (StudioLANEvent) -> Void)?
+    private(set) var monitorAttempts = 0
+
+    func message(_ bytes: Data) { emit?(.message(bytes)) }
+    func connect(host: String, serial: String, accessCode: String, event: @escaping @Sendable (StudioLANEvent) -> Void) {
+        self.serial = serial
+        emit = event
+        wire.connect(host: host, serial: serial, accessCode: accessCode, event: event)
+        requestFullStatus()
+    }
+    func disconnect() { wire.disconnect() }
+    func requestFullStatus() {
+        monitorAttempts += 1
+        if limiter.request(serial: serial) == .sent { wire.requestFullStatus() }
+    }
+    func requestPrintStatus(_ read: StudioStatusRequestLimiter.PrintRead, serial: String) -> StudioStatusRequestLimiter.Decision {
+        XCTAssertEqual(serial, self.serial)
+        let decision = limiter.requestForPrint(read, serial: serial)
+        if decision == .sent { reads.append(read); onRead?(read) }
+        return decision
+    }
+    func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) {
+        wire.sendPrinterCommand(json, completion: completion)
+    }
+}
+
 /// Local (LAN-only + Developer Mode) printing: the command allow-list, the
 /// print command's fields, Bambu's tray numbering and the job record's rules.
 /// No network and no printer.
@@ -80,6 +127,13 @@ private actor BlockingSyntheticUpload {
         XCTAssertFalse(StudioDeviceStore.TransportReceipt(receivedAt: date, receivedUptime: 11).arrived(after: boundary))
         XCTAssertFalse(StudioDeviceStore.TransportReceipt(receivedAt: date.addingTimeInterval(-1), receivedUptime: 13).arrived(after: boundary))
         XCTAssertTrue(StudioDeviceStore.TransportReceipt(receivedAt: date, receivedUptime: 13).arrived(after: boundary))
+        func timely(wall: TimeInterval, uptime: TimeInterval) -> Bool {
+            StudioDeviceStore.TransportReceipt(receivedAt: date.addingTimeInterval(wall), receivedUptime: 12 + uptime)
+                .arrived(after: boundary, within: 10)
+        }
+        XCTAssertTrue(timely(wall: 9.95, uptime: 9.95))
+        XCTAssertFalse(timely(wall: 9.95, uptime: 10.05))
+        XCTAssertFalse(timely(wall: 10.05, uptime: 9.95))
     }
 
     func testExternalSourceUsesOnlyOneReportedLoadedHolder() throws {
@@ -504,6 +558,227 @@ private actor BlockingSyntheticUpload {
         }
         XCTAssertEqual(StudioLANPrinter.sendTimeExpiry(nil), .nothing)
         XCTAssertTrue(StudioLANPrinter.backgroundExpiredText.contains("wasn't sent"))
+    }
+
+    func testP1SAndP2SRecoverAfterAMSExpiryThenRequireAnotherFullReadToStart() async throws {
+        for code in ["C12", "N7"] { try await checkDirectAMS(code, response: "complete") }
+    }
+
+    func testDirectAMSChangeOrIncompleteFullReportStopsTheCommand() async throws {
+        try await checkDirectAMS("C12", response: "changed")
+        try await checkDirectAMS("N7", response: "missingNozzle")
+    }
+
+    func testDirectAMSDeltaAndLateFullReportCannotStartAfterTimeout() async throws {
+        try await checkDirectAMS("N7", response: "delta")
+    }
+
+    func testQuietDirectSessionAllowsOnlyReviewUntilTheFullReportArrives() async throws {
+        for code in ["C12", "N7"] { try await checkDirectAMS(code, response: "quiet") }
+    }
+
+    func testDirectAMSFullReportDeadlineUsesTheCapturedReceipt() async throws {
+        try await checkDirectAMS("C12", response: "nearDeadline")
+        try await checkDirectAMS("N7", response: "late")
+    }
+
+    func testDirectAMSFullReportSurvivesOnlyMatchingHardwareDeltas() async throws {
+        try await checkDirectAMS("N7", response: "sameDelta")
+        try await checkDirectAMS("C12", response: "changedDelta")
+        try await checkDirectAMS("N7", response: "changedNozzle")
+    }
+
+    func testP1SExplicitlyUnboundFullCannotBeRepairedByAnImplicitBindingDelta() async throws {
+        try await checkDirectAMS("C12", response: "unboundFull")
+    }
+
+    func testInvalidatedDirectAMSIdentityCannotDowngradeThePostUploadCheck() async throws {
+        try await checkDirectAMS("C12", response: "malformed")
+    }
+
+    private func checkDirectAMS(_ code: String, response: String) async throws {
+        let (root, package) = try makePackage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = LimitedPrintTransport()
+        let clock = transport.clock, wire = transport.wire
+        wire.acknowledges = true
+        let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+            makeTransport: { transport }, uptime: clock.now, date: { clock.receipt().receivedAt },
+            receiptClock: { clock.receipt() }, modelHistory: .fixture(session: UUID()))
+        defer { device.disconnect() }
+        XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial, accessCode: "fixture", remember: false))
+        let model = try XCTUnwrap(StudioDevicePresentation.exactModelName(code: code))
+        var catalog = ProfileCatalogState()
+        let nozzle = StudioNozzleCapability(logicalExtruder: 1, maximumCount: 1, defaultVolumeType: 0,
+            flows: [.init(value: 0, label: "Standard", variant: "Direct Drive Standard")])
+        catalog.printers = [StudioPreset(name: model + " 0.4 nozzle", alias: "", compatible: true, nozzleCount: 1,
+            system: true, printerModel: model, nozzleDiameters: [0.4], nozzleCapabilities: [nozzle], physicalExtruderMap: [0])]
+        func report(_ kind: String = "complete", subscribe: Bool = false, delta: Bool = false) {
+            let trays = [["id": "0", "tray_type": "PLA", "tray_color": "FF0000FF"],
+                         ["id": "1", "tray_type": kind == "changed" ? "PETG" : "PLA", "tray_color": "FFFFFFFF"]]
+            var unit: [String: Any] = ["id": "0", "tray": trays]
+            if code == "N7" { unit["info"] = "1003" } // AMS 2, physical extruder 0
+            if kind == "unboundFull" { unit["info"] = "0E01" }
+            var inventory: [String: Any] = ["ams": ["ams_exist_bits": "1", "tray_exist_bits": "3", "ams": [unit]] as [String: Any]]
+            if kind != "missingNozzle" { inventory["nozzle_diameter"] = kind == "changedNozzle" ? "0.6" : "0.4" }
+            if delta {
+                inventory["msg"] = 1
+                inventory["command"] = "push_status"
+                transport.message(try! JSONSerialization.data(withJSONObject: ["print": inventory]))
+            } else {
+                wire.fullReport(model: code, subscribe: subscribe, inventory: inventory)
+            }
+        }
+        func inventory() throws -> StudioPrinterSyncInventory { try device.printerSyncInventory(.filaments, catalog: catalog) }
+        report(subscribe: true)
+        let connectedBy = Date().addingTimeInterval(3)
+        while device.phase != .connected && Date() < connectedBy { await Task.yield() }
+        await settleDeviceIdentityFixture(device)
+        let session = try XCTUnwrap(device.directPrintReadSession)
+        let original = try inventory()
+        let choice = try XCTUnwrap(original.slots.last)
+        let selected = StudioBridgePrintSlot(syncSlot: choice, catalog: catalog)
+        XCTAssertEqual(selected.slotID, 1)
+        let reviewed = StudioBridgePrintFilament(index: 0, presetName: "PLA", material: "PLA", filamentID: "",
+            color: "#FF0000FF", extruder: 1, slot: selected)
+        clock.advance(31)
+        if response == "quiet" {
+            device.checkFreshness()
+            XCTAssertEqual(device.phase, .stale)
+            XCTAssertNil(device.localPrintAccess())
+            XCTAssertFalse(device.canSendLocalPrinterCommands)
+            XCTAssertEqual(device.directPrintReadSession, session)
+            XCTAssertNil(device.requestDirectPrintStatus(.afterUpload, session: session))
+            XCTAssertEqual(wire.connections, 1)
+        } else {
+            wire.deltaReport(state: "IDLE")
+            while device.lastStatusDate != clock.receipt().receivedAt && Date() < connectedBy { await Task.yield() }
+            XCTAssertTrue(device.statusIsFresh)
+        }
+        XCTAssertThrowsError(try inventory())
+        let stale = StudioBridgePrintPlan.autoMap([reviewed], slots: [], manualChoices: [0: reviewed])
+        XCTAssertNil(stale.first?.slot)
+        device.refreshInventoryForSync()
+        XCTAssertEqual(wire.statusRequests, 1, "The normal monitor read is still throttled")
+        let first = try XCTUnwrap(StudioDirectPrintCheck(device: device, session: session))
+        XCTAssertFalse(first.answered(by: device))
+        XCTAssertEqual(device.requestDirectPrintStatus(.review, session: session), .deferred(age: 0, delay: 10))
+        XCTAssertEqual(transport.reads, [.review])
+        clock.advance(10)
+        let retry = try XCTUnwrap(StudioDirectPrintCheck(device: device, session: session))
+        clock.advance(1)
+        report()
+        let refreshedBy = Date().addingTimeInterval(3)
+        while !retry.answered(by: device) && Date() < refreshedBy { await Task.yield() }
+        XCTAssertTrue(retry.answered(by: device))
+        XCTAssertEqual(try inventory(), original)
+        let slots = original.slots.map { StudioBridgePrintSlot(syncSlot: $0, catalog: catalog) }
+        let restored = StudioBridgePrintPlan.autoMap(stale, slots: slots, manualChoices: [0: reviewed])
+        XCTAssertEqual(restored, [reviewed], "Retain a manual choice even when another color ranks first")
+        let mapping = StudioBridgePrintPlan.mappingArrays(projectFilamentCount: 1, used: restored)
+        let feed = try XCTUnwrap(StudioPrintHotendChoice.verifiedAMSFeed(for: reviewed, source: choice, catalog: catalog))
+        let request = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1,
+            amsMapping: mapping.v0, amsMapping2: mapping.v1, nozzleMapping: nil, useAMS: true,
+            bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false,
+            printerSerialSHA256: StudioRemotePrintPolicy.printerSerialSHA256(serial), printerModel: model,
+            feedEvidence: .init(feeds: [feed], tools: [.init(id: 0, diameter_um: 400)]))
+        transport.onRead = { read in
+            XCTAssertEqual(read, .afterUpload)
+            clock.advance(response == "nearDeadline" ? 9.95 : response == "late" ? 10.05 : 1)
+            switch response {
+            case "delta": wire.deltaReport(state: "IDLE")
+            case "unboundFull":
+                report("unboundFull")
+                clock.advance(0.05)
+                report(delta: true) // Same C12 trays, info omitted.
+            case "sameDelta", "changedDelta", "changedNozzle":
+                report()
+                clock.advance(0.05)
+                report(response == "changedDelta" ? "changed" : response, delta: true)
+            case "nearDeadline":
+                report()
+                clock.advance(0.25) // Sender sees the on-time callback after 10 s.
+            default: report(response)
+            }
+        }
+        defer { transport.onRead = nil }
+        wire.onProjectCommand = { fields in
+            XCTAssertEqual(fields["ams_mapping"] as? [Int], mapping.v0)
+            XCTAssertEqual(fields["ams_mapping2"] as? [[String: Int]], mapping.v1)
+        }
+        let gate = BlockingSyntheticUpload()
+        let printer = StudioLANPrinter(storageRoot: root, testUpload: { _, _, _ in
+            if response == "malformed" { return try await gate.upload() }
+            return "ams-review.gcode.3mf"
+        })
+        let send = Task {
+            try await printer.start(request, device: device, blockedElsewhere: {
+                guard let latest = try? inventory(), latest.binding == original.binding,
+                      let tray = latest.slots.first(where: { $0.id == choice.id }),
+                      StudioPrintHotendChoice.verifiedAMSFeed(for: reviewed, source: tray, catalog: catalog) == feed else {
+                    return "The loaded filament or nozzle changed."
+                }
+                return nil
+            })
+        }
+        if response == "malformed" {
+            let by = Date().addingTimeInterval(3)
+            while !(await gate.didStart()) && Date() < by { await Task.yield() }
+            guard await gate.didStart() else { send.cancel(); return XCTFail("No upload to interrupt") }
+            clock.advance(0.5)
+            transport.message(Data("malformed fixture".utf8))
+            while device.directPrintReadSession != nil && Date() < by { await Task.yield() }
+            XCTAssertNil(device.directPrintReadSession)
+            let previous = transport.monitorAttempts
+            await gate.finish()
+            while transport.monitorAttempts == previous && Date() < by { await Task.yield() }
+            XCTAssertGreaterThan(transport.monitorAttempts, previous)
+            // Ordinary monitoring is throttled. An unsolicited full plus a
+            // corrective delta must not be mistaken for complete evidence.
+            clock.advance(1)
+            report("missingNozzle")
+            clock.advance(0.1)
+            report(delta: true)
+        }
+        try await send.value
+        XCTAssertEqual(transport.reads, response == "malformed" ? [.review, .review] : [.review, .review, .afterUpload])
+        XCTAssertEqual(wire.statusRequests, 1)
+        if response == "unboundFull" {
+            XCTAssertEqual(try inventory(), original, "The current delta alone permits legacy fallback")
+            XCTAssertFalse(device.hasFullDirectPrintReview(useAMS: true, feeds: [feed]))
+            XCTAssertEqual(wire.commands, 0)
+        }
+        if response == "complete" {
+            func verifies(physical: Int = 0, material: String = "PLA", color: String = "#FFFFFFFF") -> Bool {
+                device.hasFullDirectPrintReview(useAMS: true, feeds: [.init(index: feed.index, ams_id: feed.ams_id,
+                    slot_id: feed.slot_id, physical: physical, material: material, color: color)])
+            }
+            XCTAssertTrue(verifies())
+            XCTAssertFalse(verifies(material: "PETG"))
+            XCTAssertFalse(verifies(color: "#FF0000FF"))
+            if code == "N7" { XCTAssertFalse(verifies(physical: 1)) }
+        }
+        if ["complete", "nearDeadline", "sameDelta", "quiet"].contains(response) {
+            XCTAssertEqual(printer.jobs.last?.commandAccepted, true)
+            do {
+                try await printer.start(request, device: device)
+                XCTFail("A duplicate print bypassed the active job")
+            } catch StudioLANPrintError.busy {}
+            XCTAssertEqual(wire.commands, 1)
+        } else {
+            XCTAssertEqual(printer.jobs.last?.state, .failed)
+            let reason = try XCTUnwrap(printer.jobs.last?.reason)
+            let expected = response.hasPrefix("changed") ? "changed" : ["delta", "late"].contains(response) ? "No fresh" : "together"
+            XCTAssertTrue(reason.contains(expected), reason)
+            clock.advance(1)
+            report()
+            let lateBy = Date().addingTimeInterval(3)
+            while device.printFullReceipt != clock.receipt() && Date() < lateBy { await Task.yield() }
+            XCTAssertEqual(device.printFullReceipt, clock.receipt())
+            XCTAssertEqual(printer.jobs.last?.state, .failed)
+            XCTAssertEqual(wire.commands, 0)
+        }
+        XCTAssertEqual(printer.jobs.count, 1)
     }
 
     func testExactProjectPrinterCanStartDirectlyWithoutHardwareQualification() async throws {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Security
 import XCTest
@@ -332,7 +333,7 @@ final class CompanionPrinterCheckTests: XCTestCase {
 }
 
 final class CompanionNightEntryTests: XCTestCase {
-    func testNightEntryIsExactAndRunsOnlyTheStagedCandidate() {
+    func testNightEntryIsExactAndNeverSelectsAStagedInterpreter() {
         let manifest = "/tmp/synthetic-user/Library/Application Support/Polyform Studio Companion/private/installation.json"
         XCTAssertEqual(CompanionUpdateEntry.request(["--companion-update", "--manifest", manifest]), manifest)
         for arguments in [["--companion-update"], ["--companion-update", "--manifest", "relative/private/installation.json"],
@@ -340,14 +341,93 @@ final class CompanionNightEntryTests: XCTestCase {
                           ["--companion-service", "relay", "--manifest", manifest]] {
             XCTAssertNil(CompanionUpdateEntry.request(arguments), "\(arguments)")
         }
-        let candidate = CompanionUpdateEntry.candidate(manifest: manifest)
-        XCTAssertEqual(candidate.path, "/tmp/synthetic-user/Library/Application Support/Polyform Studio Companion/updates/ready/Studio Companion.app")
-        XCTAssertEqual(CompanionUpdateEntry.nightArguments(candidate: candidate), ["-m", "controller.fresh_update", "night", "--candidate", candidate.path])
+        XCTAssertEqual(CompanionUpdateEntry.nightArguments, ["-m", "controller.mac_update", "night"])
     }
 
     func testHostnameUsesTheBonjourLocalName() {
         XCTAssertEqual(FreshCompanionSetup.hostname(localHostName: { "Workshop-Mac" }), "workshop-mac.local")
         XCTAssertNil(FreshCompanionSetup.hostname(localHostName: { "router.example.net" }))
         XCTAssertNil(FreshCompanionSetup.hostname(localHostName: { nil }))
+    }
+}
+
+
+@MainActor final class CompanionUpdateSettingsTests: XCTestCase {
+    func testUpdateControlsCheckAndPersistWithoutInvokingInstallation() async throws {
+        _ = NSApplication.shared
+        var commands: [[String]] = []
+        var enabled = true
+        let updates = CompanionUpdates(build: "31") { args in
+            commands.append(args)
+            if args.last == "disable" { enabled = false }
+            if args.last == "enable" { enabled = true }
+            let result: [String: Any] = ["status": args.last == "check" ? "ready" : "settings", "build": "31",
+                                         "offered": "32", "automatic": enabled, "printer_actions": 0]
+            return (0, try JSONSerialization.data(withJSONObject: result))
+        }
+        let sheet = CompanionUpdatesSheet(updates)
+        func settled() async {
+            for _ in 0..<100 where !sheet.check.isEnabled { await Task.yield() }
+            XCTAssertTrue(sheet.check.isEnabled)
+        }
+        XCTAssertTrue(sheet.alert.messageText.contains("Build 31"))
+        XCTAssertEqual(sheet.check.title, "Check for Updates")
+        XCTAssertEqual(sheet.automatic.accessibilityIdentifier(), "companion.automaticUpdates")
+        XCTAssertEqual(sheet.check.accessibilityIdentifier(), "companion.checkForUpdates")
+        XCTAssertGreaterThanOrEqual(sheet.check.frame.width, sheet.check.intrinsicContentSize.width)
+        sheet.submit(.settings)
+        await settled()
+        XCTAssertEqual(sheet.automatic.state, .on)
+        sheet.automatic.performClick(nil)
+        await settled()
+        XCTAssertEqual(sheet.automatic.state, .off)
+        sheet.check.performClick(nil)
+        await settled()
+        XCTAssertTrue(sheet.status.stringValue.contains("Build 32"))
+        XCTAssertTrue(sheet.status.stringValue.contains("off"))
+        XCTAssertEqual(sheet.automatic.state, .off)
+        sheet.automatic.performClick(nil)
+        await settled()
+        XCTAssertTrue(enabled)
+        XCTAssertEqual(commands, ["settings", "disable", "check", "enable"].map { ["-m", "controller.mac_update", $0] })
+    }
+
+    func testUnavailablePostponedAndIncompleteResultsHaveDistinctNextSteps() async throws {
+        for (outcome, advice) in [("unavailable", "Try again later"), ("busy", "prints"), ("window_open", "Quit"),
+                                  ("recovery", "reopen"), ("rolled_back", "restored")] {
+            let reply = CompanionUpdates.Reply(status: outcome, automatic: true, build: "31", offered: nil, printer_actions: 0)
+            XCTAssertTrue(reply.message.contains(advice))
+            XCTAssertFalse(reply.message.contains("internet"))
+        }
+    }
+
+    func testMalformedOrStaleRepliesCannotIndicateSuccess() async throws {
+        for bad in [["offered": "30"], ["build": "30"], ["status": "installed_unverified"],
+                    ["printer_actions": 1], ["automatic": "yes"]] as [[String: Any]] {
+            let updates = CompanionUpdates(build: "31") { _ in
+                var reply: [String: Any] = ["status": "ready", "automatic": true, "printer_actions": 0,
+                                            "build": "31", "offered": "32"]
+                reply.merge(bad) { _, new in new }
+                return (0, try JSONSerialization.data(withJSONObject: reply))
+            }
+            do { _ = try await updates.perform(.check); XCTFail("Unexpected update success") }
+            catch { XCTAssertTrue(error is CompanionSetupError) }
+        }
+    }
+
+    func testConnectionScreenOpensUpdatesWithoutPairing() throws {
+        _ = NSApplication.shared
+        var opened = 0
+        var actions = CompanionScreenActions()
+        actions.updates = { opened += 1 }
+        let model = CompanionReadyScreen(status: .init(printer: .receivingUpdates, relay: .connected),
+                                         printerName: "Test", serialSuffix: "1234", keepAwake: true)
+        let view = CompanionScreenView.make(.ready(model), actions: actions)
+        defer { CompanionScreenView.release(view) }
+        view.layoutSubtreeIfNeeded()
+        let button = try XCTUnwrap(view.descendant("companion.updates") as? NSButton)
+        XCTAssertTrue(view.bounds.contains(button.convert(button.bounds, to: view)))
+        button.performClick(nil)
+        XCTAssertEqual(opened, 1)
     }
 }

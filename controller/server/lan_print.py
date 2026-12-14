@@ -38,6 +38,7 @@ import sqlite3
 import stat
 import threading
 import time
+from typing import NamedTuple
 
 # Legacy relays needed a small one-request body. Chunk admission now carries
 # the same bounded immutable print artifact; it does not widen archive limits.
@@ -47,6 +48,26 @@ MAX_PACKAGE_BYTES = MAX_ARTIFACT_BYTES
 LARGE_TRANSFER_HELPER_VERSION = "studio-printer-link-1.0.3-large-storage-20261025"
 RACK_REVIEW_HELPER_VERSION = "studio-printer-link-1.0.4-rack-review"
 FEED_REVIEW_HELPER_VERSION = "studio-printer-link-1.0.5-feed-review"
+H2C_PRODUCT_HELPER_VERSION = "studio-printer-link-1.0.7-h2c-tools"
+# The provisional 1.0.6 helper only understands the original product
+# shape. It remains usable with ordinary v1 reviews, never enhanced tools.
+FEED_HELPERS = (FEED_REVIEW_HELPER_VERSION, "studio-printer-link-1.0.6-h2c-product", H2C_PRODUCT_HELPER_VERSION)
+RACK_HELPERS = (RACK_REVIEW_HELPER_VERSION, *FEED_HELPERS)
+LARGE_HELPERS = (LARGE_TRANSFER_HELPER_VERSION, *RACK_HELPERS)
+H2C_PRODUCT = "Bambu Lab H2C"
+H2C_CODES = ("O1C", "O1C2", "O1C2-V2")
+
+
+def h2c_nozzle_type(value):
+    return type(value) is str and re.fullmatch("[A-Z0-9][SAXHEU][A-Z0-9]{2,30}", value) is not None
+
+
+class H2CProductIdentity(NamedTuple):
+    """Distinct from a (subscription, raw code) pair, even while proof is pending."""
+    subscription: str
+    eligible: bool
+
+
 RACK_MODELS = {"N10": "Bambu Lab H3C", "N10-V2": "Bambu Lab H3C",
                "N11": "Bambu Lab P3C", "N11-V2": "Bambu Lab P3C"}
 RACK_TRAYS = {"Bambu Lab H3C": (28, 9), "Bambu Lab P3C": (37, 7)}
@@ -176,15 +197,21 @@ def validate_request(value):
 
 def _validate_feed_review(review, request):
     """The proof belongs to this exact archive, plate, subscription and mapping."""
-    keys = {"schema_version", "printer_serial_sha256", "printer_type", "subscription_id",
+    if type(review) is not dict:
+        raise _invalid()
+    product = _int(review.get("schema_version"), 1, 2) == 2
+    keys = {"schema_version", "printer_serial_sha256", "subscription_id",
             "artifact_sha256", "plate_index", "feeds", "tools", "nozzle_mapping"}
-    if type(review) is not dict or set(review) != keys:
+    if set(review) != keys | {"product_name" if product else "printer_type"}:
+        raise _invalid()
+    if product:
+        if review["product_name"] != H2C_PRODUCT:
+            raise _invalid()
+    elif type(review["printer_type"]) is not str or not re.fullmatch(r"[A-Z0-9-]{2,16}", review["printer_type"]):
         raise _invalid()
     _uuid(review["subscription_id"])
-    _int(review["schema_version"], 1, 1)
     _int(review["plate_index"], request["plate_index"], request["plate_index"])
     if (type(review["printer_serial_sha256"]) is not str or not SHA256.fullmatch(review["printer_serial_sha256"])
-            or type(review["printer_type"]) is not str or not re.fullmatch(r"[A-Z0-9-]{2,16}", review["printer_type"])
             or review["artifact_sha256"] != request["artifact_sha256"]):
         raise _invalid()
     slots = request["mapping"]["ams_mapping2"]
@@ -195,11 +222,21 @@ def _validate_feed_review(review, request):
     if (type(review["tools"]) is not list or not 1 <= len(review["tools"]) <= 32 or
             type(review["feeds"]) is not list or not 1 <= len(review["feeds"]) <= len(slots)):
         raise _invalid()
-    tools = set()
+    tools, actual_ids = set(), set()
+    enhanced = product or any(type(t) is dict and "nozzle_type" in t for t in review["tools"])
+    if enhanced and not product and review["printer_type"] not in H2C_CODES:
+        raise _invalid()
+    keys = {"id", "diameter_um"} | ({"nozzle_type", "actual_id"} if enhanced else set())
     for tool in review["tools"]:
-        if type(tool) is not dict or set(tool) != {"id", "diameter_um"}:
+        if type(tool) is not dict or set(tool) != keys:
             raise _invalid()
         tools.add(_int(tool["id"], 0, 255))
+        if enhanced:
+            actual = _int(tool["actual_id"], 0, 31)
+            if (not h2c_nozzle_type(tool["nozzle_type"]) or actual in actual_ids
+                    or actual != tool["id"] and not (actual == 0 and 16 <= tool["id"] <= 31)):
+                raise _invalid()
+            actual_ids.add(actual)
         _int(tool["diameter_um"], 100, 1000)
     if len(tools) != len(review["tools"]) or set(nozzle_map) - {-1} - tools:
         raise _invalid()
@@ -222,6 +259,12 @@ def _validate_feed_review(review, request):
             raise _invalid()
         seen.add(index)
         uses_ams |= not external
+    if enhanced:
+        mapped = set(nozzle_map) - {-1} if nozzle_map else {1}  # Unmapped H2C is static left.
+        if (tools != mapped or any(i not in (0, 1) and not 16 <= i <= 31 for i in tools)
+                or {int(i == 1) for i in tools} != {f["physical"] for f in review["feeds"]}
+                or any(f["ams_id"] >= 254 for f in review["feeds"])):
+            raise _invalid()
     if uses_ams != request["options"]["use_ams"] or any(
             idx not in seen and (trays[idx] != -1 or slot != {"ams_id": 255, "slot_id": 255})
             for idx, slot in enumerate(slots)):
@@ -335,7 +378,9 @@ class LanPrintJobs:
         self.max_package_bytes = max_package_bytes
         self.wall, self.clock = wall, clock
         self.lock = threading.RLock()
-        self.started = {}                       # job_id -> helper generation and scoped A1 model
+        self.started = {}                       # helper generation, A1 model and optional roster check
+        self.claim_operation = None
+        self.secondary = False
         self.go_sent = set()                    # in-process second guard: one go per job
         self.deadlines = {}                     # job_id -> (state, monotonic deadline)
         self.progress_written = {}              # job_id -> monotonic time of the last progress write
@@ -352,6 +397,28 @@ class LanPrintJobs:
         # issues a go again. Upload alone printed nothing (no go was issued).
         with self.lock:
             self._settle_in_flight("controller_restarted")
+
+    def enable_secondary_history(self):
+        with self.lock:
+            self.db.execute("CREATE TABLE IF NOT EXISTS secondary_print_terminal "
+                            "(job_id TEXT PRIMARY KEY, observed_at REAL NOT NULL)")
+            self.secondary = True
+
+    def observe_secondary_terminal(self, observed_at):
+        # An independent terminal-state observation clears only the upgrade
+        # fence. It never means job completion and never rewrites print history.
+        with self.lock:
+            if self.secondary and 0 <= self.wall() - observed_at < 30:
+                self.db.execute("INSERT OR IGNORE INTO secondary_print_terminal "
+                                "SELECT job_id, ? FROM lan_print_jobs WHERE state='printing' AND updated_at < ?",
+                                (observed_at, observed_at))
+
+    def awaiting_secondary_terminal(self):
+        with self.lock:
+            return self.secondary and self.db.execute(
+                "SELECT 1 FROM lan_print_jobs AS j WHERE state='printing' AND NOT EXISTS "
+                "(SELECT 1 FROM secondary_print_terminal AS s WHERE s.job_id=j.job_id "
+                "AND s.observed_at > j.updated_at AND s.observed_at <= ?) LIMIT 1", (self.wall(),)).fetchone() is not None
 
     def close(self):
         with self.lock:
@@ -467,29 +534,33 @@ class LanPrintJobs:
         return self.link.helper_state()
 
     def maximum_package_bytes(self):
-        try: large = self.link.snapshot().get("version") in (LARGE_TRANSFER_HELPER_VERSION, RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION)
+        try: large = self.link.snapshot().get("version") in LARGE_HELPERS
         except (AttributeError, TypeError, ValueError): large = False
         return min(self.max_package_bytes, MAX_PACKAGE_BYTES if large else LEGACY_PACKAGE_BYTES)
 
-    def _feed_review_available(self):
+    def _feed_review_available(self, *, product=False):
         try:
             return (self.enabled and self.feed_identity is not None
-                    and self.link.snapshot().get("version") == FEED_REVIEW_HELPER_VERSION)
+                    and self.link.snapshot().get("version") in ((H2C_PRODUCT_HELPER_VERSION,) if product else FEED_HELPERS))
         except (AttributeError, TypeError, ValueError):
             return False
 
     def _feed_blocked(self, review):
+        identity = self.feed_identity() if self.feed_identity is not None else None
         if review is None:
-            return False  # Existing clients retain their original admission checks.
-        return (not self._feed_review_available()
-                or review["printer_serial_sha256"] != self.printer_serial_sha256
-                or self.feed_identity() != (review["subscription_id"], review["printer_type"]))
+            # A product-only session must never fall back to unreviewed printing.
+            return isinstance(identity, H2CProductIdentity)
+        product = review["schema_version"] == 2
+        expected = (H2CProductIdentity(review["subscription_id"], True) if product else
+                    (review["subscription_id"], review["printer_type"]))
+        return (not self._feed_review_available(product=product or "nozzle_type" in review["tools"][0])
+                or review["printer_serial_sha256"] != self.printer_serial_sha256 or identity != expected)
 
     def _rack_review_available(self):
         if not self.enabled or self.rack_printer_model is None or self.rack_fence is None:
             return False
         try:
-            return self.link.snapshot().get("version") in (RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION)
+            return self.link.snapshot().get("version") in RACK_HELPERS
         except (AttributeError, TypeError, ValueError):
             return False
 
@@ -537,12 +608,16 @@ class LanPrintJobs:
             raise LanPrintError("job_id_conflict")
         return self._public(row)
 
-    def submit(self, raw):
+    def submit(self, raw, *, authorized=None):
         """Returns (job, created). Never blocks on the printer."""
         request = validate_request(raw)
+        if authorized is not None:
+            authorized.require("print", request["job_id"], creating=True)
         with self.lock:
             existing = self._existing(request)
         if existing is not None:
+            if authorized is not None and not authorized.owns("print", request["job_id"]):
+                raise LanPrintError("feed_review_changed")
             return existing, False   # idempotent: the same job is never started twice
         if not self.enabled:
             raise LanPrintError("lan_print_disabled")
@@ -554,6 +629,10 @@ class LanPrintJobs:
         rack_review = request.get("rack_review")
         if rack_review is not None and self._rack_review_blocked(rack_review):
             raise LanPrintError("rack_review_unavailable")
+        if authorized is not None and (not authorized() or feed_review is None and rack_review is None):
+            raise LanPrintError("feed_review_changed")
+        if self.claim_operation is not None:
+            self.claim_operation("print", request["job_id"], authorized)
         a1_model = self._a1_project_model() if rack_review is None else None
         # Read-only jobs-ledger fence (D4) and artifact record, both read outside
         # this ledger's lock: they take the controller service lock, which is
@@ -595,7 +674,7 @@ class LanPrintJobs:
                 (request["job_id"], now, now, "uploading", "preflight", request["artifact_id"],
                  request["artifact_sha256"], request["plate_index"], request["task_name"], _canonical(request),
                  request["artifact_byte_count"], json.dumps([{"event": "accepted", "at": now, "state": "uploading"}])))
-            self.started[request["job_id"]] = (generation, a1_model)
+            self.started[request["job_id"]] = (generation, a1_model, authorized)
             self._deadline(request["job_id"], "uploading", UPLOAD_DEADLINE_SECONDS)
         mapping = {k: v for k, v in request["mapping"].items() if v is not None}
         command = {"cmd": "start", "job_id": request["job_id"], "artifact_path": str(record["path"]),
@@ -608,7 +687,7 @@ class LanPrintJobs:
             command["project"]["rack_review"] = rack_review
         if a1_model is not None:
             command["project"]["a1_version_printer_type"] = a1_model
-        if self._feed_blocked(feed_review) or self._mutation_blocked(rack_review, a1_model):
+        if self._feed_blocked(feed_review) or self._mutation_blocked(rack_review, a1_model, authorized):
             with self.lock:
                 self._transition(request["job_id"], "failed", error="printer_identity_unavailable",
                                  event={"event": "start_not_delivered"}, only_from="uploading")
@@ -622,9 +701,11 @@ class LanPrintJobs:
             return self._public(self._row(request["job_id"])), True
 
     # ----- void / acknowledge ------------------------------------------------------------
-    def void(self, job_id):
+    def void(self, job_id, *, authorized=None):
         """Tombstone for a lost POST reply. Returns {"voided": True} or {"job": Job}."""
         job_id = _uuid(job_id)
+        if self.claim_operation is not None:
+            self.claim_operation("print", job_id, authorized)
         with self.lock:
             row = self._row(job_id)
             if row is None:
@@ -721,7 +802,7 @@ class LanPrintJobs:
             started = self.started.get(job_id)
             if started is None or started[0] != generation:
                 return  # not started by this helper process; it gets no go
-            a1_model = started[1]
+            a1_model, authorized = started[1:]
             self._note_file(job_id, event)
             self.db.execute("UPDATE lan_print_jobs SET upload_bytes=total_bytes WHERE job_id=?", (job_id,))
             if type(token) is not str or TOKEN.fullmatch(token) is None:
@@ -750,7 +831,7 @@ class LanPrintJobs:
             self.go_sent.add(job_id)
             self.deadlines[job_id] = ("sending", self.clock() + RESULT_DEADLINE_SECONDS)
             self._append(job_id, {"event": "ready", "state": "sending"})
-        if self._feed_blocked(feed_review) or self._mutation_blocked(rack_review, a1_model):
+        if self._feed_blocked(feed_review) or self._mutation_blocked(rack_review, a1_model, authorized):
             with self.lock:
                 self._transition(job_id, "failed", error="printer_identity_unavailable",
                                  event={"event": "go_not_delivered"}, only_from="sending")
@@ -761,7 +842,14 @@ class LanPrintJobs:
                 self._transition(job_id, "uncertain", error="helper_write_failed",
                                  event={"event": "go_not_delivered"}, only_from="sending")
 
-    def _mutation_blocked(self, rack_review, a1_model):
+    def operation_authorized(self, identifier):
+        with self.lock:
+            bound = self.started.get(identifier)
+        return bound is not None and (bound[2] is None or bound[2]())
+
+    def _mutation_blocked(self, rack_review, a1_model, authorized):
+        if authorized is not None and not authorized():
+            return True
         if rack_review is not None:
             return self._rack_review_blocked(rack_review)
         return ((self.mutation_fence is not None and self.mutation_fence() is not None)

@@ -41,7 +41,6 @@ enum StudioBuildInfo {
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active, !Self.isHostedUnitTest {
-                    StudioUsageMilestones.shared.recordActivity()
                     StudioUsageSharing.shared.foreground()
                 }
             }
@@ -129,6 +128,9 @@ enum StudioBuildInfo {
         #if targetEnvironment(simulator)
         let receivedSetup = StudioPhoneReceivedSetupFixture.makeIfRequested(session: session, modelHistory: modelHistory)
         let device = receivedSetup?.device ?? StudioDeviceStore.application(testSession: session, modelHistory: modelHistory)
+        if !slicer, session != nil, environment["STUDIO_UI_TEST_USAGE_PROTECTED"] == "1" {
+            device.showsConnection = true
+        }
         #else
         let device = StudioDeviceStore.application(testSession: session, modelHistory: modelHistory)
         #endif
@@ -156,6 +158,7 @@ enum StudioBuildInfo {
             StudioDeviceStore.additional(endpoints: endpoints, id: id, testSession: session, modelHistory: modelHistory)
         }
         fleet.firstController = controller; fleet.homeController = homeController
+        StudioCompanionReminder.forLaunch(in: fleet)?.watch(fleet)
         alerts.bindOthers(fleet.members.map(\.store))
         self.fleet = fleet
         #if targetEnvironment(simulator)
@@ -186,10 +189,10 @@ enum StudioBuildInfo {
     var body: some View {
         // Design gallery for UI tests and audits: launch with `-StudioDesignGallery YES`.
         if StudioDesignGallery.isRequested { StudioDesignGallery() } else {
-        // The picked printer is what every screen shows and acts on. A further
-        // printer has no computer: its screens behave as a printer on this Wi-Fi.
+        // Camera, files and printing follow this installation's picker.
+        // Pairing and foreground connection supervision stay on the first store.
         StudioWorkspaceRoot(model: model, device: fleet.picked,
-                            controller: fleet.pickedMember.first ? controller : homeController, alerts: alerts)
+                            controller: fleet.controller(for: fleet.pickedMember) ?? homeController, alerts: alerts)
             .equatable()
             .environment(\.studioPrinterFleet, fleet)
             .environment(\.studioSpools, spools)

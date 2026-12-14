@@ -3,107 +3,90 @@ import XCTest
 @testable import Studio
 
 @MainActor final class StudioUsageMilestonesTests: XCTestCase {
-    func testOptInOnlyMilestonesAndCohortWindows() throws {
-        let identifier = UUID().uuidString
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(identifier, isDirectory: true)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: identifier))
+    func testLegacyConsentIsErasedWithoutGrantOrBackfill() async throws {
+        let id = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
         defer {
-            defaults.removePersistentDomain(forName: identifier)
+            defaults.removePersistentDomain(forName: id)
             try? FileManager.default.removeItem(at: root)
         }
-        let epoch = Date(timeIntervalSince1970: 2_000_000_000)
-        var date = epoch
-        func makeStore() -> StudioUsageMilestones {
-            StudioUsageMilestones(directory: root, defaults: defaults, now: { date }, platform: { .iPad })
+        let legacy = root.appendingPathComponent("UsageMilestones/window.json")
+        try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defaults.set(true, forKey: "studio.usageMilestones.consent")
+        try Data(#"{"summary":{"schema":2,"printStarted":true,"sliceAttempt":true}}"#.utf8).write(to: legacy)
+        let prefs = StudioUsagePreferences(defaults: defaults, legacyFile: legacy)
+        let sink = UsageTestSink()
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:18082/api/slicer/usage"))
+        let dir = root.appendingPathComponent("UsageSharingV1")
+        func launch() -> StudioUsageSharing {
+            StudioUsageSharing(directory: dir, endpoint: endpoint, platform: .iPad, version: "1.1.4",
+                               preferences: prefs, send: { _, data in await sink.accept(data) })
         }
-        let store = makeStore()
-        store.recordActivity()
-        store.record(.slice)
-        XCTAssertNil(store.report)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
-        store.setEnabled(true)
-        let receipt = try XCTUnwrap(store.report?.receipt)
-        store.record(.printStarted, startedAt: epoch.addingTimeInterval(-1))
-        XCTAssertEqual(store.report?.printStarted, false)
-        XCTAssertEqual(store.report?.slice, false)
-        store.record(.slice)
-        store.record(.localConnection)
-        store.record(.localConnection)
-        store.record(.companionConnection)
-        store.record(.printStarted, startedAt: epoch)
-        XCTAssertEqual(store.report?.slice, true)
-        XCTAssertEqual(store.report?.localConnection, true)
-        XCTAssertEqual(store.report?.companionConnection, true)
-        XCTAssertEqual(store.report?.printStarted, true)
-        store.recordActivity()
-        XCTAssertEqual(store.report?.repeatUse, false)
-        date = epoch.addingTimeInterval(7 * 86_400)
-        store.recordActivity()
-        XCTAssertEqual(store.report?.active7, true)
-        XCTAssertEqual(store.report?.active30, false)
-        date = epoch.addingTimeInterval(30 * 86_400)
-        store.recordActivity()
-        XCTAssertEqual(store.report?.active30, true)
-        XCTAssertEqual(makeStore().report, store.report)
-        store.setEnabled(false)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("window.json").path))
-        store.record(.slice)
-        XCTAssertNil(makeStore().report)
-        store.setEnabled(true)
-        XCTAssertNotEqual(store.report?.receipt, receipt)
-        XCTAssertEqual(store.report?.slice, false)
-        XCTAssertEqual(store.report?.repeatUse, false)
-        date = date.addingTimeInterval(90 * 86_400)
-        store.recordActivity()
-        XCTAssertNil(store.report)
-        XCTAssertFalse(store.enabled)
+        var app = launch()
+        XCTAssertFalse(app.enabled)
+        XCTAssertFalse(app.answered)
+        XCTAssertNil(defaults.object(forKey: "studio.usageMilestones.consent"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+        app = launch()
+        XCTAssertFalse(app.legacyRemovalPending)
+        app.foreground()
+        app.record(.sliceAttempt, startedAt: Date())
+        await app.flush()
+        let before = await sink.reports
+        XCTAssertTrue(before.isEmpty)
+        let beforeConsent = Date().addingTimeInterval(-1)
+        app.setEnabled(true)
+        app.record(.sliceSuccess, startedAt: beforeConsent)
+        app.printOutcome(.printStarted, route: .relay, jobKey: "old", startedAt: beforeConsent)
+        await app.flush()
+        let reports = await sink.reports
+        XCTAssertEqual(reports.count, 1)
+        let day = try JSONDecoder().decode(StudioUsageSharing.Snapshot.self, from: XCTUnwrap(reports.first))
+        XCTAssertTrue(day.counts.isEmpty)
+        XCTAssertTrue(day.routes.isEmpty)
+        app.setEnabled(false)
     }
 
-    func testWireSummaryOmitsLocalTimestampAndIPadOnlySliceFromIPhone() throws {
-        let now = Date()
-        var phone = StudioUsageWindow(platform: .iPhone, at: now)
-        phone.record(.slice, at: now)
-        let blob = try JSONEncoder().encode(phone.summary)
-        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: blob) as? [String: Any])
-        XCTAssertEqual(Set(fields.keys), ["schema", "receipt", "platform", "cohortDay", "slice", "sliceAttempt", "computerConnection", "printAttempt", "localConnection",
-                                        "companionConnection", "printStarted", "repeatUse", "active7", "active30"])
-        XCTAssertEqual(fields["platform"] as? String, "iphone")
-        XCTAssertEqual(fields["slice"] as? Bool, false)
+    func testLegacyCleanupRetriesWithoutSharingConfiguration() throws {
+        let id = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer {
+            defaults.removePersistentDomain(forName: id)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let file = root.appendingPathComponent("window.json")
+        // A directory in place of the record must never be recursively removed.
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        defaults.set(true, forKey: "studio.usageMilestones.consent")
+        let prefs = StudioUsagePreferences(defaults: defaults, legacyFile: file)
+        let app = StudioUsageSharing(directory: root.appendingPathComponent("Sharing"), endpoint: nil,
+                                     platform: .iPhone, version: "1.1.4", preferences: prefs)
+        XCTAssertTrue(app.legacyRemovalPending)
+        XCTAssertNil(defaults.object(forKey: "studio.usageMilestones.consent"))
+        try FileManager.default.removeItem(at: file)
+        try Data("unreadable legacy data".utf8).write(to: file)
+        app.eraseLegacyUsage()
+        XCTAssertFalse(app.legacyRemovalPending)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(app.enabled)
+        XCTAssertFalse(app.available)
     }
 }
 
-#if targetEnvironment(simulator)
-extension StudioUsageMilestonesTests {
-    func testSeparateTrialDoesNotReplayAndWaitsForDeleteAcknowledgement() throws {
-        let t = Date(timeIntervalSince1970: 2_000_000_000)
-        var trial = StudioUsageSharingTrial()
-        XCTAssertNil(try trial.payload(now: t))
-        trial.optIn(platform: .iPad, now: t)
-        trial.record(.slice, startedAt: t.addingTimeInterval(-1), now: t)
-        trial.record(.computerConnection, startedAt: t, now: t)
-        trial.record(.printAttempt, startedAt: t, now: t)
-        let first = try JSONDecoder().decode(StudioUsageWindow.Summary.self, from: XCTUnwrap(trial.payload(now: t)))
-        XCTAssertEqual(first.schema, 3)
-        XCTAssertEqual(first.sliceAttempt, false)
-        XCTAssertEqual(first.computerConnection, true)
-        XCTAssertFalse(first.companionConnection)
-        XCTAssertEqual(first.printAttempt, true)
-        XCTAssertFalse(first.printStarted)
-        XCTAssertNil(try trial.payload(now: t.addingTimeInterval(90 * 86400)))
-        trial.optOut()
-        XCTAssertNil(try trial.payload(now: t))
-        XCTAssertEqual(trial.deleteRequest, ["receipt": first.receipt.uuidString])
-        trial.deleted(receipt: UUID())
-        trial.optIn(platform: .iPad, now: t)
-        XCTAssertNil(try trial.payload(now: t))
-        trial.deleted(receipt: first.receipt)
-        trial.optIn(platform: .iPad, now: t)
-        let second = try JSONDecoder().decode(StudioUsageWindow.Summary.self, from: XCTUnwrap(trial.payload(now: t)))
-        XCTAssertNotEqual(first.receipt, second.receipt)
-        XCTAssertEqual(second.printAttempt, false)
+private actor UsageDeliveryGate {
+    private var reply: CheckedContinuation<Int, Never>?
+    func hold() async -> Int {
+        await withCheckedContinuation { reply = $0 }
     }
+    func waitForRequest() async throws {
+        for _ in 0..<100 where reply == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(reply)
+    }
+    func release() { reply?.resume(returning: 204) }
 }
-#endif
 
 private actor UsageTestSink {
     var reports: [Data] = []
@@ -126,10 +109,6 @@ private actor UsageTestSink {
         var time = Date(timeIntervalSince1970: 1_800_000_000)
         let store = StudioUsageSharing(directory: dir, endpoint: url, platform: .iPad, version: "1.1.2",
             now: { time }, send: { _,data in await sink.accept(data) })
-        let legacy = StudioUsageMilestones(directory: dir.appendingPathComponent("legacy"),
-                                          defaults: UserDefaults(suiteName: UUID().uuidString)!)
-        legacy.setEnabled(true)
-        legacy.record(.sliceAttempt)
         XCTAssertFalse(store.enabled)
         store.record(.sliceSuccess, startedAt: time)
         await store.flush()
@@ -165,7 +144,6 @@ private actor UsageTestSink {
         let rotated = await sink.reports
         XCTAssertNotEqual(try decoder.decode(StudioUsageSharing.Snapshot.self, from: rotated[2]).installation, day.installation)
         store.setEnabled(false)
-        XCTAssertTrue(legacy.enabled)
         XCTAssertEqual(store.queuedDays, 0)
         await store.flush()
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("counts.json").path))
@@ -179,7 +157,6 @@ private actor UsageTestSink {
         XCTAssertNotEqual(reconsent.installation, day.installation)
         XCTAssertTrue(reconsent.counts.isEmpty)
         store.setEnabled(false)
-        legacy.setEnabled(false)
     }
 
     func testReleaseChoicesAndOfflineCountsSurviveUpdate() async throws {
@@ -223,10 +200,133 @@ private actor UsageTestSink {
         XCTAssertEqual(first.counts,["pairAttempt":1])
         XCTAssertEqual(first,try JSONDecoder().decode(StudioUsageSharing.Snapshot.self,from:sent[1]))
         app.setEnabled(false)
+        app.decline() // Opening and cancelling the Settings confirmation preserves explicit Off.
         app = install("1.1.5","103")
         XCTAssertTrue(app.answered)
         XCTAssertFalse(app.enabled)
         XCTAssertEqual(app.queuedDays,0)
+    }
+
+    func testFailedAcceptanceSuppressesReopeningAndAllowsRetry() async throws {
+        let path = temporary()
+        defer { try? FileManager.default.removeItem(at: path) }
+        // A regular file blocks both queue cleanup and decision persistence.
+        try Data([0]).write(to: path)
+        let sink = UsageTestSink()
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:18082/api/slicer/usage"))
+        let app = StudioUsageSharing(directory: path, endpoint: url, platform: .iPad, version: "1.1.4",
+                                     send: { _, data in await sink.accept(data) })
+        XCTAssertFalse(app.answered)
+        app.setEnabled(true)
+        XCTAssertTrue(app.answered)
+        XCTAssertFalse(app.enabled)
+        XCTAssertTrue(app.removalPending)
+        XCTAssertNotNil(app.issue)
+        app.foreground()
+        await app.flush()
+        let before = await sink.reports
+        XCTAssertTrue(before.isEmpty)
+        try FileManager.default.removeItem(at: path)
+        app.setEnabled(false)
+        XCTAssertFalse(app.enabled)
+        XCTAssertFalse(app.removalPending)
+        XCTAssertTrue(app.answered)
+        app.setEnabled(true)
+        XCTAssertTrue(app.enabled)
+        XCTAssertNil(app.issue)
+        app.setEnabled(false)
+    }
+
+    func testPendingRevocationBlocksRestoredFilesAndRetriesDeletion() async throws {
+        let root = temporary()
+        let files = FileManager.default
+        let prefs = StudioUsagePreferences(defaults: try XCTUnwrap(UserDefaults(suiteName: root.lastPathComponent)),
+                                           legacyFile: root.appendingPathComponent("window.json"))
+        defer {
+            prefs.defaults.removePersistentDomain(forName: root.lastPathComponent)
+            try? files.removeItem(at: root)
+        }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:18082/api/slicer/usage"))
+        let dir = root.appendingPathComponent("sharing")
+        let saved = root.appendingPathComponent("saved")
+        func launch() -> StudioUsageSharing {
+            StudioUsageSharing(directory: dir, endpoint: url, platform: .iPad, version: "1.1.4", preferences: prefs,
+                               send: { _, _ in XCTFail("Revoked data must never be sent"); return 204 })
+        }
+        var app = launch()
+        app.setEnabled(true)
+        XCTAssertTrue(app.enabled)
+        // Simulate storage becoming inaccessible, then reappearing on restart.
+        try files.moveItem(at: dir, to: saved)
+        try Data([0]).write(to: dir)
+        app.setEnabled(false)
+        XCTAssertFalse(app.enabled)
+        XCTAssertTrue(app.removalPending)
+        XCTAssertTrue(prefs.revocationPending)
+        XCTAssertEqual(app.queuedDays, 0)
+        try files.removeItem(at: dir)
+        try files.moveItem(at: saved, to: dir)
+        app = launch()
+        app.foreground()
+        await app.flush()
+        XCTAssertTrue(app.answered)
+        XCTAssertFalse(app.enabled)
+        XCTAssertFalse(app.removalPending)
+        XCTAssertFalse(prefs.revocationPending)
+        XCTAssertFalse(files.fileExists(atPath: dir.appendingPathComponent("sharing-enabled-v1").path))
+        XCTAssertFalse(files.fileExists(atPath: dir.appendingPathComponent("counts.json").path))
+    }
+
+    func testInvalidOrIncompleteConsentNeverSends() async throws {
+        let dir = temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:18082/api/slicer/usage"))
+        let sink = UsageTestSink()
+        func launch() -> StudioUsageSharing {
+            StudioUsageSharing(directory: dir, endpoint: url, platform: .iPad, version: "1.1.4",
+                               send: { _, data in await sink.accept(data) })
+        }
+        let app = launch()
+        app.setEnabled(true)
+        let valid = try Data(contentsOf: dir.appendingPathComponent("counts.json"))
+        app.setEnabled(false)
+        try valid.write(to: dir.appendingPathComponent("counts.json"))
+        let marker = dir.appendingPathComponent("sharing-enabled-v1")
+        for missing in ["marker", "decision", "counts"] {
+            if missing == "decision" {
+                try Data([1]).write(to: marker)
+                try Data("later:1.1.4/0".utf8).write(to: dir.appendingPathComponent("invitation-answered-v1"))
+            } else if missing == "counts" {
+                try Data("chosen".utf8).write(to: dir.appendingPathComponent("invitation-answered-v1"))
+                try Data("broken".utf8).write(to: dir.appendingPathComponent("counts.json"))
+            }
+            let reopened = launch()
+            XCTAssertFalse(reopened.enabled, missing)
+            reopened.foreground()
+            await reopened.flush()
+            XCTAssertEqual(reopened.queuedDays, 0)
+        }
+        let reports = await sink.reports
+        XCTAssertTrue(reports.isEmpty)
+    }
+
+    func testLateResponseCannotAcknowledgeNewConsent() async throws {
+        let dir = temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:18082/api/slicer/usage"))
+        let gate = UsageDeliveryGate()
+        let app = StudioUsageSharing(directory: dir, endpoint: url, platform: .iPad, version: "1.1.4",
+                                     send: { _, _ in await gate.hold() })
+        app.setEnabled(true)
+        let delivery = Task { await app.flush() }
+        try await gate.waitForRequest()
+        app.setEnabled(false)
+        app.setEnabled(true)
+        await gate.release()
+        await delivery.value
+        XCTAssertFalse(app.hasSent)
+        XCTAssertEqual(app.queuedDays, 1)
+        app.setEnabled(false)
     }
 
     func testSharingNeverActivatesWithoutBuildConfiguration() {

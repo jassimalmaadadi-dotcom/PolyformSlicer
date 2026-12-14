@@ -12,16 +12,16 @@ come up healthy, the previous app and records are put back and started again.
 `inspect` only reads. `apply` needs the plan digest that `inspect` printed.
 `recover` finishes putting things back after a crash in the middle, for an app
 update and for a printer switch or reroute (they share the journal, see
-fresh_transaction). Going back to an older build is the same operation with
-that build as the candidate. `night` is the night update agent's entry: it
-applies an already staged, checked candidate between 03:00 and 05:00 when no
-window is open and nothing is being printed or relayed (owner decision Q9).
+fresh_transaction). Operator-directed rollback is separate. The installed
+mac_update agent admits signed downloads for a strict forward-only night
+install when the window is closed and the controller is idle.
 An install that predates the night agent gets it added once, as part of the
 update, and a rollback removes it again (§7.3, review relay #14).
 No download, no signing, no printer command.
 """
 import argparse
-from contextlib import contextmanager, ExitStack, nullcontext
+import ctypes
+from contextlib import contextmanager, ExitStack
 from datetime import datetime
 import http.client
 import json
@@ -36,10 +36,12 @@ import stat
 import subprocess
 import tempfile
 import time
+import uuid
 from .companion_identity import identity
 from .fresh_install import (KIND, LABEL, REMOTE_LABEL, UPDATE_LABEL, FreshInstaller, Runtime, SetupError, canonical, digest,
-                            legacy_paths, qualified_file, read_private, reject_legacy, require, service_definitions)
-from .fresh_transaction import FreshServices, Transaction, connector_ready, health_probes, operation_of, termination_deferred
+                            legacy_paths, qualified_file, read_private, reject_legacy, require, service_definitions, write_once)
+from .fresh_transaction import (FreshServices, Transaction, connector_ready, health_probes, operation_of,
+                                pairing_fence, termination_deferred, update_activity)
 
 LABELS = (LABEL, REMOTE_LABEL)
 NIGHT_HOURS = (3, 5)
@@ -50,6 +52,34 @@ BRANDED_APP_NAME = 'Polyform Slicer Companion.app'
 # The private records that name the app's exact bytes; an update rewrites these and nothing else.
 RECORDS = ('installation.json', 'worker.json', 'setup-intent.json', 'Studio Companion Setup.json')
 QUIET = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
+
+
+def pairing_record(name):
+    return name in ('further-printers.json', 'print-printers.json') or re.fullmatch(
+        r'(pairing-history-[0-9a-f]{64}|paired-device-[0-9a-f]{64}-(ipad|iphone))\.json', name)
+
+
+def directory_id(path):
+    info = path.lstat()
+    require(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.geteuid(), 'update_directory_changed')
+    return [info.st_dev, info.st_ino]
+
+
+def atomic_rename(source, target, *, swap=False):
+    """An unsupported filesystem must fail without ever removing the installed path."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if hasattr(libc, 'renamex_np'):
+        # Darwin RENAME_SWAP and RENAME_EXCL.
+        result = libc.renamex_np(os.fsencode(source), os.fsencode(target), 2 if swap else 4)
+    elif hasattr(libc, 'renameat2'):
+        # Linux offline fixtures, RENAME_EXCHANGE and RENAME_NOREPLACE.
+        result = libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(target), 2 if swap else 1)
+    else:
+        raise SetupError('atomic_rename_unavailable')
+    if result:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
 
 
 def copy_app(source, target):
@@ -88,7 +118,7 @@ def install_metadata(runtime):
     return {'number': build, 'info_sha256': fingerprint}
 
 
-def check_activity_database(stack, path, table, *, lock):
+def check_activity_database(stack, path, table, *, lock, require_terminal=False, primary_observed=None):
     """Read the live ledger including WAL entries. Never create a database or ignore a live WAL."""
     before = path.lstat()
     require(path.resolve(strict=True) == path and stat.S_ISREG(before.st_mode)
@@ -112,7 +142,7 @@ def check_activity_database(stack, path, table, *, lock):
     require(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone(),
             'update_activity_unavailable')
     busy = "state IN ('accepted','awaiting_execution','running','pending','queued','prepared','creating','uploading'," \
-           "'sending','sent','dispatching','executing','active','in_progress','receiving','staging','transferring','starting','stopping','waiting')"
+           "'sending','sent','dispatching','executing','active','in_progress','receiving','staging','transferring','preparing','paused','starting','stopping','waiting')"
     unresolved = "state IN ('uncertain','attention','unconfirmed')"
     arguments = ()
     if table == 'jobs':
@@ -133,6 +163,23 @@ def check_activity_database(stack, path, table, *, lock):
     # The table name comes only from the fixed list in _install_idle.
     require(not db.execute(f'SELECT 1 FROM {table} WHERE ({busy}) OR ({unresolved}) LIMIT 1', arguments).fetchone(),
             'update_busy')
+    if primary_observed is not None and db.execute("SELECT 1 FROM lan_print_jobs WHERE state='printing' LIMIT 1").fetchone():
+        # An unattended upgrade needs an idle or terminal report newer than each confirmed start.
+        require(primary_observed > 0 and not db.execute("""SELECT 1 FROM lan_print_jobs WHERE state='printing'
+            AND (typeof(updated_at) NOT IN ('integer','real') OR updated_at <= 0 OR updated_at >= ?) LIMIT 1""",
+            (primary_observed,)).fetchone(), 'update_printer_confirmation_required')
+    if require_terminal and db.execute("SELECT 1 FROM lan_print_jobs WHERE state='printing' LIMIT 1").fetchone():
+        # A start receipt outlives the mobile roster. The secondary's own
+        # authenticated reader records a terminal observation per job. Never
+        # infer completion from an expired heartbeat or an older idle snapshot.
+        require(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='secondary_print_terminal'").fetchone(),
+                'update_printer_confirmation_required')
+        unverified = db.execute("""SELECT 1 FROM lan_print_jobs AS j WHERE j.state='printing'
+            AND NOT EXISTS (SELECT 1 FROM secondary_print_terminal AS t
+                WHERE t.job_id=j.job_id AND typeof(t.observed_at) IN ('integer','real')
+                AND typeof(j.updated_at) IN ('integer','real') AND j.updated_at>0
+                AND t.observed_at>j.updated_at AND t.observed_at<=?) LIMIT 1""", (time.time(),)).fetchone()
+        require(not unverified, 'update_printer_confirmation_required')
     after = path.lstat()
     require((before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
             and ('immutable' not in mode or (not wal.exists() and before.st_mtime_ns == after.st_mtime_ns)),
@@ -173,15 +220,30 @@ def check_cached_status(value, plan, private):
             and type(value.get('lan_print')) is dict and 'blocking_state' in value['lan_print']
             and type(value.get('unresolved_print_ids')) is list and 'printer' in value, 'update_activity_unavailable')
     require(value['lan_print']['blocking_state'] is None and not value['unresolved_print_ids'], 'update_busy')
+    # Mobile observations expire independently of the helper. Prefer the live
+    # controller's own reports, including a child whose owner just left.
+    activity = value.get('secondary_printer_activity', [])
+    require(type(activity) is list, 'update_activity_unavailable')
+    observed_ids = set()
+    for item in activity:
+        require(type(item) is dict and type(item.get('printer_serial_sha256')) is str and
+                re.fullmatch('[0-9a-f]{64}', item['printer_serial_sha256']) and
+                item['printer_serial_sha256'] not in observed_ids and type(item.get('state')) is str,
+                'update_activity_unavailable')
+        observed_ids.add(item['printer_serial_sha256'])
+        require(item['state'] not in ('preparing', 'printing', 'paused'), 'update_busy')
+        require(item['state'] in ('idle', 'finished', 'failed', 'unknown', 'offline', 'connected'),
+                'update_activity_unavailable')
     fleet = value.get('printer_fleet')
     if fleet is not None:
         require(type(fleet) is dict and type(fleet.get('printers')) is list, 'update_activity_unavailable')
         for member in fleet['printers']:
             require(type(member) is dict, 'update_activity_unavailable')
-            require(member.get('state') not in ('preparing', 'printing', 'paused'), 'update_busy')
+            for field in ('state', 'print_files_state'):
+                require(member.get(field) not in ('preparing', 'printing', 'paused'), 'update_busy')
     printer = value['printer']
     if printer is None:
-        return  # No printer connected. The durable submission ledgers must still be idle.
+        return  # No main printer connected. The durable ledgers must still be idle.
     require(type(printer) is dict and type(printer.get('observed_at')) is str, 'update_activity_unavailable')
     observed = datetime.fromisoformat(printer['observed_at'].replace('Z', '+00:00'))
     require(observed.tzinfo is not None and -5 <= time.time() - observed.timestamp() <= 30,
@@ -196,6 +258,7 @@ class FreshUpdater:
         self.root, self.private, self.launch_agents = Path(root), Path(root)/'private', Path(launch_agents)
         self.services, self.runtime, self.copy, self.others, self.legacy, self.fault = services, runtime, copy, others, tuple(legacy), fault
         self.journal = self.private/'update.json'
+        self.staging_claim = self.private/'update-staging.json'
         self.activity = activity
         self.transaction = Transaction(self.private, self.launch_agents, services, fault=lambda phase: self.fault(phase))
 
@@ -314,15 +377,26 @@ class FreshUpdater:
     def _write(self, journal, phase): self.transaction.write(journal, phase)
 
     @contextmanager
-    def _install_idle(self, plan, *, lock=False, applying=False):
+    def _install_idle(self, plan, *, lock=False, applying=False, own_processes=(), fence=None, unattended=False):
         """Review is read-only. Apply additionally fences submissions until the old services stop."""
         with ExitStack() as stack:
             try:
+                terminal = plan.get('primary_terminal', 0.0)
+                require(type(terminal) in (int, float) and 0 <= terminal <= time.time() + 5, 'update_activity_unavailable')
                 if applying:
                     # The cached status handler uses the controller ledger. Finish the
                     # local GET before fencing new writes for the final stop.
                     require(plan['health'][LABEL]['config'] == str(self.private/'controller.json'), 'update_activity_unavailable')
-                    check_cached_status(self.activity(plan), plan, self.private)
+                    status = self.activity(plan)
+                    check_cached_status(status, plan, self.private)
+                    main = status['printer']
+                    terminal = (datetime.fromisoformat(main['observed_at'].replace('Z', '+00:00')).timestamp()
+                                if main else 0.0)
+                if fence is not None:
+                    # Preserve admission through restart, health and any rollback. The
+                    # SQLite locks below must be released before starting the services.
+                    fence.enter_context(update_activity(self.private, exclusive=True))
+                    fence.enter_context(pairing_fence(self.private))
                 state = self.root/'state'
                 info = state.lstat()
                 require(state.resolve(strict=True) == state and stat.S_ISDIR(info.st_mode)
@@ -333,9 +407,22 @@ class FreshUpdater:
                                     ('artifact-transfers', 'artifact_transfers')):
                     path = state/(name + '.sqlite3')
                     if name in ('jobs', 'lan-prints') or os.path.lexists(path):
-                        check_activity_database(stack, path, table, lock=lock)
+                        check_activity_database(stack, path, table, lock=lock,
+                                                primary_observed=terminal if unattended and name == 'lan-prints' else None)
+                for child in state.glob('printer-*'):
+                    if not re.fullmatch(r'printer-[0-9a-f]{64}', child.name):
+                        continue
+                    info = child.lstat()
+                    require(child.resolve(strict=True) == child and stat.S_ISDIR(info.st_mode)
+                            and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+                            'update_activity_unavailable')
+                    for name, table in (('lan-prints', 'lan_print_jobs'), ('printer-storage', 'printer_storage_operations')):
+                        check_activity_database(stack, child/(name + '.sqlite3'), table, lock=lock,
+                                                require_terminal=(applying or unattended) and name == 'lan-prints')
                 require(not any(state.rglob('.incoming-*')), 'update_busy')
                 pids = {label: self.services.pid(label) for label in LABELS}
+                if unattended and not applying:
+                    require(pids[LABEL] is None, 'update_busy')
                 if pids[REMOTE_LABEL] is not None:
                     relay = json.loads(read_private(self.private/'connector-health.json', 8192))
                     require(type(relay) is dict and relay.get('build_id') == plan['previous_build']
@@ -343,15 +430,15 @@ class FreshUpdater:
                             and type(relay.get('streams', 0)) is int and relay.get('streams', 0) >= 0,
                             'update_activity_unavailable')
                     require(not relay.get('streams'), 'update_busy')
-                require(not self.others(Path(plan['app']), [pid for pid in pids.values() if pid is not None]),
+                require(not self.others(Path(plan['app']), [pid for pid in pids.values() if pid is not None] + list(own_processes)),
                         'companion_window_open')
             except SetupError as error:
-                if str(error) in ('companion_window_open', 'update_busy'): raise
+                if str(error) in ('companion_window_open', 'update_busy', 'update_printer_confirmation_required'): raise
                 raise SetupError('update_activity_unavailable') from None
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, OverflowError, http.client.HTTPException,
                     subprocess.SubprocessError):
                 raise SetupError('update_activity_unavailable') from None
-            yield
+            yield terminal
 
     @staticmethod
     def _install_reply(plan, seal, status):
@@ -363,7 +450,12 @@ class FreshUpdater:
         # No lockfile, journal mutation, archive creation or service operation on review.
         self.transaction.require_closed()
         plan, seal = self.inspect(candidate, install=True)
-        require(not os.path.lexists(Path(plan['app']).parent/WORK), 'recovery_required')
+        work = Path(plan['app']).parent/WORK
+        if os.path.lexists(work):
+            require(self.staging_claim.exists(), 'recovery_required')
+            claim = json.loads(read_private(self.staging_claim))
+            require(claim['app'] == plan['app'] and claim['staging']['id'] == directory_id(work)
+                    and not os.path.lexists(work/'previous'/Path(plan['app']).name), 'recovery_required')
         with self._install_idle(plan):
             return self._install_reply(plan, seal, 'reviewed')
 
@@ -398,9 +490,74 @@ class FreshUpdater:
         work = app.parent/WORK
         return work, work/'new'/app.name, work/'previous'/app.name, work/'failed'/app.name
 
+    def _claim_staging(self, journal):
+        # Build 30 rolls back every open update.json and assumes WORK belongs
+        # to it. Keep both untouched during copying, verification and idle checks.
+        app = Path(journal['app'])
+        temporary = app.parent/('.polyform-companion-stage-' + uuid.uuid4().hex)
+        temporary.mkdir(mode=0o700)
+        journal['staging'] = {'name': temporary.name, 'id': directory_id(temporary)}
+        receipt = {key: journal[key] for key in ('app', 'previous_runtime_sha256', 'staging')}
+        write_once(self.staging_claim, canonical(receipt))
+        self.fault('staging')
+        return temporary
+
+    def _clear_staging(self, journal):
+        """A staging receipt can own only one directory, even across the exclusive rename."""
+        app = Path(journal['app'])
+        claim = journal['staging']
+        require(re.fullmatch(r'\.polyform-companion-stage-[0-9a-f]{32}', claim['name']), 'recovery_blocked')
+        path = app.parent/claim['name']
+        if not os.path.lexists(path):
+            path = app.parent/WORK
+        if os.path.lexists(path):
+            require(directory_id(path) == claim['id'] and not os.path.lexists(path/'previous'/app.name)
+                    and self.runtime(app).manifest_hash == journal['previous_runtime_sha256'], 'recovery_blocked')
+            shutil.rmtree(path)
+        if os.path.lexists(self.staging_claim):
+            require(json.loads(read_private(self.staging_claim))['staging'] == claim, 'recovery_blocked')
+            self.staging_claim.unlink()
+
+    def _recover_staging(self):
+        if not os.path.lexists(self.staging_claim):
+            return False
+        receipt = json.loads(read_private(self.staging_claim))
+        pending = self.transaction.open_journal()
+        if pending is not None:
+            # The prepared journal now owns the complete tree. A crash before
+            # removing its redundant receipt must never discard the backup.
+            require(pending.get('staging') == receipt['staging'] and pending['app'] == receipt['app'], 'recovery_blocked')
+            self.staging_claim.unlink()
+            return False
+        self._clear_staging(receipt)
+        require(not os.path.lexists(Path(receipt['app']).parent/WORK), 'recovery_blocked')
+        return True
+
+    def _undo_exchange(self, journal):
+        app = Path(journal['app'])
+        work, staged, previous, _ = self._places(app)
+        pair = journal['exchange']
+        if 'staging' in journal:
+            require(directory_id(work) == journal['staging']['id'], 'recovery_blocked')
+        active = directory_id(app)
+        if active == pair['after']:
+            # Keep the backup out of the old updater's previous/ slot before
+            # restoring build 30. On either side of the exchange the installed
+            # program can recover without mistaking the candidate for a backup.
+            if os.path.lexists(previous):
+                require(directory_id(previous) == pair['before'], 'recovery_blocked')
+                atomic_rename(previous, staged)
+            require(directory_id(staged) == pair['before'] and
+                    self.runtime(staged).manifest_hash == journal['previous_runtime_sha256'], 'rollback_payload_changed')
+            atomic_rename(staged, app, swap=True)
+        require(directory_id(app) == pair['before'] and directory_id(staged) == pair['after']
+                and not os.path.lexists(previous), 'recovery_blocked')
+
     def _undo_swap(self, journal):
         app = Path(journal['app']); work, staged, previous, failed = self._places(app)
-        if previous.exists():
+        if 'exchange' in journal:
+            self._undo_exchange(journal)
+        elif previous.exists():
             # The app was moved away: whatever stands in its place is the candidate.
             destination = Path(journal.get('destination_app', app))
             preplaced = destination == Path(journal['candidate'])
@@ -422,30 +579,68 @@ class FreshUpdater:
             if remove is not None: remove(label)
             if path.exists() and not path.is_symlink() and FreshInstaller._agent_bytes(path) == bytes.fromhex(raw): path.unlink()
 
-    def _restore(self, journal):
+    def _pairings(self):
+        return {p.name: read_private(p).hex() for p in self.private.iterdir() if pairing_record(p.name)}
+
+    def _restore_pairings(self, journal):
+        from .companion_update import atomic
+        for name, value in journal.get('pairings', {}).items():
+            require(pairing_record(name), 'rollback_payload_changed')
+            path = self.private/name
+            if not os.path.lexists(path) or read_private(path).hex() != value:
+                atomic(path, bytes.fromhex(value))
+
+    def _restore(self, journal, *, continuous=False):
+        # A resumed rollback can no longer attribute writes to the failed
+        # candidate. Never overwrite a pairing made while the updater was gone.
+        if 'pairings' in journal and not continuous:
+            require(self._pairings() == journal['pairings'], 'foreign_pairings_changed')
         app = Path(journal['app']); work = self._places(app)[0]
         night = self.launch_agents/(UPDATE_LABEL + '.plist')
         reload_night = 'destination_app' in journal and str(night) in journal['records']
         if reload_night:
             self.services.remove_agent(UPDATE_LABEL)
         def restore_night():
+            if continuous: self._restore_pairings(journal)
             if reload_night:
                 self.services.start(UPDATE_LABEL, night)
         self.transaction.restore(journal, undo=self._undo_swap, after_records=restore_night)
-        shutil.rmtree(work, ignore_errors=True)
+        if 'staging' in journal:
+            self._clear_staging(journal)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
 
-    def recover(self):
+    def recover(self, *, own_processes=()):
         with self.transaction.exclusive():
-            return self._recover()
+            return self._recover(own_processes=own_processes)
 
-    def _recover(self):
+    def _recover(self, *, own_processes=()):
+        if self._recover_staging(): return 'rolled_back'
         if not self.journal.exists(): return 'no_transaction'
         journal = json.loads(read_private(self.journal, 1 << 26))
+        if journal['phase'] == 'rolled_back' and 'staging' in journal:
+            self._clear_staging(journal)
+            return 'rolled_back'
         if journal['phase'] == 'committed' and 'customer_install' in journal and os.path.lexists(Path(journal['app']).parent/WORK):
             self._archive_install(journal)
         if journal['phase'] in ('committed', 'rolled_back'): return journal['phase']
-        if operation_of(journal) == 'update': self._restore(journal)
-        else: self.transaction.restore(journal)
+        if operation_of(journal) == 'update':
+            with ExitStack() as fence:
+                if 'customer_install' in journal:
+                    # A restarted controller may have accepted fresh work. A
+                    # surviving relay alone cannot answer a controller GET.
+                    current = self._build(self.runtime(Path(journal['app'])))['build_id']
+                    require(current in (journal['previous_build'], journal['candidate_build']), 'recovery_required')
+                    health = dict(journal, previous_build=current)
+                    controller_running = self.services.pid(LABEL) is not None
+                    with self._install_idle(health, applying=controller_running, fence=fence,
+                                            own_processes=own_processes, unattended=True): pass
+                else:
+                    fence.enter_context(update_activity(self.private, exclusive=True))
+                    fence.enter_context(pairing_fence(self.private))
+                self._restore(journal)
+        else:
+            self.transaction.restore(journal)
         return 'rolled_back'
 
     def _add_agents(self, journal):
@@ -460,8 +655,10 @@ class FreshUpdater:
         with self.transaction.exclusive():
             return self._apply(candidate, expected_plan, previous_out, own_processes=own_processes)
 
-    def _apply(self, candidate, expected_plan, previous_out=None, *, own_processes=(), install=False):
+    def _apply(self, candidate, expected_plan, previous_out=None, *, own_processes=(), install=False,
+               verify_copy=None, allowed=None, admission=None):
         self.transaction.require_closed()
+        self._recover_staging()
         plan, seal = self.inspect(candidate, install=install); require(seal == expected_plan, 'plan_changed')
         app = Path(plan['app']); work, staged, previous, failed = self._places(app)
         require(not work.exists() and not work.is_symlink(), 'recovery_required')
@@ -471,52 +668,94 @@ class FreshUpdater:
                     previous_out.suffix == '.app', 'previous_destination_invalid')
         services = [pid for pid in map(self.services.pid, LABELS) if pid is not None]
         require(not self.others(app, services + list(own_processes)), 'companion_window_open')
+        # Customer, command-line and unattended updates share the same checks.
+        with self._install_idle(plan, applying=True, own_processes=own_processes, unattended=allowed is not None): pass
+        journal = dict(plan)
         if install:
-            with self._install_idle(plan, applying=True): pass
-        work.mkdir(mode=0o700); staged.parent.mkdir(mode=0o700); previous.parent.mkdir(mode=0o700)
+            manifest = json.loads(read_private(self.private/'installation.json'))
+            journal['rollback_health'] = health_probes(manifest, self.private,
+                connector_must_be_ready=connector_ready(self.private, plan['previous_build']))
+            staging = self._claim_staging(journal)
+        else:
+            staging = work
+            staging.mkdir(mode=0o700)
+        source = staging/'new'/app.name
         try:
-            self.copy(candidate, staged)
-            copied = self.runtime(staged)
+            source.parent.mkdir(mode=0o700)
+            (staging/'previous').mkdir(mode=0o700)
+            self.copy(candidate, source)
+            if verify_copy is not None:
+                verify_copy(source)
+            copied = self.runtime(source)
             require(copied.manifest_hash == plan['candidate_runtime_sha256'] and copied.helper_hash == plan['candidate_helper_sha256'],
                     'candidate_copy_changed')
             if install:
                 require(install_metadata(copied) == plan['customer_install']['offered'], 'candidate_copy_changed')
             require(self.inspect(candidate, install=install)[1] == seal, 'plan_changed')
+            destination = Path(plan.get('destination_app', app))
+            if destination == app:
+                journal['exchange'] = {'before': directory_id(app), 'after': directory_id(source)}
+            else:
+                journal['staged_identity'] = directory_id(source)
+            ready = connector_ready(self.private, plan['previous_build'])
+            manifest = json.loads(read_private(self.private/'installation.json'))
+            journal['connector_ready_before'] = ready
+            journal['health'] = health_probes(manifest, self.private, connector_must_be_ready=ready)
+            if install:
+                # Build 30 can resume a failed bootstrap from this same journal.
+                journal['rollback_health'] = dict(journal['health'])
+                if not ready:
+                    journal['health'][REMOTE_LABEL] = {'kind': 'connector_build', 'path': str(self.private/'connector-health.json')}
         except BaseException:
-            shutil.rmtree(work, ignore_errors=True); raise
-        journal = dict(plan)
-        destination = Path(plan.get('destination_app', app))
-        if destination != app:
-            stat = staged.stat()
-            journal['staged_identity'] = [stat.st_dev, stat.st_ino]
-        # The relay has to be ready afterwards only if it was ready right before (review relay #9).
-        ready = connector_ready(self.private, plan['previous_build'])
-        manifest = json.loads(read_private(self.private/'installation.json'))
-        journal['connector_ready_before'] = ready
-        journal['health'] = health_probes(manifest, self.private, connector_must_be_ready=ready)
+            if install:
+                self._clear_staging(journal)
+            else:
+                shutil.rmtree(work, ignore_errors=True)
+            raise
+        fence = ExitStack()
         try:
-            with self._install_idle(plan, lock=True, applying=True) if install else nullcontext():
+            with self._install_idle(plan, lock=True, applying=True, own_processes=own_processes, fence=fence,
+                                    unattended=allowed is not None) as terminal:
+                if install:
+                    # A dead controller cannot provide a fresh report on rollback.
+                    # Only past receipts predating this observation can be cleared.
+                    journal['primary_terminal'] = terminal
+                if admission is not None:
+                    fence.enter_context(admission())
+                if allowed is not None:
+                    require(allowed(), 'automatic_disabled')
+                if install:
+                    require(directory_id(staging) == journal['staging']['id'], 'recovery_blocked')
+                    atomic_rename(staging, work)
                 self._write(journal, 'prepared')
+                if install:
+                    self.staging_claim.unlink()
                 self._write(journal, 'stopping')
                 self.transaction.stop_services()
+                if install:
+                    # Build 30 can still finish a roster write while shutting down.
+                    journal['pairings'] = self._pairings()
+                    self._write(journal, 'stopped')
             night = self.launch_agents/(UPDATE_LABEL + '.plist')
             reload_night = destination != app and str(night) in plan['records']
             if reload_night:
                 self.services.remove_agent(UPDATE_LABEL)
-            os.rename(app, previous); self._write(journal, 'moved')
             if destination == app:
-                os.rename(staged, app)
-            elif destination != Path(plan['candidate']):
-                # Darwin's exclusive rename refuses racing files, directories and links.
-                import ctypes
-                libc = ctypes.CDLL(None, use_errno=True)
-                if libc.renamex_np(os.fsencode(staged), os.fsencode(destination), 4) != 0:
-                    error = ctypes.get_errno()
-                    raise OSError(error, os.strerror(error))
+                require(directory_id(app) == journal['exchange']['before'] and
+                        directory_id(staged) == journal['exchange']['after'], 'update_directory_changed')
+                atomic_rename(staged, app, swap=True)
+                self._write(journal, 'exchanged')
+                atomic_rename(staged, previous)
+                self._write(journal, 'moved')
             else:
-                occupied = self.runtime(destination)
-                require(occupied.manifest_hash == plan['candidate_runtime_sha256'] and
-                        occupied.helper_hash == plan['candidate_helper_sha256'], 'candidate_copy_changed')
+                os.rename(app, previous)
+                self._write(journal, 'moved')
+                if destination != Path(plan['candidate']):
+                    atomic_rename(staged, destination)
+                else:
+                    occupied = self.runtime(destination)
+                    require(occupied.manifest_hash == plan['candidate_runtime_sha256'] and
+                            occupied.helper_hash == plan['candidate_helper_sha256'], 'candidate_copy_changed')
             self.transaction.write_records(plan['records'], 'after')
             self._write(journal, 'switched')
             self.transaction.start_services()
@@ -525,17 +764,24 @@ class FreshUpdater:
                 self.services.start(UPDATE_LABEL, night)
             self._write(journal, 'health_check')
             require(self.services.healthy({label: plan['candidate_build'] for label in LABELS}, journal['health']), 'candidate_health_failed')
+            if install:
+                require(self._pairings() == journal['pairings'], 'pairing_records_changed')
             self._write(journal, 'committed')
         except BaseException:
+            if install and 'phase' not in journal:
+                self._clear_staging(journal)
+                raise
             if 'phase' not in journal:
                 shutil.rmtree(work, ignore_errors=True)
                 raise
             try:
-                self._restore(journal)
+                self._restore(journal, continuous=True)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError):
                 if install: raise SetupError('rollback_incomplete') from None
                 raise
             raise SetupError('update_failed_previous_restored') from None
+        finally:
+            fence.close()
         if install:
             self._archive_install(journal)
             return self._install_reply(plan, seal, 'committed')
@@ -545,7 +791,8 @@ class FreshUpdater:
         except OSError: pass
         return {'status': 'committed', 'previous_app': str(kept), 'previous_build': plan['previous_build'], 'candidate_build': plan['candidate_build']}
 
-    def night(self, candidate, *, now=datetime.now, busy=lambda app: False, own_processes=()):
+    def night(self, candidate, *, now=datetime.now, busy=lambda app: False, own_processes=(),
+              verify_copy=None, allowed=None, admission=None):
         """The night agent: install a staged update by itself, or leave everything as it is.
 
         Returns a short status; the outcome is also kept in private/update-status.json
@@ -555,13 +802,22 @@ class FreshUpdater:
         if not NIGHT_HOURS[0] <= hour < NIGHT_HOURS[1]: return self._status('outside_night')
         try:
             with self.transaction.exclusive():
-                return self._night(candidate, busy=busy, own_processes=own_processes)
+                if allowed is not None and not allowed():
+                    return self._status('disabled', persist=False)
+                return self._night(candidate, busy=busy, own_processes=own_processes,
+                                   verify_copy=verify_copy, allowed=allowed, admission=admission)
         except SetupError as error:
-            if str(error) != 'transaction_busy': raise
-            # Another operation owns the status as well as the journal.
-            return self._status('busy', persist=False)
+            if str(error) == 'transaction_busy':
+                return self._status('busy', persist=False)
+            if str(error) in ('update_busy', 'update_printer_confirmation_required', 'update_activity_unavailable'):
+                return self._status('busy')
+            if str(error) in ('backup_unavailable', 'rollback_incomplete', 'recovery_required', 'foreign_pairings_changed', 'recovery_blocked'):
+                return self._status('recovery', failed=True)
+            raise
 
-    def _night(self, candidate, *, busy, own_processes):
+    def _night(self, candidate, *, busy, own_processes, verify_copy, allowed, admission):
+        if self._recover_staging():
+            return self._status('recovered')
         journal = self.transaction.open_journal()
         if journal is not None:
             # The installed records can be mid-swap; the journal owns the app path.
@@ -569,22 +825,39 @@ class FreshUpdater:
             if busy(app): return self._status('busy')
             services = [pid for pid in map(self.services.pid, LABELS) if pid is not None]
             if self.others(app, services + list(own_processes)): return self._status('window_open')
-            self.recover(); return self._status('recovered')
+            # An old migration journal can name this very agent for removal.
+            # Only an explicit foreground repair may unload the running agent.
+            if own_processes and (UPDATE_LABEL in journal.get('add_agents', {}) or 'destination_app' in journal
+                                  or operation_of(journal) != 'update'):
+                return self._status('recovery', failed=True, reason='recovery_required')
+            self._recover(own_processes=own_processes)
+            return self._status('recovered')
+        if self.journal.exists():
+            self._recover()  # Finish a committed but interrupted backup, without stopping services.
+        if candidate is None: return self._status('no_update')
         candidate = Path(candidate)
         if not candidate.exists(): return self._status('no_update')
         manifest = json.loads(read_private(self.private/'installation.json'))
         app = Path(manifest['app'])
         if busy(app): return self._status('busy')
         try:
-            plan, seal = self.inspect(candidate)
+            plan, seal = self.inspect(candidate, install=True)
+            require(not own_processes or UPDATE_LABEL not in plan['add_agents'], 'service_definition_changed')
         except SetupError as error:
             if str(error) == 'already_installed': return self._status('up_to_date')
             return self._status('refused', failed=True, reason=str(error))
         try:
-            self.apply(candidate, seal, own_processes=own_processes)
+            with termination_deferred():
+                self._apply(candidate, seal, install=True, own_processes=own_processes,
+                            verify_copy=verify_copy, allowed=allowed, admission=admission)
         except SetupError as error:
             reason = str(error)
             if reason == 'companion_window_open': return self._status('window_open')
+            if reason in ('update_busy', 'update_printer_confirmation_required', 'update_activity_unavailable'):
+                return self._status('busy')
+            if reason in ('backup_unavailable', 'rollback_incomplete', 'recovery_required', 'foreign_pairings_changed', 'recovery_blocked'):
+                return self._status('recovery', failed=True, reason=reason)
+            if reason == 'automatic_disabled': return self._status('disabled', persist=False)
             return self._status('rolled_back' if reason == 'update_failed_previous_restored' else 'refused', failed=True, reason=reason)
         return self._status('installed', build=plan['candidate_build'])
 
@@ -633,13 +906,12 @@ def main():
             require(args.candidate is not None and args.expected_plan is not None, 'reviewed_plan_required')
             print(json.dumps({**updater.apply(args.candidate, args.expected_plan, args.previous_out), 'printer_actions': 0}))
         elif args.action == 'night':
-            # Started by the night agent through the app's executable; that
-            # process and this one are part of the update, not an open window.
-            require(args.candidate is not None, 'candidate_required')
-            result = updater.night(args.candidate, busy=lambda app: relay_stream_active(updater.private),
-                                   own_processes=(os.getpid(), os.getppid()))
-            print(json.dumps({'status': result['outcome'], 'printer_actions': 0}))
-        else: print(json.dumps({'status': updater.recover(), 'printer_actions': 0}))
+            # Legacy builds invoked the staged copy with --candidate. That copy
+            # is never permitted to bypass the installed app or its switch.
+            from .mac_update import run_installed
+            require(args.candidate is None, 'installed_updater_required')
+            print(json.dumps(run_installed(updater, 'night')))
+        else: print(json.dumps({'status': updater.recover(own_processes=(os.getpid(), os.getppid())), 'printer_actions': 0}))
     except SetupError as error:
         code = str(error)
         if args.action in ('inspect-install', 'apply-install') and not re.fullmatch('[a-z0-9_]{1,80}', code):

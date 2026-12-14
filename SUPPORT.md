@@ -4,11 +4,11 @@ Polyform Slicer prepares and slices 3D printing projects on iPad. On iPhone it m
 
 ## Install Companion
 
-**Mac** requires Apple silicon and macOS 14 or later. For a new installation, unzip the download, move **Polyform Slicer Companion 29.app** to **Applications** and open it.
+**Mac** requires Apple silicon and macOS 14 or later. For a new installation, unzip the download, move **Polyform Slicer Companion 31.app** to **Applications** and open it.
 
-**Updating a paired Mac** requires keeping the original app. Finish active jobs and transfers and quit the original window. Move **Polyform Slicer Companion 29.app** to **Applications** as a separate app. Cancel if Finder offers to replace anything. Open the numbered app and review both build numbers. Choose **Install Update**, then **Show Updated App**. Quit the numbered app and open the app in its original location. If a check fails, keep both apps and your setup. Check that the old app opens before retrying.
+**Updating a paired Mac** requires keeping the original app. Finish active jobs and transfers and quit the original window. Move **Polyform Slicer Companion 31.app** to **Applications** as a separate app. Cancel if Finder offers to replace anything. Open the numbered app and review both build numbers. Choose **Install Update**, then **Show Updated App**. Quit the numbered app and open the app in its original location. If a check fails, keep both apps and your setup. Check that the old app opens before retrying.
 
-**Windows** requires Windows 11 on an x64 PC. For an upgrade from 124.73, stop and exit Companion and leave the existing installation in place. Run Setup 124.74 under the same account, then start **Polyform Slicer Companion** from the Start menu. Windows may show **Unknown publisher** because this beta installer is unsigned. Build 124.74 has not been run on Windows 11. If you need to verify the file, compare its SHA-256 with the checksum for the same filename. [Downloads and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.3-companion.12474) · [Windows setup and uninstall](controller/windows/INSTALLER.md)
+**Windows** requires Windows 11 on an x64 PC. For an upgrade from 124.74 or 124.75, stop and exit Companion and leave the existing installation in place. Run Setup 124.76 under the same account, then start **Polyform Slicer Companion** from the Start menu. Windows may show **Unknown publisher** because this beta installer is unsigned. Build 124.76 has not been run on Windows 11. If you need to verify the file, compare its SHA-256 with the checksum for the same filename. [Downloads and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.4-companion.12476) · [Windows setup and uninstall](controller/windows/INSTALLER.md)
 
 ## Connect your printer
 

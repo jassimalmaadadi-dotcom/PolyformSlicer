@@ -318,6 +318,131 @@ import Foundation
     var supportsPrintNotifications: Bool { phase == .connected && status?.capabilities["print_notifications"] == true }
 
     private var fleetInstallationID: UUID?
+    private var registeredFleet: (generation: UUID, session: UUID, installation: UUID, received: TimeInterval,
+                                  presence: StudioMobilePresence, digests: Set<String>)?
+    private var additionalPrinters: [String: StudioControllerStore] = [:]
+    private weak var pairingOwner: StudioControllerStore?
+    private(set) var printerScopeDigest: String?
+    private var printerScope: StudioPrinterScope?
+    private var ownerGeneration: UUID?
+    private var scopedRead: Task<Void, Never>?
+
+    /// A stable view per saved serial. Only the original store can pair,
+    /// persist credentials or establish a transport.
+    func additionalPrinter(_ digest: String) -> StudioControllerStore? {
+        guard printerScopeDigest == nil, StudioControllerReviewValidation.digest(digest),
+              digest != expectedPrinterSerialSHA256 else { return nil }
+        if let existing = additionalPrinters[digest] { return existing }
+        let child = StudioControllerStore(credentials: StudioControllerMemoryCredentials(),
+            persistence: StudioControllerMemoryPersistence(), modelHistory: modelHistory,
+            makeClient: { _, _ in throw StudioControllerError.incompatibleAPI }, now: now, uptime: uptime)
+        child.pairingOwner = self
+        child.printerScopeDigest = digest
+        child.expectedPrinterSerialSHA256 = digest
+        additionalPrinters[digest] = child
+        return child
+    }
+
+    /// Revoke access immediately on local removal, even before the next
+    /// heartbeat. A changed IP does not replace an authenticated serial.
+    func retainAdditionalPrinters(_ saved: Set<String>) {
+        for digest in Array(additionalPrinters.keys) where !saved.contains(digest) {
+            additionalPrinters.removeValue(forKey: digest)?.retirePrinterScope()
+            registeredFleet?.digests.remove(digest)
+        }
+    }
+
+    private func authorizedScope(_ digest: String) -> StudioPrinterScope? {
+        guard printerScopeDigest == nil, transportIsFresh, let report = status, let registration = registeredFleet,
+              registration.generation == generation, registration.session == report.session_id,
+              (0..<30).contains(uptime() - registration.received), registration.digests.contains(digest),
+              let primary = expectedPrinterSerialSHA256 ?? report.printer?.identity?.serial_sha256,
+              report.printer == nil || (report.printer?.identity?.isValid == true && report.printer?.identity?.serial_sha256 == primary),
+              report.printer_fleet?.authorizes(digest, primary: primary) == true else { return nil }
+        return StudioPrinterScope(digest: digest, controller: report.controller_id, session: report.session_id,
+                                  installation: registration.installation, presence: registration.presence)
+    }
+
+    private var scopeIsCurrent: Bool {
+        guard let digest = printerScopeDigest else { return true }
+        guard let owner = pairingOwner, let printerScope, owner.generation == ownerGeneration,
+              owner.additionalPrinters[digest] === self else { return false }
+        return owner.authorizedScope(digest) == printerScope
+    }
+
+    var additionalPrinterGuidance: String? {
+        guard let digest = printerScopeDigest, let owner = pairingOwner, owner.configuration != nil else { return nil }
+        guard owner.transportIsFresh else { return "Reconnect to Companion on your computer to check this printer." }
+        let update = "Update Companion to enable printing and files for additional printers."
+        let verify = "Companion hasn’t verified this printer yet. Check its connection on your computer, then refresh."
+        guard let fleet = owner.status?.printer_fleet else { return update }
+        guard fleet.schema_version == 1,
+              let primary = owner.expectedPrinterSerialSHA256 ?? owner.status?.printer?.identity?.serial_sha256,
+              fleet.printers.allSatisfy(\.recognized),
+              Set(fleet.printers.map(\.id)).count == fleet.printers.count,
+              fleet.printers.filter(\.primary).map(\.id) == [primary],
+              let member = fleet.printers.first(where: { $0.id == digest && !$0.primary }) else { return verify }
+        // Older hosts report a monitoring roster without the per-printer control.
+        guard let enabled = member.print_files_enabled else { return update }
+        guard enabled else {
+            return "In Companion, enable printing and files for this printer. You can also connect directly on its Wi-Fi."
+        }
+        guard scopeIsCurrent && statusIsFresh else { return verify }
+        return nil
+    }
+
+    /// Resolve recovery by the recorded namespace, irrespective of today's picker.
+    /// A legacy nil scope is always the original controller.
+    func recoveryController(for digest: String?) -> StudioControllerStore? {
+        guard let owner = printerScopeDigest == nil ? self : pairingOwner else { return nil }
+        guard let digest else { return owner }
+        guard let child = owner.additionalPrinters[digest], child.scopeIsCurrent else { return nil }
+        return child
+    }
+
+    private func retirePrinterScope() {
+        scopedRead?.cancel(); scopedRead = nil
+        guard printerScope != nil || client != nil else { return }
+        resetTransport()
+        printerScope = nil; ownerGeneration = nil
+        controllerID = nil; selectionSession = nil; selectedPrinterID = nil
+        // Preserve any last-known ledger blocker. Freshness and the scoped
+        // client have already been revoked, so the old report grants nothing.
+        printerModelReceipt = nil
+        connectionUsesRemoteAccess = false
+    }
+
+    private func refreshPrinterViews() {
+        for (digest, child) in additionalPrinters {
+            guard let scope = authorizedScope(digest), let client else {
+                child.retirePrinterScope()
+                continue
+            }
+            if child.printerScope != scope || child.ownerGeneration != generation || child.client == nil {
+                child.retirePrinterScope()
+                guard let scoped = client.printerClient(for: scope), scoped !== client else { continue }
+                child.printerScope = scope; child.ownerGeneration = generation
+                child.client = scoped; child.controllerID = scope.controller; child.selectionSession = scope.session
+                child.connectionUsesRemoteAccess = connectionUsesRemoteAccess
+            }
+            guard !child.isBusy, child.scopedRead == nil else { continue }
+            child.scopedRead = Task { @MainActor [weak child] in
+                guard let child, !Task.isCancelled else { return }
+                let generation = child.generation
+                defer { if child.generation == generation { child.scopedRead = nil } }
+                guard child.scopeIsCurrent else { return }
+                _ = await child.readCurrentStatus()
+            }
+        }
+    }
+
+    /// Bind only a roster that Companion actually accepted on this session.
+    func acceptRegisteredFleet(_ report: StudioMobileFleetReport, connection: UUID) {
+        guard connection == generation, transportIsFresh, report.controllerSession == selectionSession else { return }
+        registeredFleet = (generation, report.controllerSession, report.installation, uptime(), report.presence,
+                           Set(report.inventory.printers.map(\.id)))
+        refreshPrinterViews()
+    }
 
     /// Bind a dashboard update to this paired connection and the current Companion process.
     func reportFleet(_ inventory: StudioMobileFleetInventory, presence: StudioMobilePresence) async throws {
@@ -327,8 +452,12 @@ import Foundation
         let installation = try fleetInstallationID ?? StudioMobileFleetReport.installationID(for: localID)
         fleetInstallationID = installation
         let revision = try StudioMobileFleetReport.nextRevision(for: installation)
-        try await api.reportFleet(.init(inventory: inventory, presence: presence, installation: installation,
-                                       controllerSession: report.session_id, revision: revision))
+        let connection = generation
+        let update = StudioMobileFleetReport(inventory: inventory, presence: presence, installation: installation,
+                                             controllerSession: report.session_id, revision: revision)
+        try await api.reportFleet(update)
+        guard !Task.isCancelled else { return }
+        acceptRegisteredFleet(update, connection: connection)
     }
 
     /// Registration only; no printer control, print submission or credential discovery.
@@ -347,6 +476,20 @@ import Foundation
     var recoveryConnectionGeneration: UUID { generation }
     private var controllerID: UUID?
     private var selectionSession: UUID?
+    // Presentation evidence only. Status polling cannot establish a release
+    // identity or restore one lost since the health/status handshake.
+    private var handshakeBuild: StudioCompanionBuild?
+
+    func invitationBuild(pairedThrough owner: StudioControllerStore) -> StudioCompanionBuild? {
+        guard self === owner || pairingOwner === owner,
+              owner.hasPairedConnection, owner.savedTokenAvailable, owner.connectionRecovery == .monitoring,
+              !owner.setupRecoveryRequired, !owner.persistenceBroken, owner.transportIsFresh,
+              let build = owner.handshakeBuild, owner.status?.companion_build == build,
+              transportIsFresh, statusIsFresh, printerIdentityMatchesMonitoring == true,
+              controllerID == owner.controllerID, selectionSession == owner.selectionSession,
+              status?.companion_build == build else { return nil }
+        return build
+    }
     // Presentation reviews live only in this process. Their command UUIDs and
     // uncertain outcomes continue to belong to the existing durable ledger.
     private var consumedDeviceControlReviews: [UUID: TimeInterval] = [:]
@@ -357,6 +500,49 @@ import Foundation
     /// command, handshake, upload or preparation.
     private var isReadOnlyObservationOnly: Bool {
         isBusy && connectionReadGeneration != nil && connectionReadGeneration == generation
+    }
+    // Scoped status strips control capabilities. Preserve only a veto from
+    // the full report, never authority to act on another printer's task.
+    private var reportedActivityBlocksInvitation = false
+    private let invitationTaskActive = CurrentValueSubject<Bool, Never>(false)
+    var invitationTaskActivity: AnyPublisher<Void, Never> {
+        invitationTaskActive.filter { $0 }.map { _ in () }.eraseToAnyPublisher()
+    }
+    private static func taskBlocksInvitation(_ report: StudioControllerStatus) -> Bool {
+        if let task = report.task_control?.task, ["PREPARE", "RUNNING", "PAUSE"].contains(task.state) { return true }
+        if case .string(let phase)? = report.observed_print?.observation["phase"],
+           ["preparing", "printing", "paused"].contains(phase) { return true }
+        return false
+    }
+    private func recordInvitationActivity(_ report: StudioControllerStatus, taskActive: Bool) {
+        let acceptable = ["idle", "unknown", "finish", "finished", "completed"]
+        let busy = report.printer.map { !acceptable.contains($0.state.lowercased()) } ?? false
+        reportedActivityBlocksInvitation = busy || taskActive
+        invitationTaskActive.send(taskActive)
+    }
+    /// Keep a presented invitation stable during a routine refresh. A queued
+    /// user action waiting for that same read is still protected work.
+    var blocksUsageInvitation: Bool {
+        invitationOperationInProgress || (transportIsFresh && reportedActivityBlocksInvitation)
+    }
+    private var invitationOperationInProgress: Bool {
+        (isBusy && !isReadOnlyObservationOnly) || pendingPrintSubmissionID != nil || pendingDeviceControlReviewID != nil
+    }
+    /// Sharing and the informational reminder do not change routes. A status GET can
+    /// continue, but never interrupt a command, its review or reconciliation.
+    /// The caller checks printer state, alarms and camera presentation.
+    var blocksInformationalPrompt: Bool {
+        guard !invitationOperationInProgress, !persistenceBroken, !invitationTaskActive.value,
+              attempt == nil, taskControlAttempt?.isUnresolved != true, jobObserverLease == nil,
+              lampAcknowledgmentPending == nil, printAcknowledgmentPending == nil else { return true }
+        // A validated archive can retain the original "printing" observation
+        // or uncertain dispatch. Do not rewrite printState or the ledger.
+        if printOperationState == nil, let job = lastJob, job.print_resolution?.isResolution == true,
+           resolvedPrintHistory.last?.job == job { return false }
+        switch printState {
+        case .checking, .submitting, .queued, .dispatching, .uncertain, .taskStarted, .preparing, .paused: return true
+        default: return false
+        }
     }
     private var selectedPrinterID: String?
     private var statusUptime: TimeInterval?
@@ -374,6 +560,7 @@ import Foundation
     /// Bind the independently authenticated monitor to the selected print
     /// target. Names and server aliases are never used as serial identity.
     func bindPrinterMonitoring(serial: String?) {
+        guard printerScopeDigest == nil else { return }
         let expected = serial.map { StudioControllerConfiguration.sha256(Data($0.utf8)) }
         if expected != expectedPrinterSerialSHA256 { clearMotionStatus(); motionActivityReceipt = nil }
         expectedPrinterSerialSHA256 = expected
@@ -496,6 +683,19 @@ import Foundation
                      printerSubscription: subscription.session_id, printerModel: code)
     }
 
+    /// Product-only identity is narrower than normal model monitoring. Even a
+    /// fresh status poll must not extend the life of an old OTA observation.
+    var hasCurrentH2CProduct: Bool {
+        guard modelIdentityChangeBlock == nil, let receipt = printerModelReceipt,
+              status?.printer?.identity?.source == "lan_authenticated_mqtt",
+              receipt.model == nil, receipt.product == StudioRemotePrintModelProof.h2cProduct,
+              let lan = status?.lan_print, lan.helperReady, lan.feed_review == 1,
+              lan.h2c_product_review == 1, lan.h2c_tool_review == 1,
+              lan.printer_serial_sha256 == receipt.serial else { return false }
+        return (-5...30).contains(now().timeIntervalSince(receipt.observedAt)) &&
+            (0...30).contains(uptime() - receipt.receivedUptime)
+    }
+
     var projectPrintIdentityChangeBlock: String? {
         a1ProjectModelEvidence != nil ? nil : modelIdentityChangeBlock
     }
@@ -569,7 +769,7 @@ import Foundation
         if observedPrinterSerialSHA256 != observed { observedPrinterSerialSHA256 = observed }
     }
     var transportIsFresh: Bool {
-        guard phase == .connected, let stamp = statusUptime, (0...15).contains(uptime() - stamp),
+        guard scopeIsCurrent, phase == .connected, let stamp = statusUptime, (0...15).contains(uptime() - stamp),
               let report = status, report.api_version == 1, report.controller_id == controllerID,
               report.session_id == selectionSession else { return false }
         return report.printer == nil || report.printer?.id == selectedPrinterID
@@ -867,6 +1067,7 @@ import Foundation
 
     func connect(configuration selected: StudioControllerConfiguration, token: String, remember: Bool,
                  preservePairing: Bool = false, ownedIntent: UUID? = nil) async {
+        guard printerScopeDigest == nil else { return }
         guard !setupRecoveryRequired else { message = setupRecoveryError.localizedDescription; return }
         guard !persistenceBroken else {
             message = "The saved state of the last attempt is unavailable. Reconnecting is blocked so unfinished commands are not lost."
@@ -917,6 +1118,11 @@ import Foundation
     /// Restores this paired transport only. It never prepares, reconciles,
     /// authorizes or resubmits an existing operation.
     func reconnectSavedConnection() async {
+        if printerScopeDigest != nil {
+            if scopeIsCurrent { await refresh() }
+            else { await pairingOwner?.reconnectSavedConnection() }
+            return
+        }
         guard !setupRecoveryRequired else { message = setupRecoveryError.localizedDescription; return }
         guard let configuration else { return }
         if phase == .connected {
@@ -976,6 +1182,9 @@ import Foundation
         setRecovery(.stopped); setMessage(nil)
     }
     private func resetTransport(preserveCompletedPreparation: Bool = false) {
+        handshakeBuild = nil
+        registeredFleet = nil
+        for child in additionalPrinters.values { child.retirePrinterScope() }
         homeMayBeOffLink = false
         clearMotionStatus()
         if motionActivityReceipt != nil { motionActivityReceipt = nil }
@@ -1058,7 +1267,6 @@ import Foundation
 
     private func handshake(selected: StudioControllerConfiguration, secret: String, generation g: UUID,
                            automatic: Bool, observationLease: UUID? = nil) async throws {
-        let handshakeStartedAt = Date()
         let expectedController = automatic && configuration == selected ? controllerID : nil
         let expectedPrinter = automatic && configuration == selected ? selectedPrinterID : nil
         var api: any StudioControllerAPI
@@ -1134,6 +1342,8 @@ import Foundation
         }
         if configuration != selected { configuration = selected }
         controllerID = health.controller_id; selectionSession = report.session_id
+        handshakeBuild = health.companion_build
+        recordInvitationActivity(report, taskActive: Self.taskBlocksInvitation(report))
         selectedPrinterID = reportedPrinter ?? expectedPrinter
         status = report; statusUptime = uptime(); acceptPrinterIdentity(report); acceptLampStatus(report); acceptTaskControlStatus(report); acceptObservedPrint(report)
         setLatency(max(0, Int((uptime() - start) * 1000)))
@@ -1147,7 +1357,6 @@ import Foundation
         suspendedCompletedPreparation = nil
         homeSubnetWasLikely = routeRace?.localRouteLikely(selected.baseURL.host ?? "")
         setPhase(.connected); lastConnectionError = nil
-        StudioUsageMilestones.shared.record(.computerConnection, startedAt: handshakeStartedAt)
         acceptMotionStatus(report, arrival: motionArrival)
         await observeTaskControl(using: api, generation: g)
         setMessage(attempt != nil ? StudioControllerError.unresolvedAttempt.localizedDescription
@@ -1259,7 +1468,7 @@ import Foundation
     }
 
     var statusIsFresh: Bool {
-        guard printerBindingPermitsActions, phase == .connected, let stamp = statusUptime, (0...15).contains(uptime() - stamp),
+        guard scopeIsCurrent, printerBindingPermitsActions, phase == .connected, let stamp = statusUptime, (0...15).contains(uptime() - stamp),
               let report = status, report.controller_id == controllerID,
               report.session_id == selectionSession, report.printer?.id == selectedPrinterID,
               report.worker.connected, let age = report.worker.heartbeat_age_seconds,
@@ -1468,13 +1677,40 @@ import Foundation
         return "Each action must be enabled on your computer first."
     }
 
-    func refresh() async {
-        guard !isBusy, pendingPrintSubmissionID == nil, pendingDeviceControlReviewID == nil, let api = client else { return }
+    func refresh() async { _ = await readCurrentStatus() }
+
+    /// A Print sheet refresh waits for a concurrent status poll, then makes
+    /// its own read. A busy command, failed read or replaced connection never
+    /// counts as a successful recheck of the previous printer.
+    func refreshPrintStatus() async -> Bool {
+        if printerScopeDigest != nil, !scopeIsCurrent, let owner = pairingOwner {
+            _ = await owner.refreshPrintStatus()
+            guard !Task.isCancelled else { return false }
+            owner.refreshPrinterViews()
+        }
+        guard scopeIsCurrent else { return false }
+        let g = generation, session = selectionSession, serial = status?.printer?.identity?.serial_sha256
+        let subscription = status?.printer_model_subscription?.session_id
+        let until = ContinuousClock.now + .seconds(20)
+        while generation == g && isReadOnlyObservationOnly {
+            guard ContinuousClock.now < until else { return false }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        guard generation == g, !Task.isCancelled, ContinuousClock.now < until, await readCurrentStatus() else { return false }
+        return generation == g && !Task.isCancelled && ContinuousClock.now < until &&
+            statusIsFresh && selectionSession == session && status?.printer?.identity?.serial_sha256 == serial &&
+            status?.printer_model_subscription?.session_id == subscription
+    }
+
+    private func readCurrentStatus() async -> Bool {
+        guard !isBusy, pendingPrintSubmissionID == nil, pendingDeviceControlReviewID == nil, let api = client else { return false }
         isBusy = true; let g = generation
         connectionReadGeneration = g
         defer { if generation == g { isBusy = false; connectionReadGeneration = nil } }
-        do { try await refresh(using: api, generation: g) }
-        catch {
+        do {
+            try await refresh(using: api, generation: g)
+            return generation == g && !Task.isCancelled
+        } catch {
             if generation == g, !Task.isCancelled {
                 statusUptime = nil; setMessage(safeMessage(error)); lastConnectionError = error
                 client?.invalidate(); client = nil; setPhase(.unavailable)
@@ -1486,6 +1722,7 @@ import Foundation
                     setRecovery(.needsAttention)
                 }
             }
+            return false
         }
     }
     /// One owner-confirmed append-only review. This method only submits the
@@ -1532,13 +1769,34 @@ import Foundation
     }
 
     private func refresh(using api: any StudioControllerAPI, generation g: UUID, observationLease: UUID? = nil) async throws {
-        let start = uptime(); let report = try await api.status()
+        let start = uptime(); var report = try await api.status()
         let motionArrival = report.motion_control.map { _ in (date: now(), uptime: uptime()) }
         guard generation == g, !Task.isCancelled,
               observationLease == nil || observationLease == connectionObserverLease else { throw CancellationError() }
+        if report.controller_id != controllerID || report.session_id != selectionSession || report.companion_build != handshakeBuild {
+            handshakeBuild = nil
+        }
         guard report.api_version == 1, report.controller_id == controllerID else { throw StudioControllerError.invalidResponse }
+        let taskActive = Self.taskBlocksInvitation(report)
+        if printerScopeDigest != nil {
+            guard scopeIsCurrent, let printerScope, printerScope.matches(report),
+                  report.printer == nil || selectedPrinterID == nil || selectedPrinterID == report.printer?.id
+            else { throw StudioControllerError.invalidResponse }
+            // Do not grant primary-only control, camera or bridge capabilities
+            // merely because a scoped status includes them.
+            var local = StudioControllerStatus(api_version: 1, controller_id: report.controller_id,
+                session_id: report.session_id, worker: report.worker, capabilities: [:], printer: report.printer,
+                lan_print: report.lan_print, printer_storage: report.printer_storage)
+            local.printer_model_subscription = report.printer_model_subscription
+            local.printer_model_evidence = report.printer_model_evidence
+            local.companion_build = report.companion_build
+            report = local
+            if let printer = report.printer { selectedPrinterID = printer.id }
+            setPhase(.connected)
+        }
         // The status itself changes every poll (worker heartbeat age); the
         // values around it publish only when they change.
+        recordInvitationActivity(report, taskActive: taskActive)
         status = report; statusUptime = uptime(); acceptPrinterIdentity(report); acceptLampStatus(report); acceptTaskControlStatus(report); acceptObservedPrint(report); setLatency(max(0, Int((uptime() - start) * 1000)))
         acceptMotionStatus(report, arrival: motionArrival)
         if attempt != nil {
@@ -3183,7 +3441,14 @@ extension StudioControllerStore {
 /// The Mac route uses this connection's own client (it never opens a second
 /// relay session), and only while the controller is connected.
 extension StudioControllerStore: StudioRemotePrintAPIProviding {
-    var remotePrintAPI: (any StudioControllerAPI)? { phase == .connected ? client : nil }
+    var ledgerReadAPI: (any StudioControllerAPI)? {
+        guard transportIsFresh, printerScopeDigest == nil || status?.lan_print?.printer_serial_sha256 == printerScopeDigest else { return nil }
+        return client
+    }
+    var remotePrintAPI: (any StudioControllerAPI)? {
+        guard phase == .connected, printerScopeDigest == nil || statusIsFresh else { return nil }
+        return client
+    }
 }
 
 // MARK: - Happy eyeballs for the controller handshake

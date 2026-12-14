@@ -173,12 +173,30 @@ struct StudioRouteRace: Sendable {
         }
     }
 
+    /// A secondary's Away setup uses the primary connection. Both the
+    /// picked store and the pairing owner must have the same operation fences.
+    @discardableResult static func installWorkspacePredicates(device: StudioDeviceStore, controller: StudioControllerStore,
+        fleet: StudioPrinterFleet?, lanPrinter: StudioLANPrinter, storage: StudioStorageStore = .shared)
+        -> [(StudioDeviceStore, StudioControllerStore)] {
+        var connections = [(device, controller)]
+        if let fleet {
+            for member in fleet.members where member.store !== device {
+                guard let other = fleet.controller(for: member) else { continue }
+                connections.append((member.store, other))
+            }
+        }
+        for (store, link) in connections {
+            installIdlePredicate(device: store, controller: link, lanPrinter: lanPrinter, storage: storage)
+        }
+        return connections
+    }
+
     /// Main-screen lifetime only. NWPath is an opportunity to re-evaluate,
     /// not evidence that a LAN endpoint is reachable or authenticated.
     static func monitor(device: StudioDeviceStore, controller: StudioControllerStore,
-                        lanPrinter: StudioLANPrinter, storage: StudioStorageStore = .shared) async {
+                        fleet: StudioPrinterFleet? = nil, lanPrinter: StudioLANPrinter, storage: StudioStorageStore = .shared) async {
         let lease = UUID(); observationLease = lease
-        installIdlePredicate(device: device, controller: controller, lanPrinter: lanPrinter, storage: storage)
+        let guarded = installWorkspacePredicates(device: device, controller: controller, fleet: fleet, lanPrinter: lanPrinter, storage: storage)
         let monitor = NWPathMonitor()
         let events = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { continuation in
             monitor.pathUpdateHandler = { path in
@@ -191,10 +209,12 @@ struct StudioRouteRace: Sendable {
             monitor.cancel()
             if observationLease == lease {
                 observationLease = nil
-                device.automaticRouteChangeAllowed = { false }
-                device.connectionResetWork = { nil }
-                controller.canPairWithPendingPrintReview = { _ in false }
-                controller.automaticRouteChangeAllowed = { false }
+                for (device, controller) in guarded {
+                    device.automaticRouteChangeAllowed = { false }
+                    device.connectionResetWork = { nil }
+                    controller.canPairWithPendingPrintReview = { _ in false }
+                    controller.automaticRouteChangeAllowed = { false }
+                }
             }
         }
         for await _ in events {

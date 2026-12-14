@@ -851,16 +851,12 @@ struct StudioCameraHero<ImageContent: View>: View {
             .overlay {
                 if pictureHosted {
                     Color.clear.accessibilityHidden(true)
-                } else if phoneInline {
-                    // Keep the UIKit video host at full opacity while the decoder
-                    // becomes ready. Cover the connecting image in SwiftUI.
+                } else {
+                    // The native layer needs a visible host while joining, even before
+                    // its first picture. Cover it in SwiftUI until the stream is live.
                     image().frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityHidden(!live).accessibilityIdentifier(imageIdentifier)
                     if !live { Rectangle().fill(placeholderFill).allowsHitTesting(false).accessibilityHidden(true) }
-                } else {
-                    image().frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .opacity(live ? 1 : 0).accessibilityHidden(!live)
-                        .accessibilityIdentifier(imageIdentifier)
                 }
             }
             .overlay {

@@ -13,6 +13,35 @@ import XCTest
         StudioPrinterFleet(first: store(first), roster: roster) { endpoints, _ in self.store(endpoints) }
     }
 
+    func testLegacyMonitoringAddressesCoexistWithStrictCompanionPrintIdentities() throws {
+        let primary = String(repeating: "a", count: 64), second = String(repeating: "b", count: 64)
+        let address = "192.168.1.33"
+        let valid: [String: Any] = ["id": "legacy-" + address, "host": address, "primary": false]
+        func decode(_ legacy: [[String: Any]]) throws -> StudioControllerStatus.PrinterFleet {
+            let rows: [[String: Any]] = [
+                ["id": primary, "primary": true],
+                ["id": second, "primary": false, "print_files_enabled": true]
+            ] + legacy
+            let data = try JSONSerialization.data(withJSONObject: ["schema_version": 1, "printers": rows])
+            return try JSONDecoder().decode(StudioControllerStatus.PrinterFleet.self, from: data)
+        }
+        for legacy in [valid, valid.merging(["print_files_enabled": false]) { _, new in new }] {
+            let roster = try decode([legacy])
+            XCTAssertTrue(roster.authorizes(second, primary: primary))
+            XCTAssertFalse(roster.authorizes("legacy-" + address, primary: primary))
+            XCTAssertFalse(roster.authorizes(primary, primary: primary))
+        }
+        for change: [String: Any] in [
+            ["print_files_enabled": true], ["primary": true], ["id": "legacy-192.168.1.34"],
+            ["id": "legacy-203.0.113.1", "host": "203.0.113.1"],
+            ["id": "legacy-192.168.001.33", "host": "192.168.001.33"],
+            ["id": "legacy-"], ["id": second], ["id": second.uppercased()]
+        ] {
+            XCTAssertFalse(try decode([valid.merging(change) { _, new in new }]).authorizes(second, primary: primary))
+        }
+        XCTAssertFalse(try decode([valid, valid]).authorizes(second, primary: primary))
+    }
+
     func testFurtherPrintersAreSavedPickedRestoredAndRemoved() throws {
         let roster = StudioPrinterRosterMemory(), first = StudioPrinterMemoryEndpoint()
         try first.saveSetup(.init(name: "H2C", host: "192.0.2.10", serial: "SERIALFIRST01"), reconnect: false)

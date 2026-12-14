@@ -924,7 +924,7 @@ import UIKit
             if sidebar {
                 StudioSidebar(model: holder.model,device: device,draft: draft,presentation: presentation,
                     actions: .init(openProfiles: { _,_,_,_ in XCTFail("Unexpected profile action") },
-                        openSync: { _ in XCTFail("Unexpected device action") },openSettings: { _,_ in },
+                        openPrinters: { XCTFail("Unexpected device action") },openSettings: { _,_ in },
                         openTransform: { _ in },duplicate: {},importModel: {}))
                     .frame(width: 420)
             } else {

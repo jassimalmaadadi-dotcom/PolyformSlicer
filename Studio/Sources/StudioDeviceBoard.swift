@@ -45,41 +45,40 @@ extension StudioDeviceView {
             boardHeader(connection: connection)
             if deviceTab != "Status" {
                 boardPage(tabs: tabs, noticeCodes: noticeCodes)
-            } else if let snapshot = device.displaySnapshot {
-                HStack(spacing: gap) {
-                    boardCameraTile.frame(width: span(6))
-                    boardPrintTile(snapshot, noticeCodes: noticeCodes)
-                }
-                .frame(height: 369 * unit)
-                HStack(spacing: gap) {
-                    boardControlTile(.temperature, snapshot: snapshot, temperatureViewport: size).frame(width: span(4))
-                    boardControlTile(.fans, snapshot: snapshot).frame(width: airWidth)
-                    boardControlTile(.motion, snapshot: snapshot).frame(width: moveWidth)
-                }
-                .frame(height: 250 * unit)
-                HStack(spacing: gap) {
-                    boardFilamentTile(snapshot).frame(width: span(8))
-                    boardHotendsTile(snapshot)
-                }
-                .frame(height: 193 * unit)
             } else {
-                // No report yet (just opened, or reconnecting after a restart): the same tiles, empty.
+                // Keep the video host in place when the first report arrives or expires.
+                let snapshot = device.displaySnapshot
                 HStack(spacing: gap) {
                     boardCameraTile.frame(width: span(6))
-                    boardWaitingPrintTile(connection)
+                    if let snapshot { boardPrintTile(snapshot, noticeCodes: noticeCodes) }
+                    else { boardWaitingPrintTile(connection) }
                 }
                 .frame(height: 369 * unit)
-                HStack(spacing: gap) {
-                    boardEmptyTile("Temperature", identifier: "device.board.temperature", art: .temperature).frame(width: span(4))
-                    boardEmptyTile("Air", identifier: "device.board.air", art: .air).frame(width: airWidth)
-                    boardEmptyTile("Move", identifier: "device.board.move", art: .move).frame(width: moveWidth)
+                if let snapshot {
+                    HStack(spacing: gap) {
+                        boardControlTile(.temperature, snapshot: snapshot, temperatureViewport: size).frame(width: span(4))
+                        boardControlTile(.fans, snapshot: snapshot).frame(width: airWidth)
+                        boardControlTile(.motion, snapshot: snapshot).frame(width: moveWidth)
+                    }
+                    .frame(height: 250 * unit)
+                    HStack(spacing: gap) {
+                        boardFilamentTile(snapshot).frame(width: span(8))
+                        boardHotendsTile(snapshot)
+                    }
+                    .frame(height: 193 * unit)
+                } else {
+                    HStack(spacing: gap) {
+                        boardEmptyTile("Temperature", identifier: "device.board.temperature", art: .temperature).frame(width: span(4))
+                        boardEmptyTile("Air", identifier: "device.board.air", art: .air).frame(width: airWidth)
+                        boardEmptyTile("Move", identifier: "device.board.move", art: .move).frame(width: moveWidth)
+                    }
+                    .frame(height: 250 * unit)
+                    HStack(spacing: gap) {
+                        boardEmptyTile("Filament", identifier: "device.board.filament", art: .filament).frame(width: span(8))
+                        boardEmptyTile("Hotends", identifier: "device.board.hotends", art: .hotends)
+                    }
+                    .frame(height: 193 * unit)
                 }
-                .frame(height: 250 * unit)
-                HStack(spacing: gap) {
-                    boardEmptyTile("Filament", identifier: "device.board.filament", art: .filament).frame(width: span(8))
-                    boardEmptyTile("Hotends", identifier: "device.board.hotends", art: .hotends)
-                }
-                .frame(height: 193 * unit)
             }
         }
         .padding(.horizontal, Self.boardInset).padding(.top, 4).padding(.bottom, 6)
@@ -283,8 +282,8 @@ extension StudioDeviceView {
 
     private func boardFilamentTile(_ snapshot: StudioPrinterSnapshot) -> AnyView {
         StudioBoardTile(padding: EdgeInsets(top: 20, leading: 24, bottom: 12, trailing: 24)) {
-            StudioDeviceFilamentPanel(device: device, snapshot: snapshot, canSyncToProject: canSyncToProject && device.statusIsFresh,
-                                      syncToProject: syncToProject, openSheet: { filamentSheet = $0 }, divider: false, stage: true, board: true)
+            StudioDeviceFilamentPanel(device: device, snapshot: snapshot,
+                                      openSheet: { filamentSheet = $0 }, divider: false, stage: true, board: true)
                 .disabled(!device.statusIsFresh)
         }
         .studioErased()

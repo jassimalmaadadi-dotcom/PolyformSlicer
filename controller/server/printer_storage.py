@@ -14,7 +14,7 @@ import time
 import unicodedata
 import uuid
 
-from .lan_print import open_private_database, UUID, SHA256, CODE, LARGE_TRANSFER_HELPER_VERSION, RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION
+from .lan_print import open_private_database, UUID, SHA256, CODE, LARGE_TRANSFER_HELPER_VERSION, LARGE_HELPERS
 from .storage import StorageError
 
 LEGACY_MAX_BYTES = 30 * 1024 * 1024
@@ -97,6 +97,8 @@ class PrinterStorageOperations:
         self.artifact_lookup, self.fence, self.wall = artifact_lookup, fence, wall
         self.mutation_fence = mutation_fence
         self.storage_budget = storage_budget
+        self.claim_operation = None
+        self.operation_grants = {}
         self.allocations = {}
         self.verified_downloads = {}
         self.inflight = set()
@@ -130,7 +132,15 @@ class PrinterStorageOperations:
         except StorageError as error: raise PrinterStorageError(error.code, error.status) from None
         self.allocations[operation_id] = allocation
 
+    def operation_authorized(self, identifier):
+        with self.lock:
+            if identifier not in self.inflight:
+                return False
+            grant = self.operation_grants.get(identifier)
+        return grant is None or grant()
+
     def _release(self, operation_id):
+        self.operation_grants.pop(operation_id, None)
         self.inflight.discard(operation_id)
         allocation = self.allocations.pop(operation_id, None)
         if allocation is not None: allocation.__exit__(None, None, None)
@@ -183,11 +193,11 @@ class PrinterStorageOperations:
 
     def _supports_storage(self):
         if not self.enabled: return False
-        try: return self.link.snapshot().get("version") in (LEGACY_HELPER_VERSION, HELPER_VERSION, RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION)
+        try: return self.link.snapshot().get("version") in (LEGACY_HELPER_VERSION, *LARGE_HELPERS)
         except (AttributeError, TypeError, ValueError): return False
 
     def maximum_bytes(self):
-        try: return MAX_BYTES if self.link.snapshot().get("version") in (HELPER_VERSION, RACK_REVIEW_HELPER_VERSION, FEED_REVIEW_HELPER_VERSION) else LEGACY_MAX_BYTES
+        try: return MAX_BYTES if self.link.snapshot().get("version") in LARGE_HELPERS else LEGACY_MAX_BYTES
         except (AttributeError, TypeError, ValueError): return LEGACY_MAX_BYTES
 
     def status(self):
@@ -210,6 +220,7 @@ class PrinterStorageOperations:
                 "storage_entry_changed", 409)
         require(0 <= self.wall() - row["created"] <= ENTRY_LIFETIME, "storage_entry_expired", 409)
         entry = json.loads(row["metadata_json"])
+        entry.pop("listing_operation_id", None)
         require(entry["kind"] == kind, "storage_entry_kind_unsupported", 409)
         if kind == "file":
             require(entry["size"] is not None, "storage_file_size_unknown", 409)
@@ -228,12 +239,30 @@ class PrinterStorageOperations:
             size += info.st_size
         require(size + additional <= MAX_RETAINED_DOWNLOAD_BYTES, "storage_download_cache_full", 409)
 
-    def submit(self, raw):
+    def submit(self, raw, *, authorized=None):
         request = validate_request(raw)
+        if authorized is not None:
+            authorized.require("storage", request["operation_id"], creating=True)
+            prior = request.get("download_operation_id")
+            if prior is not None:
+                require(authorized.owns("storage", prior), "storage_entry_changed", 409)
+            entry_id = request.get("entry_id") or request.get("directory_entry_id")
+            if entry_id is not None:
+                with self.lock:
+                    row = self.db.execute("SELECT metadata_json FROM printer_storage_entries WHERE id=?", (entry_id,)).fetchone()
+                source = row and json.loads(row[0]).get("listing_operation_id")
+                require(source and authorized.owns("storage", source), "storage_entry_changed", 409)
         with self.lock:
             self._expire(); existing = self._existing(request)
-        if existing is not None: return existing, False
+        if existing is not None:
+            require(authorized is None or authorized.owns("storage", request["operation_id"]),
+                    "storage_printer_changed", 409)
+            return existing, False
         self._identity({key: request[key] for key in IDENTITY_KEYS})
+        if authorized is not None:
+            require(authorized(), "storage_printer_changed", 409)
+        if self.claim_operation is not None:
+            self.claim_operation("storage", request["operation_id"], authorized)
         if request["kind"] in MUTATIONS and self.mutation_fence is not None:
             require(self.mutation_fence() is None, "printer_identity_unavailable", 409)
         require(self.enabled, "storage_disabled", 409)
@@ -283,9 +312,12 @@ class PrinterStorageOperations:
             except Exception:
                 self._release(request["operation_id"]); raise
             self.inflight.add(request["operation_id"])
+            if authorized is not None:
+                self.operation_grants[request["operation_id"]] = authorized
         # Durable before the one helper write; uncertain if even a partial line
         # may have left. A returned duplicate never reaches this point.
-        if request["kind"] in MUTATIONS and self.mutation_fence is not None and self.mutation_fence() is not None:
+        if (authorized is not None and not authorized() or
+                request["kind"] in MUTATIONS and self.mutation_fence is not None and self.mutation_fence() is not None):
             with self.lock:
                 self.db.execute("UPDATE printer_storage_operations SET state='failed', error='printer_identity_unavailable', updated=? WHERE id=? AND state='running'", (self.wall(), request["operation_id"]))
                 self._release(request["operation_id"])
@@ -371,6 +403,8 @@ class PrinterStorageOperations:
                 require(entry["modified_ms"] is None or type(entry["modified_ms"]) is int and 0 <= entry["modified_ms"] <= 2**53 - 1)
                 metadata = {"path_components": path_components(directory + [entry["name"]]), "kind": entry["kind"],
                             "size": entry["size"], "modified_ms": entry["modified_ms"]}
+                if row["id"] in self.operation_grants:
+                    metadata["listing_operation_id"] = row["id"]
                 entry_id = str(uuid.uuid4()); pending.append((entry_id, self.controller_id, self.session_id, self.printer_sha, canonical(metadata), self.wall()))
                 entries.append({"entry_id": entry_id, **entry})
             for values in pending: self.db.execute("INSERT INTO printer_storage_entries VALUES (?,?,?,?,?,?)", values)
@@ -437,8 +471,10 @@ class PrinterStorageOperations:
             self.db.execute("UPDATE printer_storage_operations SET acknowledged=1,updated=? WHERE id=?", (self.wall(), operation_id))
             return self._public(self._row(operation_id))
 
-    def void(self, operation_id, body):
+    def void(self, operation_id, body, *, authorized=None):
         self._identity(body); ident(operation_id)
+        if self.claim_operation is not None:
+            self.claim_operation("storage", operation_id, authorized)
         with self.lock:
             row = self._row(operation_id)
             if row is not None:

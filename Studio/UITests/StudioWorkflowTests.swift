@@ -334,7 +334,8 @@ import UIKit
         if connectionSettings.waitForExistence(timeout: 5) {
             connectionSettings.tap(); sleep(2); shot("04b-connection")
             if app.buttons["connection.page.done"].exists { app.buttons["connection.page.done"].tap(); sleep(1) }
-            if app.buttons["Close"].exists { app.buttons["Close"].tap(); sleep(1) }
+            if app.buttons["printers.done"].exists { app.buttons["printers.done"].tap(); sleep(1) }
+            if app.buttons["setup.close"].exists { app.buttons["setup.close"].tap(); sleep(1) }
         }
         app.buttons["workspace.prepare"].tap(); sleep(2)
         let more = app.descendants(matching: .any)["selection.more"]
@@ -717,15 +718,11 @@ import UIKit
         // Close the menu without choosing: tap the empty middle of the top bar.
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.055)).tap()
         XCTAssertTrue(plateChoice.waitForNonExistence(timeout: 5))
-        // Sync is one tap (owner feedback 2026-10-20): an edge touch syncs and
-        // answers with the Undo banner, a short result, a nozzle-size choice,
-        // or (with no printer) how to connect. No sheet opens.
         edgeTap("profiles.printer.sync")
-        let answered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count > 0"),
-                                                 object: app.descendants(matching: .any).matching(
-                                                    NSPredicate(format: "identifier IN %@ OR identifier BEGINSWITH 'sync.nozzle.'",
-                                                                ["sync.result", "sync.connect", "undo.banner"])))
-        XCTAssertEqual(XCTWaiter.wait(for: [answered], timeout: 10), .completed, "An edge touch runs Sync")
+        XCTAssertTrue(app.navigationBars["Printers"].waitForExistence(timeout: 10), "An edge touch opens Printers")
+        XCTAssertTrue(app.buttons["printers.done"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["undo.banner"].firstMatch.exists)
+        app.buttons["printers.done"].tap()
         screenshot("workspace-setup-full-targets")
     }
 

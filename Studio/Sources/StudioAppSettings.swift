@@ -24,11 +24,63 @@ struct StudioAboutNoticeButton: View {
 }
 
 struct StudioPrivacyPolicyLink: View {
+    @State private var showsPolicy = false
+
     var body: some View {
-        if let privacyPolicy = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/blob/v1.1.3-beta.12474/PRIVACY.md") {
-            Link("Privacy policy", destination: privacyPolicy)
-                .accessibilityIdentifier("app.settings.privacy-policy")
+        Button("Privacy policy") { showsPolicy = true }
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("app.settings.privacy-policy")
+            .sheet(isPresented: $showsPolicy) { StudioPrivacyPolicy() }
+    }
+}
+
+/// Both entry points show the policy bundled with this version, even offline.
+private struct StudioPrivacyPolicy: View {
+    @Environment(\.dismiss) private var dismiss
+
+    private static let lines: [String] = {
+        guard let url = Bundle.main.url(forResource: "PRIVACY", withExtension: "md"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return text.split(whereSeparator: \.isNewline).map(String.init)
+    }()
+
+    @ViewBuilder private func paragraph(_ line: String) -> some View {
+        if line.hasPrefix("#") {
+            Text(String(line.drop(while: { $0 == "#" || $0 == " " })))
+                .font(line.hasPrefix("### ") ? .headline : line.hasPrefix("## ") ? .title2.bold() : .title.bold())
+                .accessibilityAddTraits(.isHeader)
+        } else {
+            let text = line.hasPrefix("- ") ? "• " + String(line.dropFirst(2)) : line
+            Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnly))) ?? AttributedString(text))
+                .font(.body)
         }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if Self.lines.isEmpty {
+                        Text("The privacy policy is unavailable. Contact info@polyform.qa for a copy.")
+                    }
+                    ForEach(Array(Self.lines.enumerated()), id: \.offset) { _, line in
+                        paragraph(line).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: 640, alignment: .leading)
+                .padding(20).frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("privacy.policy.scroll")
+            .navigationTitle("Privacy policy")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.accessibilityIdentifier("privacy.policy.done")
+                }
+            }
+        }
+        .tint(StudioColor.accentText)
+        .presentationDetents([.large])
     }
 }
 
@@ -36,11 +88,18 @@ private struct StudioAboutNotice: ViewModifier {
     @Binding var isPresented: Bool
     @Environment(\.openURL) private var openURL
 
+    @State private var showsSource = false
+    private let bundledSource = Bundle.main.url(forResource: "Polyform-Slicer-iOS-1.1.4-124.79-source.tar", withExtension: "gz")
+
     func body(content: Content) -> some View {
         content.alert("About Polyform Slicer", isPresented: $isPresented) {
-            Button("Download source code") {
-                if let source = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-beta.12474/Polyform-Slicer-iOS-1.1.3-124.74-source.tar.gz") {
-                    openURL(source)
+            if bundledSource != nil {
+                Button("Save or share source code") { showsSource = true }
+            } else {
+                Button("Download source code") {
+                    if let source = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-beta.12479/Polyform-Slicer-iOS-1.1.4-124.79-source.tar.gz") {
+                        openURL(source)
+                    }
                 }
             }
             Button("View license") {
@@ -57,6 +116,28 @@ private struct StudioAboutNotice: ViewModifier {
             Includes Bambu Studio, based on PrusaSlicer and Slic3r.
             You may share and modify this software under GNU AGPL v3. No warranty.
             """)
+        }
+        .sheet(isPresented: $showsSource) {
+            if let bundledSource {
+                NavigationStack {
+                    VStack(spacing: 16) {
+                        Text(StudioBuildInfo.label)
+                        ShareLink(item: bundledSource) {
+                            Label("Save or share source code", systemImage: "square.and.arrow.up")
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding()
+                    .navigationTitle("Source code")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showsSource = false }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
         }
     }
 }
@@ -77,9 +158,7 @@ struct StudioAppSettings: View {
     let close: () -> Void
     /// Set by the caller to open straight on the backup page; cleared once used.
     var startOnBackup: Binding<Bool> = .constant(false)
-    var startOnConnection: Binding<Bool> = .constant(false)
-    @State private var showsConnection = false
-    @State private var firstSetupShortcut = false
+    let openPrinters: () -> Void
     @State private var showsBackup = false
     @AppStorage(StudioAppearance.storageKey) private var appearance = StudioAppearance.dark.rawValue
     @AppStorage(StudioDeviceLayoutPreference.key) private var newDeviceScreen = StudioDeviceLayoutPreference.defaultIsNew
@@ -118,15 +197,12 @@ struct StudioAppSettings: View {
                     }
                 } header: { StudioFormHeader("Appearance") }
                 Section {
-                    Button {
-                        firstSetupShortcut = false
-                        showsConnection = true
-                    } label: {
+                    Button(action: openPrinters) {
                         HStack {
                             Label {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Connection").foregroundStyle(StudioColor.textPrimary)
-                                    Text(device.endpoint?.displayName ?? "Set up your printer")
+                                    Text("Printers").foregroundStyle(StudioColor.textPrimary)
+                                    Text(device.endpoint?.displayName ?? "Add printer")
                                         .font(.subheadline).foregroundStyle(StudioColor.textSecondary)
                                 }
                             } icon: { Image(systemName: "printer") }
@@ -135,10 +211,8 @@ struct StudioAppSettings: View {
                                 .foregroundStyle(StudioColor.textTertiary).accessibilityHidden(true)
                         }
                     }
+                    .accessibilityHint("Choose a printer, manage its connection or see automatic project settings.")
                     .accessibilityIdentifier("app.settings.connection")
-                    if let fleet, fleet.firstController != nil, fleet.homeController != nil {
-                        StudioPrinterSettingsRows(fleet: fleet, close: close, excluding: device)
-                    }
                     StudioCompanionDownloadLink()
                 } header: { StudioFormHeader("Printers") }
                 Section {
@@ -162,7 +236,6 @@ struct StudioAppSettings: View {
                     } label: { Label("Projects & storage", systemImage: "externaldrive") }
                         .accessibilityIdentifier("backup.settings.link")
                 } header: { StudioFormHeader("Projects") }
-                StudioUsageSettingsSection()
                 StudioUsageSharingSection()
                 StudioFeedbackSection(printerCode: device.statusIsFresh ? device.snapshot?.printError : nil)
                 Section {
@@ -174,22 +247,6 @@ struct StudioAppSettings: View {
             .accessibilityIdentifier("app.settings.form")
             .studioFormRow().studioFormSheet()
             .studioSupportURLFixture("support.testURL")
-            .navigationDestination(isPresented: $showsConnection) {
-                StudioConnectionPage(device: device, controller: controller, hasFirstSetupDismissal: firstSetupShortcut)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button(firstSetupShortcut ? "Not now" : "Done") { fleet?.settle(); close() }
-                                .accessibilityIdentifier(firstSetupShortcut ? "setup.close" : "connection.page.done")
-                        }
-                    }
-            }
-            .onChange(of: startOnConnection.wrappedValue, initial: true) { _, requested in
-                if requested {
-                    startOnConnection.wrappedValue = false
-                    firstSetupShortcut = device.endpoint == nil && controller.configuration == nil
-                    showsConnection = true
-                }
-            }
             .navigationDestination(isPresented: $showsBackup) { backupPage }
             .onAppear { if startOnBackup.wrappedValue { startOnBackup.wrappedValue = false; showsBackup = true } }
             .navigationTitle("App Settings")
@@ -323,7 +380,7 @@ struct StudioPrinterSettingsRows: View {
                 NavigationLink {
                     StudioConnectionPage(device: member.store, controller: controller).toolbar { done }
                 } label: {
-                    row(member.store.endpoint?.displayName ?? "Set up your printer",
+                    row(member.store.endpoint?.displayName ?? "Add printer",
                         detail: member.store.endpoint == nil ? "Connection"
                             : StudioPrinterFleet.status(phase: member.store.phase, snapshot: member.store.snapshot), symbol: "printer")
                 }
@@ -333,7 +390,7 @@ struct StudioPrinterSettingsRows: View {
         if fleet.members.first?.store.endpoint != nil, fleet.canAdd, let home = fleet.homeController {
             Button {
                 if let member = fleet.add() { adding = member.id }
-            } label: { row("Add printer…", detail: "Another printer on this Wi-Fi", symbol: "plus") }
+            } label: { row("Add printer", detail: "Another printer on this network", symbol: "plus") }
             .foregroundStyle(StudioColor.textPrimary)
             .accessibilityIdentifier("app.settings.printers.add")
             .navigationDestination(isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil; fleet.settle() } })) {

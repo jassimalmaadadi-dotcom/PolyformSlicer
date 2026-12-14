@@ -7,6 +7,7 @@ import UIKit
 
 @MainActor protocol StudioControllerAPI: AnyObject {
     var hasActiveRequests: Bool { get }
+    func printerClient(for scope: StudioPrinterScope) -> (any StudioControllerAPI)?
     /// The transport bound to this client, independent of the saved pairing.
     var printSubmissionRoute: StudioUsageSharing.Route { get }
     /// True when this client reaches the Mac through a v3 pairing, whose gateway
@@ -66,6 +67,7 @@ import UIKit
 }
 
 extension StudioControllerAPI {
+    func printerClient(for scope: StudioPrinterScope) -> (any StudioControllerAPI)? { nil }
     var usesProtectedRemotePairing: Bool { false }
     var printSubmissionRoute: StudioUsageSharing.Route { .unknown }
     func invalidate(afterCamera cleanup: Task<Void, Never>?) { invalidate() }
@@ -169,6 +171,164 @@ struct StudioMobilePresence: Sendable {
         default: return nil
         }
     }()
+}
+
+/// A printer view shares the paired transport and installation. It never
+/// owns a token, reconnects, opens a relay, or changes the primary selection.
+struct StudioPrinterScope: Equatable, Sendable {
+    let digest: String
+    let controller: UUID
+    let session: UUID
+    let installation: UUID
+    let device: StudioMobilePresence.DeviceClass
+    let mobileSession: UUID
+
+    init?(digest: String, controller: UUID, session: UUID, installation: UUID, presence: StudioMobilePresence) {
+        guard StudioControllerReviewValidation.digest(digest) else { return nil }
+        self.digest = digest; self.controller = controller; self.session = session
+        self.installation = installation; self.device = presence.device; self.mobileSession = presence.session
+    }
+
+    /// No command, camera, pairing, artifact or generic proxy endpoint can
+    /// be rebound to another printer. All IDs have canonical wire spelling.
+    func path(_ resource: String) throws -> String {
+        let components = resource.split(separator: "/", omittingEmptySubsequences: false)
+        let base: String, suffixes: Set<String>
+        if resource == "v1/status" || resource == "v1/lan-prints/nozzle-mapping" {
+            return "v1/printers/" + digest + "/" + resource.dropFirst(3)
+        } else if components.starts(with: ["v1", "lan-prints"]) {
+            base = "v1/lan-prints"; suffixes = ["void", "acknowledge"]
+        } else if components.starts(with: ["v1", "printer-storage", "operations"]) {
+            base = "v1/printer-storage/operations"; suffixes = ["void", "acknowledge", "content"]
+        } else { throw StudioControllerError.invalidIntent }
+        let tail = components.dropFirst(base.split(separator: "/").count)
+        if let id = tail.first {
+            guard UUID(uuidString: String(id))?.uuidString.lowercased() == String(id),
+                  tail.count == 1 || (tail.count == 2 && suffixes.contains(String(tail.last!)))
+            else { throw StudioControllerError.invalidIntent }
+        }
+        return "v1/printers/" + digest + "/" + resource.dropFirst(3)
+    }
+
+    /// A revoked scope also returns 404. Only a marked reply from this
+    /// namespace can mean its ledger has no record of the operation.
+    func verifyGET(_ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else { throw StudioControllerError.invalidResponse }
+        if [200, 404].contains(http.statusCode), http.value(forHTTPHeaderField: "X-Polyform-Printer-Scope") != digest {
+            throw StudioControllerError.unavailable
+        }
+    }
+
+    func matches(_ report: StudioControllerStatus) -> Bool {
+        guard report.api_version == 1, report.controller_id == controller, report.session_id == session,
+              report.lan_print == nil || report.lan_print?.printer_serial_sha256 == digest,
+              report.printer_storage == nil || report.printer_storage?.printer_serial_sha256 == digest else { return false }
+        if report.printer == nil {
+            // A printer going offline must not hide a previously recorded
+            // operation. Only ledger recovery can use this weaker status.
+            return report.lan_print?.printer_serial_sha256 == digest &&
+                report.printer_model_evidence == nil && report.printer_model_subscription == nil
+        }
+        guard let identity = report.printer?.identity, identity.isValid, identity.source == "lan_authenticated_mqtt",
+              identity.serial_sha256 == digest,
+              let subscription = report.printer_model_subscription, subscription.printer_serial_sha256 == digest else { return false }
+        if let evidence = report.printer_model_evidence {
+            guard evidence.printer_serial_sha256 == digest, evidence.session_id == subscription.session_id else { return false }
+        }
+        return true
+    }
+}
+
+/// Only the additional printer's status, LAN print ledger and storage
+/// operations are addressable. Artifacts retain the shared transfer budget.
+@MainActor private final class StudioScopedPrinterClient: StudioControllerAPI {
+    private weak var owner: StudioControllerClient?
+    private let scope: StudioPrinterScope
+    private var checkedUntil: ContinuousClock.Instant?
+    private var hasPrinter = false
+    init(owner: StudioControllerClient, scope: StudioPrinterScope) { self.owner = owner; self.scope = scope }
+
+    var printSubmissionRoute: StudioUsageSharing.Route { owner?.printSubmissionRoute ?? .unknown }
+    var usesProtectedRemotePairing: Bool { owner?.usesProtectedRemotePairing == true }
+    var hasActiveRequests: Bool { owner?.hasActiveRequests == true }
+    func invalidate() { owner = nil; checkedUntil = nil }
+
+    func status() async throws -> StudioControllerStatus {
+        guard let owner else { throw StudioControllerError.unavailable }
+        do {
+            let report = try await owner.status(scope: scope)
+            guard self.owner === owner, !Task.isCancelled, scope.matches(report) else { throw StudioControllerError.invalidResponse }
+            hasPrinter = report.printer != nil
+            checkedUntil = .now + .seconds(15)
+            return report
+        } catch {
+            checkedUntil = nil
+            throw error
+        }
+    }
+    private func checked(recovery: Bool = false) throws -> StudioControllerClient {
+        guard let owner, !Task.isCancelled, recovery || hasPrinter, let checkedUntil, ContinuousClock.now < checkedUntil else {
+            throw StudioControllerError.staleStatus
+        }
+        return owner
+    }
+    func upload(file: URL, id: UUID, sha256: String, byteCount: Int64) async throws -> StudioControllerArtifact {
+        try await checked().upload(file: file, id: id, sha256: sha256, byteCount: byteCount)
+    }
+    func uploadForStorage(file: URL, id: UUID, sha256: String, byteCount: Int64,
+                          progress: @escaping @Sendable (Int64) -> Void) async throws -> StudioControllerArtifact {
+        try await checked().uploadForStorage(file: file, id: id, sha256: sha256, byteCount: byteCount, progress: progress)
+    }
+    func submitLanPrint(_ submission: StudioLanPrintSubmission) async throws -> StudioLanPrintReceipt {
+        guard submission.controllerID == scope.controller, submission.sessionID == scope.session,
+              (submission.feedReview?.printer_serial_sha256 ?? submission.rackReview?.binding.deviceKey) == scope.digest
+        else { throw StudioLanPrintFailure.notSent }
+        return try await checked().submitLanPrint(submission, scope: scope)
+    }
+    func lanPrint(id: UUID) async throws -> StudioLanPrintJob { try await checked(recovery: true).lanPrint(id: id, scope: scope) }
+    func voidLanPrint(id: UUID) async throws -> StudioLanPrintVoidOutcome { try await checked().voidLanPrint(id: id, scope: scope) }
+    func acknowledgeLanPrint(id: UUID) async throws -> StudioLanPrintJob { try await checked().acknowledgeLanPrint(id: id, scope: scope) }
+    func lanNozzleMapping(requestID: UUID, body: [String: Any]) async throws -> StudioLanNozzleMapping {
+        try await checked().lanNozzleMapping(requestID: requestID, body: body, scope: scope)
+    }
+    private func matches(_ identity: StudioFileTransferIdentity) -> Bool {
+        identity.printerSHA256 == scope.digest && identity.controllerID == scope.controller && identity.sessionID == scope.session
+    }
+    func submitStorageOperation(_ request: StudioRemoteStorageRequest) async throws -> StudioRemoteStorageOperation {
+        guard matches(request.identity) else { throw StudioRemoteStorageError.stale }
+        return try await checked().submitStorageOperation(request, scope: scope)
+    }
+    func storageOperation(id: UUID) async throws -> StudioRemoteStorageOperation {
+        let operation = try await checked(recovery: true).storageOperation(id: id, scope: scope)
+        guard operation.controller_id == scope.controller, operation.printer_serial_sha256 == scope.digest else {
+            throw StudioControllerError.invalidResponse
+        }
+        return operation
+    }
+    func settleStorageOperation(id: UUID, identity: StudioFileTransferIdentity, acknowledge: Bool) async throws -> StudioRemoteStorageOperation? {
+        guard matches(identity) else { throw StudioRemoteStorageError.stale }
+        return try await checked().settleStorageOperation(id: id, identity: identity, acknowledge: acknowledge, scope: scope)
+    }
+    func storageContent(id: UUID, expected: StudioRemoteStorageOperation.File, to destination: URL,
+                        progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
+        try await checked().content(id: id, expected: expected, to: destination, resumeDirectory: nil, scope: scope, progress: progress)
+    }
+    func storageContentResuming(id: UUID, expected: StudioRemoteStorageOperation.File, to destination: URL, resumeDirectory: URL,
+                                progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
+        try await checked().content(id: id, expected: expected, to: destination, resumeDirectory: resumeDirectory, scope: scope, progress: progress)
+    }
+
+    func health() async throws -> StudioControllerHealth { throw StudioControllerError.incompatibleAPI }
+    func submit(_ request: StudioControllerRequest) async throws -> StudioControllerJob { throw StudioControllerError.incompatibleAPI }
+    func job(id: UUID) async throws -> StudioControllerJob { throw StudioControllerError.incompatibleAPI }
+    func reconcilePreparation(id: UUID, controllerID: UUID, sessionID: UUID, printerID: String) async throws -> StudioControllerJob {
+        throw StudioControllerError.incompatibleAPI
+    }
+    func printReviewContract() async throws -> StudioControllerPrintReviewContract { throw StudioControllerError.incompatibleAPI }
+    func createPrintReview(_ intent: StudioControllerPrintReviewIntent) async throws -> StudioControllerPrintReview { throw StudioControllerError.incompatibleAPI }
+    func refreshApprovedPrintReview(_ intent: StudioControllerPrintReviewIntent, approved: StudioControllerPrintReviewReference,
+                                    clientInstanceID: UUID) async throws -> StudioControllerPrintReviewRefresh { throw StudioControllerError.incompatibleAPI }
+    func printReview(id: UUID) async throws -> StudioControllerPrintReview { throw StudioControllerError.incompatibleAPI }
 }
 
 /// Separate control/upload sessions per trusted endpoint. No redirects, cookies, shared credential
@@ -297,6 +457,20 @@ struct StudioMobilePresence: Sendable {
     }
     deinit { videoStreams.values.forEach { $0.cancel() }; session.invalidateAndCancel(); uploadSession.invalidateAndCancel(); cameraCleanupSession.invalidateAndCancel(); remoteBridge?.cancel() }
 
+    func printerClient(for scope: StudioPrinterScope) -> (any StudioControllerAPI)? {
+        guard !invalidated else { return nil }
+        return StudioScopedPrinterClient(owner: self, scope: scope)
+    }
+
+    private func printerRequest(_ resource: String, method: String = "GET", scope: StudioPrinterScope?) throws -> URLRequest {
+        guard let scope else { return request(resource, method: method) }
+        var scoped = request(try scope.path(resource), method: method)
+        scoped.setValue(scope.device.rawValue, forHTTPHeaderField: "X-Polyform-Device-Class")
+        scoped.setValue(scope.installation.uuidString.lowercased(), forHTTPHeaderField: "X-Polyform-Installation-ID")
+        scoped.setValue(scope.mobileSession.uuidString.lowercased(), forHTTPHeaderField: "X-Polyform-Mobile-Session")
+        return scoped
+    }
+
     private func request(_ path: String, method: String = "GET") -> URLRequest {
         Self.recordIsolatedTransportEvent("request", path: path, method: method)
         var request = URLRequest(url: configuration.baseURL.appendingPathComponent(path))
@@ -378,13 +552,13 @@ struct StudioMobilePresence: Sendable {
         }
         #endif
     }
-    private func get<T: Decodable>(_ type: T.Type, path: String) async throws -> T {
+    private func get<T: Decodable>(_ type: T.Type, path: String, scope: StudioPrinterScope? = nil) async throws -> T {
         guard !invalidated else { throw CancellationError() }
         activeRequests += 1; defer { activeRequests -= 1 }
         // A dead health/status request must not hold the foreground supervisor
         // for the upload resource timeout. Cancellation terminates this GET;
         // physical command and upload timeout semantics remain unchanged.
-        var r = request(path); r.timeoutInterval = readTimeout
+        var r = try printerRequest(path, scope: scope); r.timeoutInterval = readTimeout
         let session = session, timeout = readTimeout, readRequest = r
         let waitForReadDeadline = waitForReadDeadline
         let received = try await withThrowingTaskGroup(of: ReadResponse.self) { group in
@@ -405,6 +579,7 @@ struct StudioMobilePresence: Sendable {
         // URLProtocol fixtures do not invoke TLS delegates. Any response also
         // closes the pre-auth gate before semantic/authentication validation.
         peerVerification.record(accepted: true)
+        try scope?.verifyGET(received.response)
         return try decode(type, data: received.data, response: received.response, accepted: [200])
     }
     func health() async throws -> StudioControllerHealth {
@@ -419,7 +594,10 @@ struct StudioMobilePresence: Sendable {
         }
     }
     func status() async throws -> StudioControllerStatus {
-        let value = try await get(StudioControllerStatus.self, path: "v1/status")
+        try await status(scope: nil)
+    }
+    fileprivate func status(scope: StudioPrinterScope?) async throws -> StudioControllerStatus {
+        let value = try await get(StudioControllerStatus.self, path: "v1/status", scope: scope)
         guard value.api_version == 1 else { throw StudioControllerError.incompatibleAPI }
         guard value.printer?.identity == nil || value.printer?.identity?.isValid == true else { throw StudioControllerError.invalidResponse }
         return value
@@ -756,23 +934,33 @@ struct StudioMobilePresence: Sendable {
         let operation: StudioRemoteStorageOperation?
     }
     func submitStorageOperation(_ value: StudioRemoteStorageRequest) async throws -> StudioRemoteStorageOperation {
-        let r = try postJSON("v1/printer-storage/operations", value.body())
+        try await submitStorageOperation(value, scope: nil)
+    }
+    fileprivate func submitStorageOperation(_ value: StudioRemoteStorageRequest, scope: StudioPrinterScope?) async throws -> StudioRemoteStorageOperation {
+        let r = try postJSON("v1/printer-storage/operations", value.body(), scope: scope)
         let response = try await boundedCameraRead(r, maximum: 262_144)
         let operation = try storageDecode(StorageEnvelope.self, response, accepted: [200, 201]).operation
         guard operation.matches(id: value.id, identity: value.identity, kind: value.kind) else { throw StudioControllerError.invalidResponse }
         return operation
     }
     func storageOperation(id: UUID) async throws -> StudioRemoteStorageOperation {
-        let response = try await boundedCameraRead(request(Self.storagePath(id)), maximum: 262_144)
+        try await storageOperation(id: id, scope: nil)
+    }
+    fileprivate func storageOperation(id: UUID, scope: StudioPrinterScope?) async throws -> StudioRemoteStorageOperation {
+        let response = try await boundedCameraRead(printerRequest(Self.storagePath(id), scope: scope), maximum: 262_144)
+        try scope?.verifyGET(response.response)
         let operation = try storageDecode(StorageEnvelope.self, response, accepted: [200]).operation
         guard operation.operation_id == id else { throw StudioControllerError.invalidResponse }
         return operation
     }
     func settleStorageOperation(id: UUID, identity: StudioFileTransferIdentity, acknowledge: Bool) async throws -> StudioRemoteStorageOperation? {
+        try await settleStorageOperation(id: id, identity: identity, acknowledge: acknowledge, scope: nil)
+    }
+    fileprivate func settleStorageOperation(id: UUID, identity: StudioFileTransferIdentity, acknowledge: Bool, scope: StudioPrinterScope?) async throws -> StudioRemoteStorageOperation? {
         guard let controller = identity.controllerID, StudioControllerReviewValidation.digest(identity.printerSHA256) else { throw StudioControllerError.invalidIntent }
         let body: [String: Any] = ["controller_id": controller.uuidString.lowercased(), "session_id": identity.sessionID.uuidString.lowercased(),
                                   "printer_serial_sha256": identity.printerSHA256]
-        let r = try postJSON(Self.storagePath(id) + (acknowledge ? "/acknowledge" : "/void"), body)
+        let r = try postJSON(Self.storagePath(id) + (acknowledge ? "/acknowledge" : "/void"), body, scope: scope)
         let response = try await boundedCameraRead(r, maximum: 262_144)
         if acknowledge {
             let operation = try storageDecode(StorageEnvelope.self, response, accepted: [200]).operation
@@ -805,11 +993,11 @@ struct StudioMobilePresence: Sendable {
                                progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
         try await content(id: id, expected: expected, to: destination, resumeDirectory: resumeDirectory, progress: progress)
     }
-    private func content(id: UUID, expected: StudioRemoteStorageOperation.File, to destination: URL, resumeDirectory: URL?,
-                         progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
+    fileprivate func content(id: UUID, expected: StudioRemoteStorageOperation.File, to destination: URL, resumeDirectory: URL?,
+                         scope: StudioPrinterScope? = nil, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
         activeRequests += 1; defer { activeRequests -= 1 }
         guard expected.valid, destination.isFileURL, !FileManager.default.fileExists(atPath: destination.path) else { throw StudioControllerError.invalidIntent }
-        var r = request(Self.storagePath(id) + "/content")
+        var r = try printerRequest(Self.storagePath(id) + "/content", scope: scope)
         r.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
         // System container parents can use /var aliases. Resolve the parent,
         // but never follow an existing destination (including dangling links).
@@ -1013,8 +1201,8 @@ struct StudioMobilePresence: Sendable {
     }
     private struct BridgeJobEnvelope: Decodable { let job: StudioBridgePrintJob }
     private struct BridgeMappingEnvelope: Decodable { let mapping: StudioBridgeNozzleMappingResult }
-    private func postJSON(_ path: String, _ body: [String: Any]?) throws -> URLRequest {
-        var r = request(path, method: "POST")
+    private func postJSON(_ path: String, _ body: [String: Any]?, scope: StudioPrinterScope? = nil) throws -> URLRequest {
+        var r = try printerRequest(path, method: "POST", scope: scope)
         let data = try body.map { try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) } ?? Data()
         guard data.count <= 65_536 else { throw StudioControllerError.invalidIntent }
         r.httpBody = data
@@ -1307,8 +1495,11 @@ extension StudioControllerClient {
     /// first. A lost, late or unreadable answer is thrown as is (unknown
     /// outcome); nothing here retries or replays it.
     func submitLanPrint(_ submission: StudioLanPrintSubmission) async throws -> StudioLanPrintReceipt {
+        try await submitLanPrint(submission, scope: nil)
+    }
+    fileprivate func submitLanPrint(_ submission: StudioLanPrintSubmission, scope: StudioPrinterScope?) async throws -> StudioLanPrintReceipt {
         let r: URLRequest
-        do { r = try postJSON("v1/lan-prints", submission.body()) } catch { throw StudioLanPrintFailure.notSent }
+        do { r = try postJSON("v1/lan-prints", submission.body(), scope: scope) } catch { throw StudioLanPrintFailure.notSent }
         let (data, response) = try await trackedData(for: r)
         let reply = try lanPrintDecode(LanSubmitEnvelope.self, data: data, response: response, accepted: [200, 201, 202])
         guard reply.job.job_id == submission.jobID else { throw StudioControllerError.invalidResponse }
@@ -1318,7 +1509,10 @@ extension StudioControllerClient {
 
     /// Read-only. 404 is `StudioControllerError.notFound`: the Mac has no row.
     func lanPrint(id: UUID) async throws -> StudioLanPrintJob {
-        let job = try await get(LanJobEnvelope.self, path: Self.lanPath(id)).job
+        try await lanPrint(id: id, scope: nil)
+    }
+    fileprivate func lanPrint(id: UUID, scope: StudioPrinterScope?) async throws -> StudioLanPrintJob {
+        let job = try await get(LanJobEnvelope.self, path: Self.lanPath(id), scope: scope).job
         guard job.job_id == id else { throw StudioControllerError.invalidResponse }
         return job
     }
@@ -1326,7 +1520,10 @@ extension StudioControllerClient {
     /// Tombstone for a job whose POST answer was lost and the Mac has no row
     /// for. Only an explicit `voided: true` (and no job) clears it.
     func voidLanPrint(id: UUID) async throws -> StudioLanPrintVoidOutcome {
-        let (data, response) = try await trackedData(for: try postJSON(Self.lanPath(id, "/void"), nil))
+        try await voidLanPrint(id: id, scope: nil)
+    }
+    fileprivate func voidLanPrint(id: UUID, scope: StudioPrinterScope?) async throws -> StudioLanPrintVoidOutcome {
+        let (data, response) = try await trackedData(for: try postJSON(Self.lanPath(id, "/void"), nil, scope: scope))
         let reply = try lanPrintDecode(LanVoidEnvelope.self, data: data, response: response, accepted: [200])
         if let job = reply.job {
             guard job.job_id == id else { throw StudioControllerError.invalidResponse }
@@ -1338,7 +1535,10 @@ extension StudioControllerClient {
 
     /// The owner checked the printer. Only sets the Mac's flag; never replays.
     func acknowledgeLanPrint(id: UUID) async throws -> StudioLanPrintJob {
-        let (data, response) = try await trackedData(for: try postJSON(Self.lanPath(id, "/acknowledge"), ["checked": true]))
+        try await acknowledgeLanPrint(id: id, scope: nil)
+    }
+    fileprivate func acknowledgeLanPrint(id: UUID, scope: StudioPrinterScope?) async throws -> StudioLanPrintJob {
+        let (data, response) = try await trackedData(for: try postJSON(Self.lanPath(id, "/acknowledge"), ["checked": true], scope: scope))
         let job = try lanPrintDecode(LanJobEnvelope.self, data: data, response: response, accepted: [200]).job
         guard job.job_id == id else { throw StudioControllerError.invalidResponse }
         return job
@@ -1347,7 +1547,10 @@ extension StudioControllerClient {
     /// The read-only hotend query (`get_auto_nozzle_mapping`), asked by the
     /// Mac on its own LAN session. `body` is the query without `command`.
     func lanNozzleMapping(requestID: UUID, body: [String: Any]) async throws -> StudioLanNozzleMapping {
-        var r = try postJSON("v1/lan-prints/nozzle-mapping", ["request_id": requestID.uuidString.lowercased(), "body": body])
+        try await lanNozzleMapping(requestID: requestID, body: body, scope: nil)
+    }
+    fileprivate func lanNozzleMapping(requestID: UUID, body: [String: Any], scope: StudioPrinterScope?) async throws -> StudioLanNozzleMapping {
+        var r = try postJSON("v1/lan-prints/nozzle-mapping", ["request_id": requestID.uuidString.lowercased(), "body": body], scope: scope)
         r.timeoutInterval = 30
         let (data, response) = try await trackedData(for: r)
         let value = try lanPrintDecode(LanMappingEnvelope.self, data: data, response: response, accepted: [200]).mapping

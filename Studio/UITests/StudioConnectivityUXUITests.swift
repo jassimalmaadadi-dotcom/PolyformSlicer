@@ -112,7 +112,7 @@ import XCTest
         stop("pairing-light-manual", app)
         app.buttons["setup.automatic"].tap()
         XCTAssertTrue(searching.waitForExistence(timeout: 10))
-        app.buttons["connection.page.done"].tap()
+        app.buttons["setup.close"].tap()
         XCTAssertTrue(app.buttons["app.settings.connection"].waitForNonExistence(timeout: 10))
     }
 
@@ -145,11 +145,11 @@ import XCTest
         XCTAssertFalse(app.textFields["device.host"].exists)
         XCTAssertFalse(app.buttons["remote.check"].exists)
         XCTAssertFalse(app.staticTexts["Not set up on the Mac"].exists)
-        // First the two boxes (owner, 14 Nov 2026). At home and away sets up the printer first
-        // (design I-2: tap it, type its code), then picks the only Mac on the network for the
-        // owner, so its code can go in at once.
-        // Manual entry is available before selecting a connection.
-        app.buttons["connection.manualFallback"].tap()
+        XCTAssertTrue(app.buttons["setup.find.printer.0003"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["setup.usb"].exists)
+        // Manual entry remains available before selecting a connection.
+        let manual = app.buttons["connection.manualFallback"]
+        reveal(manual); manual.tap()
         XCTAssertTrue(app.textFields["device.host"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["device.connect"].isEnabled)
         XCTAssertFalse(app.textFields["device.name"].exists)
@@ -292,7 +292,9 @@ import XCTest
         emptyConnect.tap()
         let close = app.buttons["setup.close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10))
-        app.buttons["connection.manualFallback"].tap()
+        let manual = app.buttons["connection.manualFallback"]
+        for _ in 0..<10 where !manual.isHittable { app.scrollViews["connection.scroll"].swipeUp(velocity: .slow) }
+        XCTAssertTrue(manual.isHittable); manual.tap()
 
         let host = app.textFields["device.host"]
         let code = app.secureTextFields["device.access-code"]

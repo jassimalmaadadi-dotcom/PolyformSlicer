@@ -184,6 +184,47 @@ struct StudioPrinterJobReport: Equatable, Sendable {
         return raw
     }
     subscript(_ field: Field) -> String? { values[field] }
+
+    /// Stop alone accepts a canonical integer task ID or a zero placeholder
+    /// paired with the other positive numeric ID. Inspect the original
+    /// tokens before the ordinary job parser's numeric normalization. Never
+    /// fill a field from the merged snapshot, a name or an earlier packet.
+    func forStop(_ raw: [String: PrinterJSON]) -> Self? {
+        guard raw["command"]?.text == "push_status", raw["result"] == nil else { return nil }
+        var fields = presentFields, normalized = values
+        if fields.contains(.jobID) {
+            guard let text = raw["job_id"]?.integerTokenText, let id = Int64(text),
+                  id >= 0, String(id) == text, self[.jobID] == text else { return nil }
+            if id == 0 {
+                // H2C local jobs can report job_id and subtask_id as "0"
+                // while the printer assigns a real decimal task_id.
+                guard let task = raw["task_id"]?.integerTokenText, let number = Int64(task),
+                      number > 0, String(number) == task else { return nil }
+                fields.remove(.jobID)
+                normalized[.jobID] = nil
+            }
+        }
+        if fields.contains(.taskID) {
+            guard let text = raw["task_id"]?.integerTokenText else { return nil }
+            if text == "0" {
+                guard fields.contains(.jobID) else { return nil }
+                fields.remove(.taskID)
+                normalized[.taskID] = nil
+            } else if let id = Int64(text) {
+                guard id > 0, String(id) == text else { return nil }
+                normalized[.taskID] = text
+            } else {
+                // Existing opaque task strings remain valid. Reject numeric
+                // overflow, decimal/exponent spellings and unknown sentinels.
+                guard self[.taskID] == text, Double(text) == nil,
+                      !["unknown", "null", "none", "n/a"].contains(text.lowercased()) else { return nil }
+            }
+        }
+        // A partial zero must never erase a conflicting earlier positive ID
+        // and leave that earlier confirmation valid. Require a new binding.
+        if fields != presentFields && (self[.gcodeFile] == nil || self[.state] == nil) { return nil }
+        return .init(messageKind: messageKind, presentFields: fields, values: normalized)
+    }
 }
 
 /// A recent, identified task from one authenticated monitor message. This is

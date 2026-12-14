@@ -2,9 +2,10 @@ import CryptoKit
 import Foundation
 import SwiftUI
 
-/// An independent opt-in. Never reads the legacy diagnostics window or a printer
+/// The only usage opt-in. Never reads the legacy diagnostics window or a printer
 /// log. A report is a cumulative UTC day, so a lost acknowledgement is harmless.
 @MainActor final class StudioUsageSharing: ObservableObject {
+    enum Platform: String, Sendable { case iPad = "ipad", iPhone = "iphone" }
     enum Event: String, Codable, Sendable {
         case sliceAttempt, sliceSuccess, usbExport, printStarted, printFailed, printUnconfirmed
         case pairAttempt, pairSuccess, pairFailure, reconnectAttempt, reconnectSuccess, reconnectFailure
@@ -52,12 +53,14 @@ import SwiftUI
         #endif
         return StudioUsageSharing(directory: directory, endpoint: endpoint,
             platform: UIDevice.current.userInterfaceIdiom == .phone ? .iPhone : .iPad,
-            version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0", build: build)
+            version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0",
+            build: build, preferences: .application)
     }()
 
     private let directory: URL
     private let endpoint: URL?
-    private let platform: StudioUsageWindow.Platform
+    private let platform: Platform
+    private let preferences: StudioUsagePreferences?
     private let version: String
     // Build number is local only. Never use it to expire or reset accepted consent.
     private let release: String
@@ -74,14 +77,16 @@ import SwiftUI
     private var decision: URL { directory.appendingPathComponent("invitation-answered-v1") }
     @Published private(set) var issue: String?
     @Published private(set) var hasSent = false
+    @Published private(set) var legacyRemovalPending = false
+    @Published private(set) var removalPending = false
     var available: Bool { endpoint != nil }
     var queuedDays: Int { window?.pending.count ?? 0 }
     private var file: URL { directory.appendingPathComponent("counts.json") }
     private var consent: URL { directory.appendingPathComponent("sharing-enabled-v1") }
     private static func day(_ time: Date) -> Int { Int(floor(time.timeIntervalSince1970 / 86_400)) }
 
-    init(directory: URL, endpoint: URL?, platform: StudioUsageWindow.Platform, version: String, build: String = "0",
-         now: @escaping () -> Date = Date.init,
+    init(directory: URL, endpoint: URL?, platform: Platform, version: String, build: String = "0",
+         preferences: StudioUsagePreferences? = nil, now: @escaping () -> Date = Date.init,
          send: @escaping Send = { try await UsageTransport.send(to: $0, body: $1) }) {
         self.directory = directory
         self.endpoint = endpoint
@@ -90,17 +95,32 @@ import SwiftUI
         self.release = version + "/" + build
         self.clock = now
         self.send = send
-        if available, let saved = try? String(contentsOf: decision, encoding: .utf8) {
-            answered = saved == "chosen" || saved == "later:" + release
+        self.preferences = preferences
+        eraseLegacyUsage()
+        if preferences?.revocationPending == true {
+            removalPending = true
+            setEnabled(false)
+            return
         }
-        if available, let marker = try? Data(contentsOf: consent), marker == Data([1]),
+        guard available else { return }
+        let choice = try? String(contentsOf: decision, encoding: .utf8)
+        answered = choice == "chosen" || choice == "later:" + release
+        if choice == "chosen", let marker = try? Data(contentsOf: consent), marker == Data([1]),
            let data = try? Data(contentsOf: file), data.count <= 160_000,
            let saved = try? JSONDecoder().decode(Window.self, from: data),
            saved.started <= now(), saved.rows.count <= 7, saved.seen.count <= 1024,
            saved.rows.allSatisfy({ $0.platform == platform.rawValue }) {
             window = saved
             enabled = true
-            answered = true
+        }
+    }
+
+    func eraseLegacyUsage() {
+        do {
+            try preferences?.eraseLegacyUsage()
+            legacyRemovalPending = false
+        } catch {
+            legacyRemovalPending = true
         }
     }
 
@@ -118,7 +138,8 @@ import SwiftUI
     }
 
     func decline() {
-        guard !enabled else { return }
+        // Canceling a later Settings confirmation must not undo a durable Off.
+        guard !enabled, !answered else { return }
         do { try rememberChoice(later: true) }
         catch {
             answered = true
@@ -126,10 +147,10 @@ import SwiftUI
         }
     }
 
-    /// File I/O is synchronous only on explicit changes in Settings. The marker
-    /// is separate so a stale queue cannot reactivate sharing after revocation.
+    /// Serialize removal with the writer so a delayed save cannot restore
+    /// revoked data. Only a new, explicit choice creates the consent marker.
     func setEnabled(_ value: Bool) {
-        guard value != enabled || (!value && issue != nil) else { return }
+        guard !value || available, value != enabled || (!value && removalPending) else { return }
         generation = UUID()
         delivery?.cancel()
         delivery = nil
@@ -140,14 +161,18 @@ import SwiftUI
         hasSent = false
         issue = nil
         delay = 0
-        let files = FileManager.default
+        if !value {
+            preferences?.revocationPending = true
+            answered = true
+        }
         do {
             try io.sync {
-                if files.fileExists(atPath: consent.path) { try files.removeItem(at: consent) }
-                if files.fileExists(atPath: file.path) { try files.removeItem(at: file) }
+                try StudioUsagePreferences.eraseFile(consent)
+                try StudioUsagePreferences.eraseFile(file)
             }
-            guard available else { return }
             try rememberChoice()
+            removalPending = false
+            preferences?.revocationPending = false
             guard value else { return }
             let start = clock()
             let fresh = Window(started: start, rotated: Self.day(start))
@@ -157,8 +182,12 @@ import SwiftUI
             enabled = true
             foreground()
         } catch {
-            try? files.removeItem(at: directory)
-            issue = "Sharing stopped. Check device storage and try again."
+            // Failure before saving a decision is still an answer this session.
+            // Leave sharing off and let the user retry in Settings.
+            answered = true
+            removalPending = true
+            preferences?.revocationPending = true
+            issue = "Sharing is off. Check device storage and try again."
         }
     }
 
@@ -315,15 +344,17 @@ struct StudioUsageSharingSection: View {
     @State private var confirm = false
 
     var body: some View {
-        if sharing.available {
+        if sharing.available || sharing.legacyRemovalPending || sharing.removalPending {
             Section {
-                Toggle("Share usage with Polyform", isOn: Binding(
-                    get: { sharing.enabled },
-                    set: { if $0 { confirm = true } else { sharing.setEnabled(false) } }
-                ))
-                .accessibilityIdentifier("app.settings.usage-sharing")
-                .sheet(isPresented: $confirm) {
-                    StudioUsageChoice(sharing: sharing) { confirm = false }
+                if sharing.available {
+                    Toggle("Share Analytics", isOn: Binding(
+                        get: { sharing.enabled },
+                        set: { if $0 { confirm = true } else { sharing.setEnabled(false) } }
+                    ))
+                    .accessibilityIdentifier("app.settings.usage-sharing")
+                    .sheet(isPresented: $confirm) {
+                        StudioUsageChoice(sharing: sharing) { confirm = false }
+                    }
                 }
                 if let message = sharing.issue {
                     Text(message).accessibilityIdentifier("app.settings.sharing-issue")
@@ -331,45 +362,110 @@ struct StudioUsageSharingSection: View {
                     Text(sharing.hasSent ? "Daily counts sent" : "Sharing is on")
                         .accessibilityIdentifier("app.settings.sharing-state")
                 }
+                if sharing.removalPending {
+                    Button("Retry deleting unsent counts") { sharing.setEnabled(false) }
+                        .accessibilityIdentifier("app.settings.sharing-retry-delete")
+                }
+                if sharing.legacyRemovalPending {
+                    Text("The old on-device usage record couldn’t be deleted. It won’t be shared.")
+                    Button("Retry deleting old record") { sharing.eraseLegacyUsage() }
+                        .accessibilityIdentifier("app.settings.legacy-retry-delete")
+                }
             } header: {
                 StudioFormHeader("Help improve Polyform Slicer")
             } footer: {
-                Text("Optional. Only new activity is shared. The service provider can see your network address. Switch off to stop sending and erase queued counts. Reports cover 30 UTC days. Cleanup can take longer and providers may retain backups.")
+                if sharing.available {
+                    Text("Share daily counts of app use, slicing, printing and errors. Your models and print files stay private. Turning this off deletes unsent counts.")
+                        .accessibilityIdentifier("app.settings.sharing-explanation")
+                }
             }
         }
     }
 }
 
-/// Only the Projects landing page and the phone's idle Printer tab may invite.
+/// One sheet owns the next safe pause. Sharing keeps its original landing
+/// screens and priority. Only the informational reminder can use Prepare.
 /// The actual view controller check also covers system pickers, popovers and
 /// setup sheets owned by descendants. Do not compete with protected work.
 struct StudioUsageInvitation: ViewModifier {
     let ready: Bool
-    let controller: StudioControllerStore
-    let additionalCheck: @MainActor () -> Bool
+    var allowsSharing = true
+    var reminderOnly = false
+    @ObservedObject var workingState = StudioWorkingState()
     @Environment(\.scenePhase) private var phase
     @Environment(\.studioPrinterFleet) private var fleet
     @ObservedObject private var sharing = StudioUsageSharing.shared
-    @State private var presented = false
+    @State private var presented: Prompt?
+    @State private var verifiedUpdate: StudioCompanionInvitation?
+    #if targetEnvironment(simulator)
+    @State private var installerResult: String?
+    #endif
 
-    private var eligible: Bool {
-        ready && phase == .active && sharing.available && !sharing.answered && !sharing.enabled
+    enum Prompt: Identifiable {
+        case sharing, reminder(StudioCompanionReminder)
+        var mode: Mode {
+            switch self {
+            case .sharing: return .sharing
+            case .reminder: return .companion
+            }
+        }
+        func canRemain(in active: Mode?) -> Bool {
+            if case .reminder = self, active == .prepare { return true }
+            return mode == active
+        }
+        var id: String {
+            switch self {
+            case .sharing: return "sharing"
+            case .reminder: return "companion-reminder"
+            }
+        }
     }
 
-    private var idle: Bool {
-        guard let fleet, additionalCheck(), !StudioPrintSendActivity.shared.isSending,
-              !controller.isBusy, controller.bridgePrintBlockingJob == nil else { return false }
-        switch controller.printState {
-        case .checking, .submitting, .queued, .dispatching, .uncertain, .taskStarted, .preparing, .paused: return false
-        default: break
-        }
+    enum Mode { case sharing, companion, prepare }
+    private var mode: Mode? {
+        guard ready, !workingState.working, phase == .active else { return nil }
+        if allowsSharing && sharing.available && !sharing.answered && !sharing.enabled { return .sharing }
+        return reminderOnly ? .prepare : .companion
+    }
+
+    private func idle(forReminder reminder: StudioCompanionReminder? = nil) -> Bool {
+        guard let fleet, let ledger = fleet.recoveryPrinter, ledger.blockingJob == nil,
+              !StudioPrintSendActivity.shared.isSending else { return false }
         return fleet.members.allSatisfy { member in
             let printer = member.store
-            guard !printer.showsConnection, !printer.isBusy else { return false }
-            if let report = printer.displaySnapshot {
-                return !StudioDevicePresentation.isActiveJob(report)
+            guard !printer.showsConnection, printer.canYieldAutomaticRoute,
+                  printer.connectionResetWork() == nil, let link = fleet.controller(for: member),
+                  !link.bridgePrintBlocks, link.status?.lan_print?.blocks != true else { return false }
+            if reminder != nil {
+                // Consent goes first. Neither informational sheet needs a
+                // route change, and resolved history must not strand both.
+                // The reset fence omits uncertain storage jobs, so check here.
+                guard StudioStorageStore.shared.printJob?.blocks != true,
+                      StudioCompanionReminder.allowsReminder(printer: printer, link: link) else { return false }
+            } else {
+                // Preserve the full route fence for the installer and
+                // ordinary consent without a pending Companion reminder.
+                guard !printer.isBusy, !link.blocksUsageInvitation else { return false }
+                // Only a consent sheet already on screen may stay through
+                // routine reads. The FYI itself does not close the route fence.
+                guard presented?.mode == .sharing || printer.automaticRouteChangeAllowed() else { return false }
+                switch link.printState {
+                case .checking, .submitting, .queued, .dispatching, .uncertain, .taskStarted, .preparing, .paused: return false
+                default: break
+                }
             }
-            return true
+            if reminder != nil || mode == .companion || mode == .prepare {
+                let inlineVideo = reminder != nil && StudioCompanionReminder.inlineCameraCanContinue(printer: printer, link: link)
+                guard !printer.setupRecoveryRequired, !link.setupRecoveryRequired,
+                      !link.printReviewHasFreshDeclaredContext,
+                      inlineVideo || link.camera.phase == .stopped || link.camera.phase == .unavailable else { return false }
+            }
+            if case .string(let phase)? = link.currentObservedPrint?.observation["phase"],
+               ["preparing", "printing", "paused"].contains(phase) { return false }
+            if let task = link.currentControlTask, ["PREPARE", "RUNNING", "PAUSE"].contains(task.state) { return false }
+            if let report = printer.printReviewSnapshot ?? printer.displaySnapshot,
+               StudioDevicePresentation.isActiveJob(report) { return false }
+            return reminder?.hasUnresolvedActivity(member, link: link) != true
         }
     }
 
@@ -382,25 +478,89 @@ struct StudioUsageInvitation: ViewModifier {
         return true
     }
 
+    private func observeReminder(_ reminder: StudioCompanionReminder) async {
+        guard reminder.pending else { return }
+        // Let initial reconnects, file handoff, setup and consent dismissal settle.
+        while !Task.isCancelled && Prompt.reminder(reminder).canRemain(in: mode) && reminder.pending {
+            if presented != nil {
+                if !idle(forReminder: reminder) { presented = nil }
+                if let verifiedUpdate, installerCandidate != verifiedUpdate { self.verifiedUpdate = nil }
+            } else if idle(forReminder: reminder) && unobstructed {
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                guard !Task.isCancelled, Prompt.reminder(reminder).canRemain(in: mode), reminder.pending, presented == nil,
+                      idle(forReminder: reminder), unobstructed else { continue }
+                verifiedUpdate = nil
+                #if targetEnvironment(simulator)
+                installerResult = nil
+                #endif
+                presented = .reminder(reminder)
+            }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+    }
+
+    /// Only the optional, host-specific claim requires a signed offer. The
+    /// reminder and official download page work even without a connection.
+    private var installerCandidate: StudioCompanionInvitation? {
+        guard case .reminder = presented, mode == .companion, let fleet, idle() else { return nil }
+        return StudioCompanionInvitation.current(in: fleet)
+    }
+
+    private func checkInstaller() async {
+        let candidate = installerCandidate
+        let available = await candidate?.downloadAvailable() == true
+        guard !Task.isCancelled, candidate == installerCandidate else { return }
+        if available { verifiedUpdate = candidate }
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["STUDIO_UI_TEST_CONTROLLER_PRESENTATION_FIXTURE"] == "companion-invitation" {
+            installerResult = candidate == nil ? "ineligible" : (available ? "verified" : "unavailable")
+        }
+        #endif
+    }
+
     func body(content: Content) -> some View {
         content
-            .task(id: eligible) {
-                guard eligible else { presented = false; return }
-                // Require several quiet seconds after launch or leaving setup.
-                var settled = 0
-                while !Task.isCancelled && eligible {
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                    guard !Task.isCancelled else { return }
-                    if presented {
-                        if !idle { presented = false; settled = 0 }
-                    } else {
-                        settled = idle && unobstructed ? settled + 1 : 0
-                        if settled >= 5 { presented = true }
+            .task(id: mode) {
+                guard !Task.isCancelled else { return }
+                if presented?.canRemain(in: mode) == false { presented = nil }
+                let reminder = fleet.flatMap { StudioCompanionReminder.forLaunch(in: $0) }
+                guard let mode else { return }
+                if mode == .companion || mode == .prepare {
+                    if let reminder { await observeReminder(reminder) }
+                    return
+                }
+                // Check on the first active turn. Timers only retry a blocked
+                // presentation or withdraw a sheet when protected work begins.
+                let activity = reminder?.pending == true ? reminder : nil
+                while !Task.isCancelled && self.mode == .sharing {
+                    if presented != nil {
+                        if !idle(forReminder: activity) { presented = nil }
+                    } else if idle(forReminder: activity) && unobstructed {
+                        presented = .sharing
                     }
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 }
             }
-            .sheet(isPresented: $presented) {
-                StudioUsageChoice(sharing: sharing) { presented = false }
+            .sheet(item: $presented) { item in
+                switch item {
+                case .sharing:
+                    StudioUsageChoice(sharing: sharing) { presented = nil }
+                case .reminder(let reminder):
+                    StudioCompanionReminderView(verifiedUpdate: verifiedUpdate?.platform) {
+                        reminder.acknowledge()
+                        presented = nil
+                    }
+                    .task { await checkInstaller() }
+                    #if targetEnvironment(simulator)
+                    .overlay(alignment: .topLeading) {
+                        if let installerResult {
+                            Text("Installer check").font(.system(size: 2)).opacity(0.02).allowsHitTesting(false)
+                                .accessibilityIdentifier("companion.reminder.check")
+                                .accessibilityValue(installerResult)
+                        }
+                    }
+                    #endif
+                }
             }
     }
 }
@@ -445,8 +605,10 @@ private struct StudioUsageChoice: View {
                 Text("I built Polyform Slicer, and sharing basic usage stats helps me see what’s working and what needs fixing. That includes slice activity, confirmed print starts, and whether a print was started locally or remotely. Your models and print files aren’t shared. It’s optional, and you can change your choice in Settings.")
                     .font(.body).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("usage.invitation.message")
-                Text("Daily counts also cover app use, file saves, connection attempts and errors. Polyform receives your device type, app version and a random installation code that changes every 30 days. Reports cover 30 UTC days. Backups can last longer. The service provider sees your network address.")
+                Text("Daily counts also cover app use, exports, pairing and errors. Polyform receives your device type, app version and a random code that changes every 30 days.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("usage.invitation.details")
+                StudioPrivacyPolicyLink()
                 VStack(spacing: 12) {
                     choice("Share Analytics", id: "usage.invitation.accept", accept: true)
                     choice("Not Now", id: "usage.invitation.decline", accept: false)

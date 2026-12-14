@@ -51,13 +51,61 @@ struct StudioRemotePrintModelProof: Equatable {
     let printerSubscription: UUID
     var printerModel: String? = nil
     var printerProduct: String? = nil
+    static let h2cProduct = "Bambu Lab H2C"
+    var verifiedH2CProduct = false
+
+    // Do not derive a variant (O1C, O1C2, ...) from a product name. The
+    // v2 route requires the same corroboration at review and handoff.
+    func feedReviewVersion(_ lan: StudioControllerLanPrintStatus?) -> Int? {
+        guard let lan, lan.helperReady, lan.printer_serial_sha256 == printerSerialSHA256,
+              lan.feed_review == 1, exactModel != nil else { return nil }
+        if let printerModel { return !printerModel.isEmpty && !verifiedH2CProduct ? 1 : nil }
+        return verifiedH2CProduct && printerProduct == Self.h2cProduct &&
+            lan.h2c_product_review == 1 && lan.h2c_tool_review == 1 ? 2 : nil
+    }
 
     var exactModel: String? {
         StudioPrinterIdentityPolicy.exactSupportedModel(code: printerModel, product: printerProduct)
     }
 }
 
+extension StudioH2CObservedInventory {
+    /// A product name alone cannot distinguish this topology. All relevant
+    /// domains must come from one fresh full report, not a set of later deltas.
+    func verifiesH2CProduct(full: StudioH2CObservationReceipt, now: StudioH2CObservationReceipt) -> Bool {
+        let model = StudioRemotePrintModelProof.h2cProduct
+        guard rackSupported.receipt == full, case .known(true) = rackSupported.evidence,
+              extruders.receipt == full, nozzles.receipt == full, ams.receipt == full,
+              let hardware = try? syncInventory(kind: .printer, model: model, now: now),
+              !hardware.nozzles.isEmpty, hardware.nozzles.allSatisfy({ (0.1...1).contains($0.diameter ?? 0) }),
+              let feeds = try? syncInventory(kind: .filaments, model: model, now: now),
+              !feeds.slots.isEmpty else { return false }
+        return true
+    }
+}
+
+extension StudioDeviceStore {
+    /// Independent end-to-end printer observation used only for a v2
+    /// Companion project print. No control, storage or Direct LAN exemption.
+    func h2cProductBinding(serial: String) -> StudioH2CObservationBinding? {
+        guard let binding = printerSyncObservation()?.binding, binding.deviceKey == serial,
+              projectPrinterModel == StudioRemotePrintModelProof.h2cProduct,
+              printReviewSnapshot?.printerModel == nil, printReviewSnapshot?.productName == StudioRemotePrintModelProof.h2cProduct,
+              let generic = observedPrinterSyncInventory, generic.binding == binding,
+              generic.modelCode == nil, !generic.blocksSnapshotFallback,
+              let inventory = observedH2CInventory, inventory.binding == binding,
+              let full = printFullReceipt else { return nil }
+        let now = printReviewBoundary()
+        guard inventory.verifiesH2CProduct(full: .init(receivedAt: full.receivedAt, receivedUptime: full.receivedUptime),
+                                          now: .init(receivedAt: now.receivedAt, receivedUptime: now.receivedUptime))
+        else { return nil }
+        return binding
+    }
+}
+
 @MainActor protocol StudioRemotePrintLink: AnyObject, Sendable {
+    var printerScopeDigest: String? { get }
+    func recoveryAPI(controllerID: UUID, printerScope: String?) -> (any StudioControllerAPI)?
     var remotePrintModelProof: StudioRemotePrintModelProof? { get }
     var remoteProjectPrintModelProof: StudioRemotePrintModelProof? { get }
     func remoteRackPrintModelProof(for printer: StudioRackPrinter) -> StudioRemotePrintModelProof?
@@ -68,6 +116,13 @@ struct StudioRemotePrintModelProof: Equatable {
 }
 
 extension StudioRemotePrintLink {
+    var printerScopeDigest: String? { nil }
+    func recoveryAPI(controllerID: UUID, printerScope: String?) -> (any StudioControllerAPI)? {
+        guard printerScope == printerScopeDigest, remotePrintStatusIsFresh,
+              remotePrintStatus?.controller_id == controllerID else { return nil }
+        return remotePrintAPI
+    }
+
     // Legacy and test links cannot silently authorize a write.
     var remotePrintModelProof: StudioRemotePrintModelProof? { nil }
     var remoteProjectPrintModelProof: StudioRemotePrintModelProof? { remotePrintModelProof }
@@ -137,7 +192,12 @@ extension StudioRemotePrintLink {
     }
 
     var remoteProjectPrintModelProof: StudioRemotePrintModelProof? {
-        controller.a1ProjectModelEvidence ?? remotePrintModelProof
+        if let a1 = controller.a1ProjectModelEvidence { return a1 }
+        guard var proof = remotePrintModelProof else { return nil }
+        if proof.printerModel == nil, proof.printerProduct == StudioRemotePrintModelProof.h2cProduct {
+            proof.verifiedH2CProduct = controller.hasCurrentH2CProduct
+        }
+        return proof
     }
 
     private var printerModelProof: StudioRemotePrintModelProof? {
@@ -153,6 +213,12 @@ extension StudioRemotePrintLink {
     }
     func remoteRackPrintModelProof(for printer: StudioRackPrinter) -> StudioRemotePrintModelProof? {
         controller.rackProjectModelEvidence(for: printer)
+    }
+    var printerScopeDigest: String? { controller.printerScopeDigest }
+    func recoveryAPI(controllerID: UUID, printerScope: String?) -> (any StudioControllerAPI)? {
+        guard let target = controller.recoveryController(for: printerScope),
+              target.transportIsFresh, target.status?.controller_id == controllerID else { return nil }
+        return target.ledgerReadAPI
     }
     var remotePrintStatus: StudioControllerStatus? { controller.status }
     /// Connected, /v1/status under 15 s old, same controller and session.
@@ -226,7 +292,7 @@ enum StudioRemotePrintText {
     static func printerStatus(connected: Bool, needsAttention: Bool, printerIdle: Bool) -> String {
         if needsAttention { return "Needs attention" }
         if !connected { return "Not connected" }
-        return printerIdle ? "Ready" : "Busy"
+        return printerIdle ? "Idle" : "Busy"
     }
 
     static func routeTitle(_ route: StudioLANPrintJob.Route?, latencyMilliseconds: Int? = nil, hasMac: Bool) -> String {

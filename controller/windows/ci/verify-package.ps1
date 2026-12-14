@@ -52,7 +52,7 @@ if ((Get-FileHash (Join-Path $app 'LICENSE')).Hash -ne (Get-FileHash 'LICENSE').
         if ($source -cne $packed) { throw "Project notice does not match the checkout: $($pair[0])" }
     }
 }
-$expectedSource = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-Windows-124.74-source.tar.gz'
+$expectedSource = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-companion.12476/Polyform-Slicer-Companion-Windows-124.76-source.tar.gz'
 if (!(Get-Content -Raw -LiteralPath (Join-Path $app 'CORRESPONDING-SOURCE.md')).Contains($expectedSource)) {
     throw 'Missing corresponding project source URL'
 }
@@ -67,9 +67,10 @@ foreach ($binary in @($setup, $launcher)) {
     $info = (Get-Item -LiteralPath $binary).VersionInfo
     $version = @($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart) -join '.'
     if ($info.ProductName -cne 'Polyform Slicer Companion') { throw "Incorrect product branding on $binary" }
-    if ($version -ne '0.1.0.12474') { throw "Unexpected Windows file version $version for $binary" }
+    if ($version -ne '0.1.0.12476') { throw "Unexpected Windows file version $version for $binary" }
 }
 $dashboardTest = Join-Path $PSScriptRoot '../tests/test_device_rows.py'
+$updateTest = Join-Path $PSScriptRoot '../tests/test_updates.py'
 @'
 import runpy
 import sys
@@ -87,7 +88,12 @@ suite = unittest.defaultTestLoader.loadTestsFromModule(tests)
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 if not result.wasSuccessful() or result.skipped or result.testsRun < 7:
     raise SystemExit("Installed fleet dashboard scenarios failed or skipped")
-'@ | & $bundled -I -B - $app $dashboardTest
+tests = SimpleNamespace(**runpy.run_path(sys.argv[3]))
+suite = unittest.defaultTestLoader.loadTestsFromModule(tests)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+if not result.wasSuccessful() or result.skipped or result.testsRun < 19:
+    raise SystemExit("Installed update transaction tests failed or skipped")
+'@ | & $bundled -I -B - $app $dashboardTest $updateTest
 if ($LASTEXITCODE -ne 0) { throw "Installed fleet dashboard tests returned $LASTEXITCODE" }
 $check = Start-Process -FilePath $launcher -ArgumentList '--self-test' -Wait -PassThru
 $report = Get-ChildItem (Join-Path $env:TEMP 'Polyform-Slicer-Companion-self-test-*.json') |
@@ -141,25 +147,31 @@ if ($nativeX64) {
     & $bundled -I -B "$PSScriptRoot\upgrade_profile.py" $app verify $profileReceipt
     if ($LASTEXITCODE -ne 0) { throw 'Encrypted profile migration check failed' }
     Uninstall-Checked
-    Write-Host '124.69 to 124.74 fixture upgrade, branding, registry, login, and DPAPI continuity passed'
+    Write-Host '124.69 to 124.76 fixture upgrade, branding, registry, login, and DPAPI continuity passed'
 
     # Same-directory upgrade from the public installer. Keep the old-name case above.
-    $publicSetup = Join-Path $package 'previous-12473-Setup.exe'
-    $publicUrl = 'https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.2-companion.12473/Polyform-Slicer-Companion-Windows-x64-Setup.exe'
-    Invoke-WebRequest -Uri $publicUrl -OutFile $publicSetup
-    if ((Get-FileHash $publicSetup -Algorithm SHA256).Hash -ne 'c8f702563c5de5afdef4350befa3dd4d76b13e4fd083acd9a70fbc5ea8390be1') {
-        throw 'Unexpected public 124.73 Setup hash'
-    }
-    foreach ($startAtLogin in @($false, $true)) {
-        Run-Checked $publicSetup @('/S')
-        if ((Get-ItemPropertyValue $key 'DisplayVersion') -cne 'v0.1 Beta (124.73)') {
-            throw 'Previous installer did not register 124.73'
+    $predecessors = @(
+        @{ Build = '124.73'; Tag = 'v1.1.2-companion.12473'; Hash = 'c8f702563c5de5afdef4350befa3dd4d76b13e4fd083acd9a70fbc5ea8390be1' },
+        @{ Build = '124.74'; Tag = 'v1.1.3-companion.12474'; Hash = 'cc0fb01bece4d9a3071c598435354ed7addd8321dcdf6dd0c8501439d5af8070' }
+    )
+    foreach ($previous in $predecessors) {
+        $build = $previous.Build
+        $publicSetup = Join-Path $package "previous-$build-Setup.exe"
+        $publicUrl = "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/$($previous.Tag)/Polyform-Slicer-Companion-Windows-x64-Setup.exe"
+        Invoke-WebRequest -Uri $publicUrl -OutFile $publicSetup
+        if ((Get-FileHash $publicSetup -Algorithm SHA256).Hash -ne $previous.Hash) {
+            throw "Unexpected public $build Setup hash"
         }
-        & $bundled -I -B "$PSScriptRoot\upgrade_profile.py" $app seed $profileReceipt
-        if ($LASTEXITCODE -ne 0) { throw '124.73 profile seed failed' }
-        if (!$startAtLogin) {
-            # Use the installed application preference function, with its own launcher path.
-            @'
+        foreach ($startAtLogin in @($false, $true)) {
+            Run-Checked $publicSetup @('/S')
+            if ((Get-ItemPropertyValue $key "DisplayVersion") -cne "v0.1 Beta ($build)") {
+                throw "Previous installer did not register $build"
+            }
+            & $bundled -I -B "$PSScriptRoot\upgrade_profile.py" $app seed $profileReceipt
+            if ($LASTEXITCODE -ne 0) { throw "$build profile seed failed" }
+            if (!$startAtLogin) {
+                # Use the installed application preference function, with its own launcher path.
+                @'
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -167,26 +179,27 @@ sys.argv[0] = str(Path(sys.argv[1]) / "launch.pyw")
 from controller.windows.app import startup
 startup(False)
 '@ | & $bundled -I -B - $app
-            if ($LASTEXITCODE -ne 0) { throw 'Could not disable 124.73 sign-in launch' }
+                if ($LASTEXITCODE -ne 0) { throw "Could not disable $build sign-in launch" }
+            }
+            $expectedLogin = if ($startAtLogin) { '"' + $launcher + '" --startup' } else { $null }
+            if ((Get-Item $runKey).GetValue('PolyformSlicerCompanion') -cne $expectedLogin) {
+                throw "$build sign-in preference did not match the requested test"
+            }
+            Run-Checked $setup @('/S')
+            $registration = Get-ItemProperty $key
+            $newShortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+            if ($registration.DisplayVersion -cne 'v0.1 Beta (124.76)' -or $registration.InstallLocation -cne $app -or
+                $newShortcut.TargetPath -ine $launcher -or (Get-Item $runKey).GetValue('PolyformSlicerCompanion') -cne $expectedLogin) {
+                throw 'Upgrade changed the sign-in preference or registered the wrong build or location'
+            }
+            & $bundled -I -B "$PSScriptRoot\upgrade_profile.py" $app verify $profileReceipt
+            if ($LASTEXITCODE -ne 0) { throw "$build synthetic profile did not survive the upgrade" }
+            # A second run must leave this version in place.
+            Run-Checked $setup @('/S') 2
+            & $bundled -I -B "$PSScriptRoot\upgrade_profile.py" $app verify $profileReceipt
+            if ($LASTEXITCODE -ne 0) { throw 'Same-version refusal changed the profile' }
+            Uninstall-Checked
+            Write-Host "$build to 124.76 fixture upgrade and same-version refusal passed with startup $startAtLogin on $($os.Caption)"
         }
-        $expectedLogin = if ($startAtLogin) { '"' + $launcher + '" --startup' } else { $null }
-        if ((Get-Item $runKey).GetValue('PolyformSlicerCompanion') -cne $expectedLogin) {
-            throw '124.73 sign-in preference did not match the requested test'
-        }
-        Run-Checked $setup @('/S')
-        $registration = Get-ItemProperty $key
-        $newShortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-        if ($registration.DisplayVersion -cne 'v0.1 Beta (124.74)' -or $registration.InstallLocation -cne $app -or
-            $newShortcut.TargetPath -ine $launcher -or (Get-Item $runKey).GetValue('PolyformSlicerCompanion') -cne $expectedLogin) {
-            throw 'Upgrade changed the sign-in preference or registered the wrong build or location'
-        }
-        & $bundled -I -B "$PSScriptRoot\upgrade_profile.py" $app verify $profileReceipt
-        if ($LASTEXITCODE -ne 0) { throw '124.73 synthetic profile did not survive the upgrade' }
-        # A second run must leave this version in place.
-        Run-Checked $setup @('/S') 2
-        & $bundled -I -B "$PSScriptRoot\upgrade_profile.py" $app verify $profileReceipt
-        if ($LASTEXITCODE -ne 0) { throw 'Same-version refusal changed the profile' }
-        Uninstall-Checked
-        Write-Host "124.73 to 124.74 fixture upgrade and same-version refusal passed with startup $startAtLogin on $($os.Caption)"
     }
 }

@@ -141,8 +141,32 @@ enum StudioRemoteStorageError: LocalizedError {
             guard controller.statusIsFresh, let printerIdentity = status.printer?.identity,
                   printerIdentity.isValid, printerIdentity.serial_sha256 == storage.printer_serial_sha256 else { return nil }
         }
-        return .init(printerSHA256: storage.printer_serial_sha256, controllerID: status.controller_id, sessionID: status.session_id)
+        guard controller.printerScopeDigest == nil || controller.printerScopeDigest == storage.printer_serial_sha256 else { return nil }
+        return .init(printerSHA256: storage.printer_serial_sha256, controllerID: status.controller_id, sessionID: status.session_id,
+                     printerScope: controller.printerScopeDigest)
     }
+    /// Resolve an existing transfer through the pairing owner, independent
+    /// of today's picker. Never fall back to a primary client for a scoped ID.
+    static func recoveryTarget(_ record: StudioFileTransferRecord, controller: StudioControllerStore?,
+                               device: StudioDeviceStore) -> (StudioControllerStore, StudioFileTransferIdentity)? {
+        guard let original = record.controllerID,
+              record.printerScope == nil || record.printerScope == record.printerSHA256,
+              let target = controller?.recoveryController(for: record.printerScope),
+              target.printerScopeDigest == record.printerScope, target.transportIsFresh,
+              target.printerIdentityMatchesMonitoring != false, let status = target.status,
+              status.controller_id == original, let storage = status.printer_storage, storage.usable,
+              storage.printer_serial_sha256 == record.printerSHA256, target.remotePrintAPI != nil else { return nil }
+        // With a different printer selected, require independent live evidence
+        // of the saved printer. A selected device's report cannot substitute.
+        let selected = device.endpoint.map { StudioRemotePrintPolicy.printerSerialSHA256($0.serial) }
+        if selected != record.printerSHA256 {
+            guard target.statusIsFresh, let printer = status.printer?.identity, printer.isValid,
+                  printer.serial_sha256 == record.printerSHA256 else { return nil }
+        }
+        return (target, .init(printerSHA256: record.printerSHA256, controllerID: original, sessionID: status.session_id,
+                              printerScope: record.printerScope))
+    }
+
     static func wait(_ initial: StudioRemoteStorageOperation, api: any StudioControllerAPI,
                      request: StudioRemoteStorageRequest, isCurrent: () -> Bool) async throws -> StudioRemoteStorageOperation {
         var operation = initial
@@ -296,7 +320,8 @@ final class StudioRemoteStorageBrowser: StudioStorageBrowsing, @unchecked Sendab
         guard let controller = identity.controllerID,
               let folder = try? journal.folder(controller: controller, printer: identity.printerSHA256, path: path.relativePath, create: false),
               let record = try? journal.load(folder) else { return false }
-        return record.matches(controller: controller, printer: identity.printerSHA256, path: path.relativePath)
+        return record.printerScope == identity.printerScope &&
+            record.matches(controller: controller, printer: identity.printerSHA256, path: path.relativePath)
     }
     @MainActor private func downloadBound(_ path: PrinterStoragePath, to destination: URL, maximumBytes: Int64,
                   progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws -> Int64 {
@@ -307,7 +332,8 @@ final class StudioRemoteStorageBrowser: StudioStorageBrowsing, @unchecked Sendab
         var record: StudioRemoteDownloadJournal.Record
         var operation: StudioRemoteStorageOperation
         if let retained = try journal.load(folder) {
-            guard retained.matches(controller: controllerID, printer: identity.printerSHA256, path: path.relativePath),
+            guard retained.printerScope == identity.printerScope,
+                  retained.matches(controller: controllerID, printer: identity.printerSHA256, path: path.relativePath),
                   retained.size <= maximumBytes else { throw StudioRemoteStorageError.changed }
             record = retained
             // An earlier submission may have succeeded without returning. GET
@@ -320,7 +346,7 @@ final class StudioRemoteStorageBrowser: StudioStorageBrowsing, @unchecked Sendab
             guard size <= min(maximumBytes, Int64(controller?.status?.printer_storage?.max_download_bytes ?? 0)) else { throw StudioRemoteStorageError.tooLarge }
             record = .init(version: 1, operation: UUID(), controller: controllerID, printer: identity.printerSHA256,
                 session: identity.sessionID, path: path.relativePath, size: size, modified: entry.modified_ms,
-                created: Date().timeIntervalSince1970, file: nil)
+                created: Date().timeIntervalSince1970, file: nil, printerScope: identity.printerScope)
             try journal.save(record, folder: folder, initial: true)
             let request = StudioRemoteStorageRequest(id: record.operation, identity: identity, kind: .download, entry: entry.entry_id)
             do { operation = try await client.submitStorageOperation(request) }

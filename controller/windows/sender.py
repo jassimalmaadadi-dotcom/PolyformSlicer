@@ -13,8 +13,9 @@ import threading
 import time
 import uuid
 
-from controller.server.lan_print import LARGE_TRANSFER_HELPER_VERSION, RACK_MODELS, FEED_REVIEW_HELPER_VERSION, RACK_TRAYS
-from controller.server.native_server import A1_MODELS, a1_version_model
+from controller.server.lan_print import (LARGE_TRANSFER_HELPER_VERSION, RACK_MODELS, H2C_PRODUCT_HELPER_VERSION,
+                                         H2C_PRODUCT, H2C_CODES, h2c_nozzle_type, RACK_TRAYS)
+from controller.server.native_server import A1_MODELS, a1_version_model, h2c_version, h2c_topology, firmware_blocks_print
 from controller.server.printer_storage import MAX_BYTES, MAX_ENTRIES, component, path_components
 
 from .printer import ReportIdleTimeout
@@ -92,10 +93,46 @@ def mapping_problem(report, slots):
     return None if used else "no_mapped_filament"
 
 
+def h2c_tool_types(report, review):
+    """Wire position 16..31 can represent installed tool 0 only via the current tar_id."""
+    try:
+        nozzle = report["device"]["nozzle"]
+        target = unsigned(nozzle["tar_id"]) if "tar_id" in nozzle else None
+        if target is not None and not 16 <= target <= 31:
+            return None
+        wires, seen = {}, set()
+        for tool in nozzle["info"]:
+            actual = unsigned(tool["id"])
+            if actual in seen or actual not in (0, 1) and not 16 <= actual <= 31:
+                return None
+            seen.add(actual)
+            if tool.get("type") == "N/A" and float(tool["diameter"]) == 0:
+                continue
+            wire = target if actual == 0 and target is not None else actual
+            if wire in wires:
+                return None
+            wires[wire] = (actual, tool.get("type"))
+        result = []
+        for tool in review["tools"]:
+            actual, kind = wires[tool["id"]]
+            if (not h2c_nozzle_type(kind) or actual != tool.get("actual_id", tool["id"])
+                    or kind != tool.get("nozzle_type", kind)):
+                return None
+            result.append(kind)
+        return result
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def feed_matches(report, review, model):
     """Compare the bound review to one new full report from this command socket."""
     try:
-        if (model != review["printer_type"] or
+        product = review.get("schema_version") == 2
+        if product:
+            if (model is not None or "printer_type" in review or review.get("product_name") != H2C_PRODUCT
+                    or not h2c_topology(report)):
+                return False
+        elif ("product_name" in review or model != review["printer_type"] or
                 report.get("printer_type", model if model in A1_MODELS else None) != model):
             return False
         def unique(items, wanted):
@@ -103,7 +140,7 @@ def feed_matches(report, review, model):
             if len(matching) != 1:
                 raise ValueError("ambiguous_id")
             return matching[0]
-        dual = model.startswith(("O1D", "O1C", "O1E", "N6"))
+        dual = product or model.startswith(("O1D", "O1C", "O1E", "N6"))
         for feed in review["feeds"]:
             unit_id, slot = feed["ams_id"], feed["slot_id"]
             if unit_id in (254, 255):
@@ -132,7 +169,11 @@ def feed_matches(report, review, model):
                         or not unsigned(ams["tray_exist_bits"], hex_text=True) & (1 << bit)):
                     return False
                 if "info" in unit:
-                    if (unsigned(unit["info"], hex_text=True) >> 8) & 15 != feed["physical"]:
+                    info = unsigned(unit["info"], hex_text=True)
+                    if (info >> 8) & 15 != feed["physical"]:
+                        return False
+                    if product and not (unit_id < 4 and info & 15 in (1, 2, 3) or
+                                        128 <= unit_id < 136 and info & 15 == 4):
                         return False
                 elif dual:
                     return False
@@ -143,7 +184,7 @@ def feed_matches(report, review, model):
         device = report.get("device", {})
         for tool in review["tools"]:
             if "nozzle" in device:
-                nozzle = unique(device["nozzle"]["info"], tool["id"])
+                nozzle = unique(device["nozzle"]["info"], tool.get("actual_id", tool["id"]))
                 if unsigned(nozzle["stat"]) & 7:
                     return False
                 diameter = nozzle["diameter"]
@@ -322,7 +363,7 @@ class WindowsPrinterTransport:
             return self.generation if not self.active and self.helper_state() == "ready" else None
 
     def snapshot(self):
-        version = FEED_REVIEW_HELPER_VERSION if self.rack_model is not None else LARGE_TRANSFER_HELPER_VERSION
+        version = H2C_PRODUCT_HELPER_VERSION if self.rack_model is not None else LARGE_TRANSFER_HELPER_VERSION
         return {"version": version, "state": self.helper_state()}
 
     def send(self, command, *, generation):
@@ -391,7 +432,18 @@ class WindowsPrinterTransport:
             value = json.loads(raw, object_pairs_hook=strict_pairs)
             if type(value) is not dict:
                 continue
-            if expected_model is not NO_MODEL_CHECK:
+            status = value.get("print")
+            if (expected_model is not NO_MODEL_CHECK and type(status) is dict and
+                    status.get("command") == "push_status" and firmware_blocks_print(status)):
+                raise SendFailure("printer_identity_unavailable")
+            if expected_model == H2C_PRODUCT:
+                info = value.get("info")
+                if (type(info) is dict and info.get("command") == "get_version"
+                        and (not h2c_version(info) or "print" in value)):
+                    raise SendFailure("printer_identity_unavailable")
+                if type(status) is dict and status.get("command") == "push_status" and "printer_type" in status:
+                    raise SendFailure("printer_identity_unavailable")
+            elif expected_model is not NO_MODEL_CHECK:
                 self._check_report_model(value.get("print"), expected_model)
             report = value.get(category)
             if isinstance(report, dict) and match(report):
@@ -419,8 +471,18 @@ class WindowsPrinterTransport:
             raise SendFailure("printer_busy")
         return report
 
-    def _print_ready(self, client, model, slots, rack_review, feed_review=None):
-        report = self._idle(client, expected_model=model)
+    def _print_ready(self, client, model, slots, rack_review, feed_review=None, *, bound_types=None):
+        product = feed_review is not None and feed_review.get("schema_version") == 2
+        if product:
+            if model is not None or self.listener._feed_blocked(feed_review):
+                raise SendFailure("printer_identity_unavailable")
+            sequence = self._sequence()
+            self.api.request_version(client, self.printer["serial"], sequence)
+            self._read_report(client, lambda r: h2c_version(r) and
+                              type(r.get("sequence_id")) in (str, int) and str(r["sequence_id"]) == str(sequence),
+                              seconds=5, fresh_only=True, category="info", expected_model=H2C_PRODUCT)
+            version_at = time.monotonic()
+        report = self._idle(client, expected_model=H2C_PRODUCT if product else model)
         if model in A1_MODELS and "printer_type" not in report:
             sequence = self._sequence()
             self.api.request_version(client, self.printer["serial"], sequence)
@@ -434,6 +496,10 @@ class WindowsPrinterTransport:
             report = self._idle(client, expected_model=model)
         if feed_review is not None and not feed_matches(report, feed_review, model):
             raise SendFailure("feed_review_changed")
+        if feed_review is not None and (product or model in H2C_CODES):
+            observed = h2c_tool_types(report, feed_review)
+            if not observed or bound_types is not None and observed != bound_types:
+                raise SendFailure("feed_review_changed")
         if rack_review is None:
             problem = mapping_problem(report, slots)
             if problem:
@@ -441,7 +507,8 @@ class WindowsPrinterTransport:
         elif not rack_matches(report, rack_review):
             raise SendFailure("rack_review_changed")
         self._require_model(rack_review, a1_project=True)
-        if self.print_model() != model:
+        if self.print_model() != model or product and (self.listener._feed_blocked(feed_review)
+                                                       or not 0 <= time.monotonic() - version_at < 5):
             raise SendFailure("printer_identity_unavailable")
         return report
 
@@ -479,7 +546,15 @@ class WindowsPrinterTransport:
         return self.ftp_type(self.printer["host"], self.printer["serial"], context,
                              client.getpeercert(binary_form=True), cancelled=self.stopped.is_set)
 
-    def _transfer(self, client, ftp, work):
+    def _require_owner(self, command):
+        if "job_id" in command:
+            allowed = self.listener.operation_authorized(command["job_id"])
+        else:
+            allowed = self.storage_listener.operation_authorized(command["operation_id"])
+        if not allowed:
+            raise SendFailure("printer_identity_unavailable")
+
+    def _transfer(self, client, ftp, work, *, expected_model=NO_MODEL_CHECK):
         # Preserve the very same authenticated MQTT connection through long
         # FTPS operations. A dead control session can never authorize a print.
         with ThreadPoolExecutor(max_workers=1) as worker:
@@ -495,7 +570,8 @@ class WindowsPrinterTransport:
                         raise SendFailure("cancelled")
                     try:
                         self.api.request_status(client, self.printer["serial"], self._sequence())
-                        self._read_report(client, lambda r: r.get("command") == "push_status", seconds=5)
+                        self._read_report(client, lambda r: r.get("command") == "push_status",
+                                          seconds=5, fresh_only=True, expected_model=expected_model)
                     except (OSError, ValueError, EOFError):
                         # Let the executor finish cancelling the FTPS operation
                         # before dropping the job fence. Never authorize a send.
@@ -509,10 +585,15 @@ class WindowsPrinterTransport:
             with self._artifact(command) as source, ftp.connect_printer(self.printer["access_code"]):
                 ftp.require_absent(filename)
                 self._require_model(rack_review, a1_project=a1_project)
+                self._require_owner(command)
                 ftp.upload(filename, source, command["artifact_byte_count"], report_progress)
             return filename
 
-        return self._transfer(client, ftp, upload)
+        expected = NO_MODEL_CHECK
+        if a1_project:
+            review = command["project"].get("feed_review")
+            expected = H2C_PRODUCT if review and review["schema_version"] == 2 else self.print_model()
+        return self._transfer(client, ftp, upload, expected_model=expected)
 
     @staticmethod
     def _error_code(error, fallback):
@@ -559,25 +640,29 @@ class WindowsPrinterTransport:
                 with self.lock:
                     self.client = client
                 slots = command["project"]["mapping"]["ams_mapping2"]
-                self._print_ready(client, model, slots, rack_review, feed_review)
+                first = self._print_ready(client, model, slots, rack_review, feed_review)
+                # Legacy coded H2C reviews lack packed flow. Bind what this
+                # session actually saw before upload and refuse any change.
+                bound_types = h2c_tool_types(first, feed_review) if feed_review and model in H2C_CODES else None
                 stage = "upload"
                 filename = self._upload(client, command, lambda count: self._event(
                     "upload_progress", job_id=identifier, confirmed_bytes=count), rack_review, a1_project=True)
                 stage = "command"
-                self._print_ready(client, model, slots, rack_review, feed_review)
+                self._print_ready(client, model, slots, rack_review, feed_review, bound_types=bound_types)
                 token, go = secrets.token_hex(24), threading.Event()
                 with self.lock:
                     self.pending = identifier, token, go
                 self._event("ready", job_id=identifier, token=token, printer_file=filename, report_age_ms=0)
                 if not go.wait(10):
                     raise SendFailure("go_expired")
-                fresh = self._print_ready(client, model, slots, rack_review, feed_review)
+                fresh = self._print_ready(client, model, slots, rack_review, feed_review, bound_types=bound_types)
                 sequence = self._sequence()
                 a1_task_id = None
                 if model in A1_MODELS:
                     a1_task_id = str(int.from_bytes(uuid.UUID(identifier).bytes[:4], "big") % (2**31 - 1) + 1)
                     if str(fresh.get("subtask_id")) == a1_task_id:
                         raise SendFailure("task_id_in_use")
+                self._require_owner(command)
                 # Once handed to the socket, even a send exception is unknown.
                 published = True
                 self._publish(client, fields(command, filename, str(sequence), a1_task_id=a1_task_id))
@@ -754,6 +839,7 @@ class WindowsPrinterTransport:
                                 raise SendFailure("storage_entry_changed")
                             self._idle(client)
                             self._require_model()
+                            self._require_owner(command)
                             mutation_started = True
                             ftp.delete(path)
                             result = dict(sha256=digest.hexdigest(), size=count)

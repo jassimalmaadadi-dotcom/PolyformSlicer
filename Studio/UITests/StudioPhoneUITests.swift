@@ -271,6 +271,11 @@ import UIKit
         item("device.connection.settings").tap()
         wait(item("connection.route"), "label == 'Companion is reachable. Waiting for a printer report.'")
         XCTAssertEqual(item("connection.headline").label, "Not connected")
+        let check = app.buttons["connection.check"]
+        reveal(check); check.tap()
+        XCTAssertEqual(item("connection.check.companion").value as? String, "Reachable, waiting for printer")
+        XCTAssertEqual(item("connection.check.direct").value as? String, "No current report")
+        XCTAssertFalse((item("connection.check.away").value as? String ?? "").hasPrefix("Live"))
     }
 
     func testSavedPrinterUsesOnlyTheConnectionChipBeforeItsFirstReport() throws {
@@ -331,6 +336,34 @@ import UIKit
         wait(evidence, "value == '" + unchanged + "'")
         XCTAssertTrue(item("device.firstReport.waiting").exists)
         assertNoSlicer()
+    }
+
+    func testMQTTPausedStopRequiresExplicitRecheckAndConfirmation() throws {
+        #if targetEnvironment(simulator)
+        try launch(fixture: "stop-recheck")
+        let evidence = item("device.stop.evidence")
+        wait(evidence, "value == 'direct;PAUSE;reads=0;commands=0'")
+        let recheck = item("device.job.recheckStop"), stop = item("device.job.stop")
+        reveal(recheck)
+        XCTAssertFalse(stop.isEnabled)
+        shot("phone-mqtt-01-recheck-stop")
+        tap(recheck)
+        wait(evidence, "value == 'direct;PAUSE;reads=1;commands=0'")
+        XCTAssertFalse(item("device.job.confirmStop").exists)
+        reveal(stop); tap(stop)
+        let confirm = item("device.job.confirmStop")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        shot("phone-mqtt-02-confirm-stop")
+        tap(confirm)
+        wait(evidence, "value BEGINSWITH 'direct;stopped;' AND value ENDSWITH 'commands=1'")
+        wait(item("device.job.state"), "label == 'Stopped'")
+        wait(item("device.job.idle"), "label == 'Last print: Synthetic bracket · stopped'")
+        shot("phone-mqtt-03-stopped")
+        XCTAssertFalse(item("device.job.resume").exists)
+        assertNoSlicer()
+        #else
+        throw XCTSkip("Synthetic MQTT fixtures require a simulator.")
+        #endif
     }
 
     // A confirmation belongs to the printer on which it was opened.
@@ -1709,8 +1742,10 @@ import UIKit
 
     private func choosePhoneSetupWay(_ way: String) {
         let start = item("phone.setup.start")
-        XCTAssertTrue(start.waitForExistence(timeout: 15)); reveal(start); start.tap()
-        let choice = app.buttons["setup.way." + way]
+        XCTAssertTrue(start.waitForExistence(timeout: 15)); reveal(start)
+        XCTAssertEqual(start.label, "Add printer")
+        start.tap()
+        let choice = app.buttons[way == "home" ? "setup.find.printer.0003" : "setup.way." + way]
         XCTAssertTrue(choice.waitForExistence(timeout: 10)); reveal(choice); choice.tap()
     }
 
@@ -1975,7 +2010,7 @@ import UIKit
         let back = app.buttons["pairing.back"]
         XCTAssertTrue(back.waitForExistence(timeout: 10)); XCTAssertEqual(back.label, "Back")
         reveal(back); shot("phone-pairing-shortcut-back-light"); back.tap()
-        XCTAssertTrue(app.staticTexts["Set up your printer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Nearby printers"].waitForExistence(timeout: 10))
         let printer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'setup.find.printer.'")).firstMatch
         XCTAssertTrue(printer.waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["setup.find.code"].exists, "Back returns to printer selection")
@@ -2013,6 +2048,12 @@ import UIKit
         XCTAssertFalse(upgrade.exists)
         XCTAssertTrue(item("connection.computerPaired").exists)
         wait(item("connection.route"), "label == 'Direct to printer'")
+        let check = app.buttons["connection.check"]
+        reveal(check); check.tap()
+        XCTAssertEqual(item("connection.check.direct").value as? String, "Live printer report")
+        XCTAssertEqual(item("connection.check.away").value as? String, "Not verified on this connection")
+        XCTAssertFalse(app.buttons["connection.reset"].exists)
+        shot("phone-saved-check-connection")
     }
 
     func testFreshPhoneHandsItsDiscoveredPrinterToANewCompanionAndSaves() throws {
@@ -2045,7 +2086,13 @@ import UIKit
     func testPhoneConfiguredCompanionSavesItsPrinterAfterSixDigits() throws {
         try launch(fixture: nil, extra: ["STUDIO_UI_TEST_COMPUTER_DISCOVERY": "found-v3-ready",
                                        "STUDIO_UI_TEST_GUIDED_COMPANION": "1", "STUDIO_UI_TEST_PAIRING_V3": "saved"])
-        choosePhoneSetupWay("homeAndAway")
+        let start = item("phone.setup.start")
+        XCTAssertTrue(start.waitForExistence(timeout: 15)); reveal(start); start.tap()
+        let shortcut = app.buttons["setup.way.homeAndAway"]
+        wait(shortcut, "label CONTAINS 'Use a printer from Companion'")
+        XCTAssertTrue(shortcut.label.contains("6-digit code"))
+        XCTAssertFalse(app.textFields["setup.find.code"].exists)
+        reveal(shortcut); shot("phone-configured-companion-shortcut"); shortcut.tap()
         XCTAssertTrue(app.buttons["pairing.key.1"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Use the six-digit code in Polyform Slicer Companion. To get a code, choose Pair iPhone or Pair another device."].exists)
         XCTAssertFalse(app.textFields["setup.find.code"].exists)
@@ -2293,7 +2340,10 @@ import UIKit
             XCTAssertFalse(app.staticTexts["device.connection.status"].exists, "Nothing to connect yet")
             start.tap()
             let home = app.buttons["setup.way.home"], away = app.buttons["setup.way.homeAndAway"]
-            XCTAssertTrue(home.waitForExistence(timeout: 10) && away.exists, "The two boxes")
+            XCTAssertTrue(home.waitForExistence(timeout: 10) && away.exists, "Local help and optional away access")
+            XCTAssertTrue(item("setup.find.none").exists, "Discovery runs without choosing a route first")
+            XCTAssertTrue(app.buttons["setup.find.again"].exists)
+            XCTAssertFalse(app.buttons["connection.check"].exists)
             let orientation: UIDeviceOrientation = appearance == "Dark" ? .landscapeLeft : .landscapeRight
             XCUIDevice.shared.orientation = orientation
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)

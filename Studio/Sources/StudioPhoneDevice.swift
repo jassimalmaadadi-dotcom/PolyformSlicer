@@ -146,7 +146,7 @@ extension StudioDeviceView {
 
     private func phoneFilamentCard(_ snapshot: StudioPrinterSnapshot) -> AnyView {
         StudioPhoneCard(section: .filament, title: "Filament") {
-            StudioDeviceFilamentPanel(device: device, snapshot: snapshot, canSyncToProject: false, syncToProject: {},
+            StudioDeviceFilamentPanel(device: device, snapshot: snapshot,
                                       openSheet: { filamentSheet = $0 }, divider: false, phone: true,
                                       openDryingAssistant: { openFromBanner(.showAssistant) })
                 .studioErased()
@@ -315,8 +315,7 @@ extension StudioDeviceView {
 
     // MARK: First setup
 
-    /// Nothing set up yet: one sentence and one button. The button opens the setup sheet,
-    /// with its two boxes (at home, or at home and away).
+    /// Discovery starts in the setup sheet, only after Add printer.
     private var phoneSetUp: AnyView {
         VStack(spacing: StudioSpace.x16) {
             StudioPrinterGlyph(size: 56, color: StudioColor.textTertiary)
@@ -328,7 +327,7 @@ extension StudioDeviceView {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button { device.showsConnection = true } label: {
-                Text("Set up").studioPhoneFont(17, relativeTo: .body, weight: .semibold).foregroundStyle(StudioColor.onAccent)
+                Text("Add printer").studioPhoneFont(17, relativeTo: .body, weight: .semibold).foregroundStyle(StudioColor.onAccent)
                     .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? StudioSpace.x8 : 0)
                     .frame(maxWidth: .infinity).frame(minHeight: 50)
                     .background(StudioColor.accentFill, in: Capsule()).contentShape(Capsule())

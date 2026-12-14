@@ -93,7 +93,7 @@ enum StudioProjectPrinterPresence {
         let review = states.filter(\.needsColorReview).count
         if review > 0 { parts.append("\(review) spool \(review == 1 ? "color" : "colors") to review.") }
         if let wrong = otherSide(states, among: Array(states.indices)) {
-            parts.append(wrong.sentence + (followable ? " Tap Sync to follow the printer." : ""))
+            parts.append(wrong.sentence + (followable ? " Check nozzle routing in Prepare." : ""))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
@@ -116,7 +116,7 @@ enum StudioProjectPrinterPresence {
         if let wrong = otherSide(states, among: plate) {
             // One line in the notice: the side names are in the panel.
             parts.append(wrong.list + " loaded on the other nozzle"
-                + (followable ? ". Tap Sync, then slice again." : ": move the spool or change Nozzle grouping."))
+                + (followable ? ". Check nozzle routing in Prepare, then slice again." : ": move the spool or change Nozzle grouping."))
         }
         return parts.isEmpty ? nil : "Sliced. " + parts.joined(separator: " ")
     }

@@ -26,7 +26,7 @@ struct StudioCompanionDownloadLink: View {
     }
 }
 
-private struct StudioCompanionDownloadPage: View {
+struct StudioCompanionDownloadPage: View {
     @State private var copied = false
 
     var body: some View {
@@ -55,6 +55,15 @@ private struct StudioCompanionDownloadPage: View {
                 }.accessibilityIdentifier("companion.download.copy")
             } header: {
                 StudioFormHeader("Send to your computer")
+            }
+            Section {
+                Text("Finish any prints or transfers and use the same computer account to keep your settings and pairings.")
+                Text("Mac · Quit the original window and leave the app in place. Open the numbered copy alongside it in Applications and choose Install Update. Cancel if Finder asks to replace the original.")
+                    .accessibilityIdentifier("companion.download.mac")
+                Text("Windows · Stop and exit Companion, then run Companion Setup without uninstalling. Automatic updates require Setup on Windows x64. Portable copies can switch to Setup under the same account.")
+                    .accessibilityIdentifier("companion.download.windows")
+            } header: {
+                StudioFormHeader("Upgrading Companion")
             }
         }
         .studioFormRow().studioFormSheet()

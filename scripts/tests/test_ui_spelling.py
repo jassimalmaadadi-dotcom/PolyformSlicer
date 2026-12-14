@@ -24,6 +24,13 @@ class SpellingTests(unittest.TestCase):
         text = 'case .string("cancelled"): return "Canceled"\nText("Cancelled")'
         self.assertEqual(self.words(text, 'StudioControllerContract.swift'), ['Cancelled'])
 
+    def test_status_phase_exemption_is_specific_to_protocol_field(self):
+        phase = '["cancelled", "finished"].contains(job.print_observation?.phase ?? "")'
+        code = 'if ' + phase + ' { Text("cancelled") }'
+        self.assertEqual(self.words(code, 'StudioControllerStore.swift'), ['cancelled'])
+        self.assertEqual(self.words(phase.replace('job.print_observation?.phase', 'label'), 'StudioControllerStore.swift'), ['cancelled'])
+        self.assertEqual(self.words(phase, 'View.swift'), ['cancelled'])
+
     def test_shader_exemption_does_not_hide_another_label(self):
         text = 'static let shaderSource = """\n// colour \\(Shader.header) centre\n"""\nText("Colour")'
         self.assertEqual(self.words(text, 'StudioViewport.swift'), ['Colour'])

@@ -240,6 +240,75 @@ import XCTest
         XCTAssertNil(shared.reason, "An old connection cannot request pairing after setup succeeds")
     }
 
+    func testAddressRecoveryRequiresTheExactSavedPrinterAndOneLocalResult() {
+        let printer = StudioPrinterEndpoint(name: "Desk", host: "192.168.1.20", serial: "31BTEST000001")
+        let other = StudioPrinterEndpoint(name: "Desk", host: printer.host, serial: "OTHERTEST0001")
+        let match = StudioPrinterFinder.Found(host: "192.168.1.44", serial: printer.serial)
+        let lookalike = StudioPrinterFinder.Found(host: "192.168.1.33", serial: other.serial)
+        let outside = StudioPrinterFinder.Found(host: "203.0.113.99", serial: printer.serial)
+        XCTAssertEqual(StudioConnectionSetup.recoveredHost(for: printer, current: printer, found: [lookalike, match]), match.host)
+        XCTAssertNil(StudioConnectionSetup.recoveredHost(for: printer, current: printer, found: [lookalike]))
+        XCTAssertNil(StudioConnectionSetup.recoveredHost(for: printer, current: other, found: [match]))
+        XCTAssertNil(StudioConnectionSetup.recoveredHost(for: printer, current: nil, found: [match]))
+        XCTAssertNil(StudioConnectionSetup.recoveredHost(for: printer, current: printer, found: [outside]))
+        XCTAssertNil(StudioConnectionSetup.recoveredHost(for: printer, current: printer, found: [match, match]))
+    }
+
+    #if targetEnvironment(simulator)
+    func testCheckRequestsOnlyStatusAndHonorsAnExplicitDisconnect() async throws {
+        let transport = ConnectionCheckTransport()
+        let history = StudioModelRestrictionHistory.fixture(session: UUID())
+        let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+            makeTransport: { transport }, modelHistory: history)
+        let controller = StudioControllerStore(credentials: StudioControllerMemoryCredentials(),
+            persistence: StudioControllerMemoryPersistence(), modelHistory: history, makeClient: { _, _ in
+                XCTFail("A read-only check must not initiate a Companion session")
+                throw StudioControllerError.unavailable
+            })
+        XCTAssertTrue(device.connect(name: "Desk", host: "192.168.1.11", serial: "31BTEST000001",
+                                     accessCode: "TESTONLY", remember: true))
+        transport.report()
+        for _ in 0..<100 where !device.statusIsFresh { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(device.statusIsFresh)
+        let before = transport.requests
+        await StudioConnectionSetup.refreshReports(device: device, controller: controller)
+        XCTAssertEqual(transport.requests, before + 1)
+        XCTAssertEqual(transport.connections, 1)
+        XCTAssertEqual(transport.commands, 0)
+        StudioPrinterConnectionAction.disconnect(device: device, controller: controller)
+        let disconnected = transport.requests
+        await StudioConnectionSetup.refreshReports(device: device, controller: controller)
+        XCTAssertEqual(device.phase, .disconnected)
+        XCTAssertEqual(transport.requests, disconnected)
+        XCTAssertEqual(transport.connections, 1)
+        XCTAssertTrue(device.savedAccessCodeAvailable)
+    }
+    #endif
+
+    func testCheckNeedsFreshPrinterEvidenceForEachRoute() {
+        func check(_ route: StudioActiveRoute? = nil, reachable: Bool = false, report: Bool = false,
+                   remote: Bool = false, paired: Bool = true, refused: Bool = false, mismatch: Bool = false) -> StudioConnectionEvidence {
+            StudioConnectionEvidence(livePrinterRoute: route, companionReachable: reachable, matchingReport: report,
+                                     companionRemote: remote, paired: paired, needsPairing: refused, mismatched: mismatch)
+        }
+        XCTAssertEqual(check(.home, paired: false).direct, "Live printer report")
+        XCTAssertEqual(check(.home, paired: false).away, "Not set up")
+        XCTAssertEqual(check().companion, "Paired, no current report")
+        XCTAssertEqual(check().direct, "No current report")
+        XCTAssertEqual(check(reachable: true, remote: true).companion, "Reachable, waiting for printer")
+        for sample in [check(.home), check(reachable: true, report: true), check(reachable: true, remote: true),
+                       check(report: true, remote: true)] {
+            XCTAssertEqual(sample.away, "Not verified on this connection")
+        }
+        XCTAssertEqual(check(.macDirect).away, "Live via Companion")
+        XCTAssertEqual(check(.macRelay).away, "Live via Companion relay")
+        XCTAssertEqual(check(.macRelay).direct, "No current report")
+        XCTAssertEqual(check(reachable: true, report: true, remote: true).away, "Live via Companion")
+        XCTAssertEqual(check(.macRelay, refused: true).away, "Not verified")
+        XCTAssertEqual(check(.home, refused: true).direct, "Live printer report")
+        XCTAssertEqual(check(.macDirect, reachable: true, report: true, remote: true, mismatch: true).away, "Not verified")
+    }
+
     func testTheShortcutNeedsAMacThatIsSetUp() {
         XCTAssertFalse(StudioMacPairingRules.offersShortcut([mac("a")]))
         XCTAssertFalse(StudioMacPairingRules.offersShortcut([mac("a", version: 2)]))
@@ -291,3 +360,22 @@ import XCTest
         }
     }
 }
+
+#if targetEnvironment(simulator)
+private final class ConnectionCheckTransport: StudioLANTransport {
+    private var callback: (@Sendable (StudioLANEvent) -> Void)?
+    var requests = 0, connections = 0, commands = 0
+
+    func connect(host: String, serial: String, accessCode: String, event: @escaping @Sendable (StudioLANEvent) -> Void) {
+        connections += 1
+        callback = event
+    }
+    func report() {
+        callback?(.subscribed)
+        callback?(.message(Data(#"{"print":{"command":"push_status","msg":0,"printer_type":"C12","gcode_state":"IDLE"}}"#.utf8)))
+    }
+    func requestFullStatus() { requests += 1 }
+    func disconnect() { callback = nil }
+    func sendPrinterCommand(_ json: Data, completion: @escaping @Sendable (Bool) -> Void) { commands += 1; completion(false) }
+}
+#endif

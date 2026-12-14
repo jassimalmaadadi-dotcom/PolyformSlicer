@@ -180,6 +180,17 @@ class PrinterLoopbackTests(unittest.TestCase):
                             response = use.getresponse()
                             self.assertEqual(response.status, 200)
                             self.assertEqual(json.loads(response.read())["controller_id"], state["controller_id"])
+                        server.RequestHandlerClass = host.HealthOnly
+                        with patch.object(host, "PORT", server.server_port):
+                            self.assertTrue(host.Host.controller_healthy(state, expected_release=service.health()["companion_build"]))
+                            self.assertFalse(host.Host.controller_healthy(state, expected_release={"build_id": "old"}))
+                            self.assertFalse(host.Host.controller_healthy(dict(state, controller_id="different")))
+                        for verb, route in (("GET", "/v1/status"), ("POST", "/v1/lan-prints"),
+                                            ("PUT", "/v1/artifacts"), ("DELETE", "/v1/health")):
+                            use.request(verb, route, headers={"Authorization": "Bearer " + state["token"]})
+                            response = use.getresponse()
+                            self.assertEqual(response.status, 503)
+                            response.read()
                         use.close()
                     finally:
                         server.shutdown()
@@ -232,7 +243,8 @@ class PrinterLoopbackTests(unittest.TestCase):
 
             destinations = Queue()
 
-            async def no_relay(_state, _tls, _cancelled, notify, *, additional_targets, mobile_connections):
+            async def no_relay(_state, _tls, _cancelled, notify, *, additional_targets, mobile_connections, update_gate):
+                self.assertIsInstance(update_gate, host.ActivityGate)
                 destinations.put((additional_targets, mobile_connections))
                 notify(False, False)
 

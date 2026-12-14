@@ -61,29 +61,6 @@ struct StudioWorkspaceRoot: View, Equatable {
     init(_ value: Value) { self.value = value }
 }
 
-/// Surface the printer setup once for an opened project. Telemetry only redraws
-/// this small observer, not the Prepare canvas.
-private struct StudioOpeningPrinterCheck: View {
-    @ObservedObject var device: StudioDeviceStore
-    let generation: Int
-    let projectModel: String?
-    let ready: Bool
-    let reveal: () -> Void
-    @State private var checked: Int?
-
-    var body: some View {
-        let connected = ready ? device.reportedSetupModel : nil
-        let available = connected != nil && projectModel?.isEmpty == false ? generation : nil
-        Color.clear.frame(width: 0, height: 0)
-            .accessibilityHidden(true)
-            .onChange(of: available, initial: true) { _, candidate in
-                guard let candidate, checked != candidate else { return }
-                checked = candidate
-                if connected != projectModel { reveal() }
-            }
-    }
-}
-
 struct StudioView: View {
     @Environment(\.colorScheme) private var rootColorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -103,8 +80,9 @@ struct StudioView: View {
 
     private func sidebarWidth(for windowWidth: CGFloat) -> CGFloat {
         let expanded = min(max(scaledSidebarWidth, 462), 550)
-        guard model.workspace != .preview, !prepareSidebarExpanded, dynamicTypeSize <= .large else { return expanded }
-        return min(expanded, max(300, windowWidth * 0.30))
+        guard dynamicTypeSize <= .large else { return expanded }
+        if model.workspace != .preview && prepareSidebarExpanded { return expanded }
+        return min(400, max(300, windowWidth * 0.28))
     }
     /// The bottom-left camera controls' width, measured: they grow with the
     /// text size, and the object bar keeps clear of them.
@@ -157,7 +135,9 @@ struct StudioView: View {
     }
     /// One-shot: the next App Settings sheet opens on its backup page.
     @State private var appSettingsOpensBackup = false
-    @State private var appSettingsOpensConnection = false
+    @Environment(\.studioPrinterFleet) private var printerFleet
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var reviewingPreset = false
     @State private var printPlateIntent: UUID?
     @State private var claimedPrintPlateIntent: UUID?
     /// A slice started only because Preview was opened (spec 2.4). Leaving
@@ -257,7 +237,6 @@ struct StudioView: View {
     @State private var framedWarning: UUID?
     @StateObject private var previewDetail = StudioPreviewDetail()
     @State private var previousOneLayer = false
-    @State private var syncKind: StudioPrinterSyncKind = .printer
     @State private var previewTools: [Int] = []
     @State private var previewRoles: [Int] = []
     /// The plate the Plate Settings sheet edits (0-based).
@@ -282,38 +261,53 @@ struct StudioView: View {
             } else { workspaceContent(wide: wide, windowWidth: windowWidth) }
         }
         .background(StudioColor.window)
-        .background { openingPrinterCheck(wide: wide) }
         .onReceive(device.$showsConnection.removeDuplicates().filter { $0 }) { _ in
             // The store also receives setup requests from the printer picker and sidebar.
             Task { @MainActor in
                 device.showsConnection = false
-                if sheet != nil && sheet != .appSettings {
-                    opensPrinterSetupAfterDismissal = true; sheet = nil
-                } else {
-                    appSettingsOpensConnection = true; sheet = .appSettings
-                }
+                if sheet != .printers { openPrinters() }
             }
         }
     }
 
+    /// Every iPad shortcut enters the same destination. Finish dismissing a
+    /// nested inspector or Settings first.
+    private func openPrinters() {
+        if sheet != nil { opensPrinterSetupAfterDismissal = true; sheet = nil }
+        else { sheet = .printers }
+    }
+
     private func appSettings(size: CGSize) -> some View {
-        StudioAppSettings(model: model, device: device, controller: controller, parentColorScheme: rootColorScheme, close: { sheet = nil }, startOnBackup: $appSettingsOpensBackup, startOnConnection: $appSettingsOpensConnection)
+        StudioAppSettings(model: model, device: device, controller: controller, parentColorScheme: rootColorScheme, close: { sheet = nil }, startOnBackup: $appSettingsOpensBackup, openPrinters: { openPrinters() })
         .presentationSizing(StudioSettingsPresentationSizing(availableSize: size))
         .presentationBackground(StudioColor.window)
         // Links, switches and row icons in the app's accent, as in the other sheets.
         .tint(StudioPalette.accentForeground)
     }
 
-    private func openingPrinterCheck(wide: Bool) -> StudioOpeningPrinterCheck {
-        let projectModel = model.catalog.printers.first { $0.name == model.selection.printer }?.printerModel
-        let ready = model.initialized && model.hasObjects && !model.busy && !model.replacingProject &&
-            model.workspace == .prepare && !showsProjectHome && canPresentProjectChange
-        return StudioOpeningPrinterCheck(device: device, generation: model.lane.generation,
-            projectModel: projectModel, ready: ready) {
-            sidebarPresentation.inspectorTab = .printer
-            if wide { prepareSidebarVisible = true }
-            else { sheet = .inspector }
-        }
+    /// Keep project-changing work out of other editing sessions and Print
+    /// review. Printers is a live view of the project, never an approval gate.
+    private var automaticSyncBlocked: Bool {
+        scenePhase != .active || showsProjectHome || (sheet != nil && sheet != .printers && sheet != .inspector)
+            || settingsOpen || settingsDraftState.hasChanges || settingsDraftState.sliceBlockMessage != nil
+            || reviewingPreset || model.canvasMode != .select || model.showExporter || model.isPresentingPackageExport
+            || importerOpen || confirmOpen || model.importQuestion != nil || pendingProjectImport != nil
+            || model.svgRequest != nil || model.textRequest != nil || model.svgEditRequest != nil
+    }
+
+    private func bindPrinter() {
+        model.printerSync.setReviewBlocked(automaticSyncBlocked)
+        model.bindGroupingDevice(device)
+        model.printerSync.bind(model: model, device: device, fleet: printerFleet)
+    }
+
+    private var invitationReady: Bool {
+        let idlePrepare = model.workspace == .prepare && !automaticSyncBlocked && !dropTargeted &&
+            model.simplifyRequest == nil && !pendingNewProject && !pendingOpenSample
+        return (showsProjectHome || model.workspace == .device || idlePrepare) && model.initialized && !model.busy &&
+            model.error == nil && canPresentProjectChange && pendingOpenURL == nil &&
+            pendingProjectImport == nil && pendingNavigatorImport == nil && !model.replacingProject &&
+            !opensPrinterSetupAfterDismissal && openAfterReplacement == nil && slicedExportAfterDismissal == nil
     }
 
     var body: some View {
@@ -325,11 +319,8 @@ struct StudioView: View {
             let wide = geometry.size.width >= 1000 && !dynamicTypeSize.isAccessibilitySize
             let settingsInSheet = settingsOpen
             workspaceScreen(wide: wide, windowWidth: geometry.size.width)
-                .modifier(StudioUsageInvitation(
-                    ready: showsProjectHome && model.initialized && !model.busy && !model.working &&
-                        model.error == nil && canPresentProjectChange && pendingOpenURL == nil &&
-                        pendingProjectImport == nil && pendingNavigatorImport == nil,
-                    controller: controller, additionalCheck: { lanPrinter.blockingJob == nil }))
+                .modifier(StudioUsageInvitation(ready: invitationReady, allowsSharing: showsProjectHome,
+                    reminderOnly: !showsProjectHome && model.workspace == .prepare, workingState: model.workingState))
             // A project error shows in the thin bar over the bottom edge and stays until it is
             // closed. Nothing on the screen moves for it.
             .studioNotice(projectError?.text, tone: .failure, identifier: "studio.error", dismissIdentifier: "studio.error.dismiss",
@@ -347,8 +338,9 @@ struct StudioView: View {
             // Values and menus read as plain text, as in Apple's own iPad apps;
             // the accent marks selection, primary actions and section symbols.
             .tint(Color.primary)
-            .onAppear { wideLayout = wide; model.bindGroupingDevice(device); spoolLedger?.follow(lanPrinter) }
-            .onChange(of: ObjectIdentifier(device)) { _, _ in model.bindGroupingDevice(device) }
+            .onAppear { wideLayout = wide; bindPrinter(); spoolLedger?.follow(lanPrinter) }
+            .onChange(of: ObjectIdentifier(device)) { _, _ in bindPrinter() }
+            .onChange(of: automaticSyncBlocked) { _, blocked in model.printerSync.setReviewBlocked(blocked) }
             .onChange(of: geometry.safeAreaInsets.bottom, initial: true) { _, value in previewBottomSafeArea = value }
             .onChange(of: wide) { _, value in wideLayout = value }
             .onChange(of: previewScheme) { _, scheme in previewColorMode = scheme.colorMode }
@@ -389,7 +381,7 @@ struct StudioView: View {
                 finishNavigatorImportAfterDismissal()
                 if opensPrinterSetupAfterDismissal {
                     opensPrinterSetupAfterDismissal = false
-                    appSettingsOpensConnection = true; sheet = .appSettings
+                    sheet = .printers
                 }
                 if let export = slicedExportAfterDismissal {
                     slicedExportAfterDismissal = nil
@@ -420,9 +412,9 @@ struct StudioView: View {
                 case .profiles:
                     StudioProfileSheet(model: model, startingSection: profileSection, startingMaterialIndex: profileMaterialIndex,
                                        addingFilament: profileAddsFilament, startingPrinter: profileStartingPrinter)
-                case .printerSync:
-                    StudioPrinterSyncSheet(model: model, device: device, kind: syncKind,
-                                           openSetup: { opensPrinterSetupAfterDismissal = true })
+                case .printers:
+                    StudioPrintersDestination(model: model, device: device, controller: controller)
+                        .onDisappear { printerFleet?.settle() }
                         .presentationSizing(StudioSettingsPresentationSizing(availableSize: geometry.size))
                         .presentationBackground(StudioColor.window)
                 case .transform:
@@ -620,16 +612,24 @@ struct StudioView: View {
             } message: {
                 Text("Unsaved changes will be lost.")
             }
-            .task {
+            .task(id: [ObjectIdentifier(device), ObjectIdentifier(controller)]) {
+                printerFleet?.recoveryPrinter = lanPrinter
                 if let testSession = ProcessInfo.processInfo.environment["STUDIO_UI_TEST_SESSION"] {
                     guard UUID(uuidString: testSession) != nil else { return }
-                    StudioAutomaticConnectionRouting.installIdlePredicate(device: device, controller: controller, lanPrinter: lanPrinter)
+                    StudioAutomaticConnectionRouting.installWorkspacePredicates(device: device, controller: controller, fleet: printerFleet, lanPrinter: lanPrinter)
                     return // Fixtures get the strict authority proof, never NWPath monitoring.
                 }
-                await StudioAutomaticConnectionRouting.monitor(device: device, controller: controller, lanPrinter: lanPrinter)
+                await StudioAutomaticConnectionRouting.monitor(device: device, controller: controller, fleet: printerFleet, lanPrinter: lanPrinter)
             }
             .task {
                 model.settingsDraft = settingsDraft
+                #if targetEnvironment(simulator)
+                let env = ProcessInfo.processInfo.environment
+                if env["STUDIO_UI_TEST_USAGE_PROTECTED"] == "1",
+                   case .fixture = StudioUISessionAdmission.decide(environment: env) {
+                    importerOpen = true
+                }
+                #endif
                 await model.start()
                 if model.initialized, let url = pendingOpenURL { receiveOpenURL(url) }
                 await model.openPackageUITestFixtureIfRequested()
@@ -2367,7 +2367,7 @@ struct StudioView: View {
                 openProfiles: { section, index, adding, printer in
                     openProfiles(section, materialIndex: index, addingFilament: adding, printer: printer)
                 },
-                openSync: { kind in syncKind = kind; sheet = .printerSync },
+                openPrinters: { openPrinters() },
                 openSettings: { scope, index in openSettings(scope: scope, materialIndex: index) },
                 openTransform: { tool in model.enterCanvasMode(StudioCanvasMode(tool)) },
                 duplicate: { duplicateSelectedObject() },
@@ -2378,13 +2378,7 @@ struct StudioView: View {
                     openSettings(scope: .all)
                     settingsPresentation.focusedKey = "search"
                 },
-                openPrinterSetup: {
-                    if sheet != nil {
-                        opensPrinterSetupAfterDismissal = true; sheet = nil
-                    } else {
-                        appSettingsOpensConnection = true; sheet = .appSettings
-                    }
-                },
+                reviewingPreset: { reviewingPreset = $0 },
                 resizeSidebar: wideLayout && model.workspace == .prepare && sheet != .inspector && dynamicTypeSize <= .large ? {
                     Self.dismissSidebarEditorIfNeeded()
                     prepareSidebarExpanded.toggle()
@@ -2609,11 +2603,7 @@ struct StudioView: View {
     private var deviceView: some View {
         StudioDeviceView(device: device, controller: controller,
             openPrintConnectionSettings: { printPlateIntent = nil; sheet = .controller },
-            canSyncToProject: !model.busy,
-            syncToProject: {
-                guard !model.busy, sheet == nil else { return }
-                syncKind = .filaments; sheet = .printerSync
-            }, backToPrepare: {
+            backToPrepare: {
                 model.workspace = .prepare
             }, filamentChoices: {
                 guard let printer = StudioFilamentPrinterProfile.resolve(snapshot: device.snapshot, printers: model.catalog.printers) else { return [] }
@@ -2791,8 +2781,14 @@ struct StudioWorkspaceLiveTabs: View {
                        .init(workspace: .preview, symbol: "square.3.layers.3d"),
                        .init(workspace: .device, symbol: "printer", status: deviceStatus)],
                 select: select, reason: reason, observationOwner: device)
-            // With more than one printer: the arrow beside Device picks which one.
-            if let fleet { StudioPrinterArrow(fleet: fleet) }
+            if let fleet, fleet.members.count > 1, !fleet.printers.isEmpty {
+                Button { device.showsConnection = true } label: {
+                    StudioSymbol("chevron.down", size: 12, weight: .semibold, color: StudioColor.textSecondary)
+                        .frame(width: StudioSize.minimumTarget, height: StudioSize.minimumTarget).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Printers").accessibilityValue(fleet.picked.endpoint?.displayName ?? "")
+                .accessibilityIdentifier("workspace.printers")
+            }
         }
         .studioChrome()
     }
@@ -3076,7 +3072,7 @@ private enum StudioSheet: String, Identifiable {
     #if targetEnvironment(simulator)
     case awayAudit
     #endif
-    case navigator, inspector, profiles, printerSync, transform, settings, appSettings, history, controller, bridgePrint, plateSettings, calibration
+    case navigator, inspector, profiles, printers, transform, settings, appSettings, history, controller, bridgePrint, plateSettings, calibration
     var id: String { rawValue }
 }
 

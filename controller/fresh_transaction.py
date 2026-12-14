@@ -50,6 +50,43 @@ LOCK = 'update.lock'
 FINAL = ('committed', 'rolled_back')
 
 
+@contextmanager
+def update_activity(private, *, exclusive=False):
+    """One shared lease per request or tunnel. A swap must drain every lease first."""
+    private = Path(private)
+    require(private.resolve(strict=True) == private, 'update_activity_unavailable')
+    parent = private.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.geteuid()
+            and stat.S_IMODE(parent.st_mode) == 0o700, 'update_activity_unavailable')
+    fd = os.open(private/'update-activity.lock',
+                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o600, 'update_activity_unavailable')
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SetupError('update_busy') from None
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def pairing_fence(private):
+    """The native pairing history and extra-printer editors lock this directory."""
+    fd = os.open(private, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SetupError('update_busy') from None
+        yield
+    finally:
+        os.close(fd)
+
+
 class FreshServices(LaunchAgentServices):
     """launchd, plus health as this layout reports it: the app's executable is the
     service and the Python process that answers is its child."""
@@ -99,9 +136,11 @@ class FreshServices(LaunchAgentServices):
         if probe['kind'] == 'process_running':
             # The relay may be down while the Mac is fixed at home: running is enough.
             return True
-        if probe['kind'] == 'connector_file':
+        if probe['kind'] in ('connector_file', 'connector_build'):
             value = json.loads(read_private(probe['path'], 8192))
-            if not (value.get('build_id') == build and value.get('ready') is True and type(value.get('pid')) is int and
+            ready = value.get('ready')
+            if not (value.get('build_id') == build and type(ready) is bool
+                    and (ready or probe['kind'] == 'connector_build') and type(value.get('pid')) is int and
                     0 <= time.time() - value['updated'] <= 45): return False
             if value['pid'] == service: return True
             parent = subprocess.run(['/bin/ps', '-o', 'ppid=', '-p', str(value['pid'])], capture_output=True, text=True, timeout=5)

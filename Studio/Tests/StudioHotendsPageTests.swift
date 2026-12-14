@@ -159,24 +159,25 @@ final class StudioHotendsPageTests: XCTestCase {
         XCTAssertFalse(StudioPrintHotendChoice.assignmentValid([0, -1, 17], slice: dynamic, nozzles: nozzles, replacementTarget: nil))
     }
 
+    private func review(session: UUID, revision: UInt64 = 1, sha: String = String(repeating: "a", count: 64),
+                        type: String = "HS01", nozzleID: Int = 0, amsSession: UUID? = nil,
+                        slice: StudioPrintHotendChoice.Slice) throws -> StudioPrintHotendChoice.Review {
+        func binding(_ value: UUID) -> StudioH2CObservationBinding {
+            .init(deviceKey: String(repeating: "c", count: 64), transportSessionID: value, selectionGeneration: 1, connectionGeneration: 1)
+        }
+        let path = "/offline/synthetic.gcode.3mf", source = String(repeating: "d", count: 40)
+        let package = try StudioPrintPackage(path: path, receipt: ["schema_version": 1, "structurally_verified": true,
+            "physical_print_qualified": false, "revision": revision, "source_sha": source, "archive_sha256": sha,
+            "gcode_sha256": String(repeating: "b", count: 64), "path": path], expectedRevision: revision, sourceCommit: source)
+        return .init(slice: slice,
+            inventory: .init(kind: .printer, binding: binding(session), model: "Bambu Lab H2C", nozzles: [reviewedNozzle(nozzleID, type: type)]),
+            ams: .init(kind: .filaments, binding: binding(amsSession ?? session), model: "Bambu Lab H2C"),
+            replacementTarget: nil, package: package, filaments: [], calibration: 2)
+    }
+
     func testRecommendedReviewMustExistAndStayBoundToSessionPackageAndSlice() throws {
         let slice = try XCTUnwrap(StudioPrintHotendChoice.slice(routing: slicedRouting([materialRoute()], dynamic: false), diameters: [0.4, 0.4]))
         let session = UUID()
-        func review(session: UUID, revision: UInt64 = 1, sha: String = String(repeating: "a", count: 64),
-                    type: String = "HS01", nozzleID: Int = 0, amsSession: UUID? = nil,
-                    slice: StudioPrintHotendChoice.Slice) throws -> StudioPrintHotendChoice.Review {
-            func binding(_ value: UUID) -> StudioH2CObservationBinding {
-                .init(deviceKey: String(repeating: "c", count: 64), transportSessionID: value, selectionGeneration: 1, connectionGeneration: 1)
-            }
-            let path = "/offline/synthetic.gcode.3mf", source = String(repeating: "d", count: 40)
-            let package = try StudioPrintPackage(path: path, receipt: ["schema_version": 1, "structurally_verified": true,
-                "physical_print_qualified": false, "revision": revision, "source_sha": source, "archive_sha256": sha,
-                "gcode_sha256": String(repeating: "b", count: 64), "path": path], expectedRevision: revision, sourceCommit: source)
-            return .init(slice: slice,
-                inventory: .init(kind: .printer, binding: binding(session), model: "Bambu Lab H2C", nozzles: [reviewedNozzle(nozzleID, type: type)]),
-                ams: .init(kind: .filaments, binding: binding(amsSession ?? session), model: "Bambu Lab H2C"),
-                replacementTarget: nil, package: package, filaments: [], calibration: 2)
-        }
         let original = try review(session: session, slice: slice)
         XCTAssertNil(StudioPrintHotendChoice.reviewProblem(mapping: [0], reviewed: original, current: original))
         XCTAssertNotNil(StudioPrintHotendChoice.reviewProblem(mapping: [0], reviewed: nil, current: nil))
@@ -209,6 +210,194 @@ final class StudioHotendsPageTests: XCTestCase {
             replacementTarget: fixed.replacementTarget, package: fixed.package, filaments: fixed.filaments, calibration: fixed.calibration)
         XCTAssertNotNil(StudioPrintHotendChoice.fixedLeftReviewProblem(reviewed: fixed, current: changedSpool),
                         "The frozen review must reject a spool change during upload")
+    }
+
+    private func assignmentRequest() throws -> StudioHotendAssignment.Request {
+        let slice = try XCTUnwrap(StudioPrintHotendChoice.slice(routing: slicedRouting([materialRoute()], dynamic: false),
+                                                               diameters: [0.4, 0.4]))
+        let review = try review(session: UUID(), slice: slice)
+        let proof = StudioRemotePrintModelProof(controllerID: UUID(), controllerSession: UUID(), connectionGeneration: UUID(),
+            printerSerialSHA256: review.inventory.binding.deviceKey, printerSubscription: UUID(),
+            printerModel: "O1C", printerProduct: "Bambu Lab H2C")
+        return .init(plate: 0, route: .companion(proof), review: review)
+    }
+
+    func testBlockedAssignmentOnlyQueriesAfterProofAndCoalescesRepeatedReports() throws {
+        let input = StudioHotendAssignment.Input.eligible(try assignmentRequest())
+        let reason = "Companion needs the printer’s model code."
+        var state = StudioHotendAssignment()
+        XCTAssertTrue(state.update(.blocked(reason)))
+        XCTAssertNil(state.token)
+        XCTAssertNil(state.deadline)
+        XCTAssertEqual(state.message, reason)
+        XCTAssertFalse(state.update(.blocked(reason), retry: true))
+        XCTAssertTrue(state.update(input))
+        let id = try XCTUnwrap(state.token)
+        let deadline = try XCTUnwrap(state.deadline)
+        for _ in 0..<10 {
+            XCTAssertFalse(state.update(input))
+            XCTAssertFalse(state.update(input, retry: true))
+            XCTAssertEqual(state.token, id)
+            XCTAssertEqual(state.deadline, deadline)
+        }
+        XCTAssertTrue(state.finish(id, current: input, result: .success([0])))
+        XCTAssertNil(state.message)
+        XCTAssertNil(state.token)
+        XCTAssertEqual(state.recommendation, [0])
+        XCTAssertFalse(state.update(input))
+        XCTAssertFalse(state.finish(id, current: input, result: .failure(.message("late error"))))
+        XCTAssertEqual(state.recommendation, [0])
+    }
+
+    func testV0WearFilamentAndColorInvalidatePendingAndCompletedRecommendations() throws {
+        let initial = try assignmentRequest()
+        func request(_ wear: Double = 1, _ filament: String = "ASA", _ color: String = "000000FF") -> StudioHotendAssignment.Request {
+            var review = initial.review
+            review.v0Nozzles = StudioPrintHotendChoice.Review.queryNozzles([
+                .init(id: 0, diameter: 0.4, type: "HS01", status: 0, wear: wear, filamentID: filament, color: color)
+            ])
+            return .init(plate: 0, route: initial.route, review: review)
+        }
+        let original = request(), input = StudioHotendAssignment.Input.eligible(original)
+        for changed in [request(2), request(1, "PLA"), request(1, "ASA", "FFFFFFFF")] {
+            let next = StudioHotendAssignment.Input.eligible(changed)
+            XCTAssertFalse(original.sameQuery(as: changed))
+            var state = StudioHotendAssignment()
+            XCTAssertTrue(state.update(input))
+            let first = try XCTUnwrap(state.token)
+            XCTAssertFalse(state.finish(first, current: next, result: .success([0])))
+            XCTAssertTrue(state.finish(first, current: input, result: .success([0])))
+            XCTAssertNotNil(StudioPrintHotendChoice.reviewProblem(mapping: state.recommendation, reviewed: original.review,
+                                                                  current: changed.review))
+            XCTAssertTrue(state.update(next))
+            XCTAssertNil(state.recommendation)
+            XCTAssertNotNil(state.token)
+        }
+    }
+
+    func testStatusInterruptionsKeepOriginalAssignmentDeadlineAndRetireOldTokens() throws {
+        let input = StudioHotendAssignment.Input.eligible(try assignmentRequest())
+        var state = StudioHotendAssignment()
+        let start = ContinuousClock.now
+        XCTAssertTrue(state.update(input, now: start))
+        for seconds in [1, 12, 27, 29, 30] {
+            let old = try XCTUnwrap(state.token)
+            XCTAssertTrue(state.update(.blocked("Refreshing"), now: start + .seconds(seconds)))
+            XCTAssertTrue(state.update(.blocked("Waiting"), now: start + .seconds(seconds)))
+            XCTAssertTrue(state.update(input, now: start + .seconds(seconds)))
+            XCTAssertFalse(state.finish(old, current: input, result: .success([0]), now: start + .seconds(seconds)))
+            if seconds < 30 { XCTAssertEqual(state.deadline, start + .seconds(30)) }
+        }
+        XCTAssertEqual(state.message, StudioHotendAssignment.timeoutMessage)
+        XCTAssertNil(state.token)
+        XCTAssertTrue(state.update(input, retry: true, now: start + .seconds(31)))
+        XCTAssertEqual(state.deadline, start + .seconds(61))
+    }
+
+    func testAssignmentDeadlineWinsEvenIfTheTransportResumesFirstAndRequiresManualRetry() throws {
+        let input = StudioHotendAssignment.Input.eligible(try assignmentRequest())
+        let start = ContinuousClock.now
+        var state = StudioHotendAssignment()
+        XCTAssertTrue(state.update(input, now: start))
+        let id = try XCTUnwrap(state.token)
+        XCTAssertEqual(state.deadline, start + .seconds(30))
+        XCTAssertTrue(state.finish(id, current: input, result: .success([0]), now: start + .seconds(30)))
+        XCTAssertEqual(state.message, StudioHotendAssignment.timeoutMessage)
+        XCTAssertNil(state.token)
+        XCTAssertNil(state.recommendation)
+        XCTAssertFalse(state.update(input))
+        XCTAssertTrue(state.update(.blocked("Waiting for Companion")))
+        XCTAssertTrue(state.update(input))
+        XCTAssertNil(state.token, "A transient status change must not loop on the same failed query")
+        XCTAssertEqual(state.message, StudioHotendAssignment.timeoutMessage)
+        XCTAssertTrue(state.update(input, retry: true))
+        let retry = try XCTUnwrap(state.token)
+        XCTAssertNotEqual(id, retry)
+        XCTAssertFalse(state.finish(id, current: input, result: .success([0])))
+        XCTAssertTrue(state.finish(retry, current: input, result: .failure(.message("No compatible hotend"))))
+        XCTAssertEqual(state.message, "No compatible hotend")
+        XCTAssertFalse(state.update(input))
+        XCTAssertTrue(state.update(input, retry: true))
+        let final = try XCTUnwrap(state.token)
+        XCTAssertTrue(state.finish(final, current: input, result: .success([0])))
+        XCTAssertEqual(state.recommendation, [0])
+    }
+
+    func testAssignmentRejectsStaleRouteProofPlateAndPrinterBeforeAndAfterSupersession() throws {
+        let request = try assignmentRequest()
+        guard case .companion(let proof) = request.route else { return XCTFail() }
+        let reconnect = StudioRemotePrintModelProof(controllerID: proof.controllerID, controllerSession: proof.controllerSession,
+            connectionGeneration: UUID(), printerSerialSHA256: proof.printerSerialSHA256, printerSubscription: proof.printerSubscription,
+            printerModel: proof.printerModel, printerProduct: proof.printerProduct)
+        let input = StudioHotendAssignment.Input.eligible(request)
+        let replacement = try review(session: UUID(), slice: request.review.slice)
+        let changes: [StudioHotendAssignment.Input] = [
+            .eligible(.init(plate: 0, route: .direct, review: request.review)),
+            .eligible(.init(plate: 0, route: .companion(reconnect), review: request.review)),
+            .eligible(.init(plate: 1, route: request.route, review: request.review)),
+            .eligible(.init(plate: 0, route: request.route, review: replacement)),
+            .blocked("Refresh the printer in Companion"), .inactive
+        ]
+        for changed in changes {
+            var state = StudioHotendAssignment()
+            XCTAssertTrue(state.update(input))
+            let stale = try XCTUnwrap(state.token)
+            XCTAssertFalse(state.finish(stale, current: changed, result: .success([0])))
+            XCTAssertTrue(state.update(changed))
+            XCTAssertFalse(state.finish(stale, current: input, result: .success([0])))
+            XCTAssertFalse(state.finish(stale, current: changed, result: .failure(.message("late timeout"))))
+            XCTAssertNil(state.recommendation)
+            if case .eligible = changed {
+                XCTAssertNotNil(state.token)
+                XCTAssertNotEqual(state.token, stale)
+            } else {
+                XCTAssertNil(state.token)
+                XCTAssertNil(state.deadline)
+            }
+        }
+    }
+
+    func testUnrelatedTrayChangesCannotKeepRestartingTheAssignment() throws {
+        let request = try assignmentRequest()
+        let original = request.review
+        var ams = original.ams
+        ams.slots.append(.init(amsID: 0, trayID: 1, physicalExtruderID: 0, filamentID: "GFA00",
+                              presetID: "", material: "PLA", color: "FFFFFF"))
+        let newReview = StudioPrintHotendChoice.Review(slice: original.slice, inventory: original.inventory, ams: ams,
+            replacementTarget: original.replacementTarget, package: original.package,
+            filaments: original.filaments, calibration: original.calibration)
+        let input = StudioHotendAssignment.Input.eligible(request)
+        let changed = StudioHotendAssignment.Input.eligible(.init(plate: request.plate, route: request.route, review: newReview))
+        var state = StudioHotendAssignment()
+        XCTAssertTrue(state.update(input))
+        let id = try XCTUnwrap(state.token)
+        XCTAssertTrue(state.update(changed))
+        XCTAssertNil(state.token)
+        XCTAssertNotNil(state.message)
+        XCTAssertFalse(state.finish(id, current: changed, result: .success([0])))
+        XCTAssertTrue(state.update(input))
+        XCTAssertNil(state.token)
+        XCTAssertTrue(state.update(input, retry: true))
+        XCTAssertNotNil(state.token)
+    }
+
+    @MainActor func testMissingCompanionAPINeverFallsBackToDirectMapping() async throws {
+        let request = try assignmentRequest()
+        var directCalls = 0
+        do {
+            _ = try await request.route.query([:], api: nil) { _ in directCalls += 1; return [:] }
+            XCTFail("An unavailable Companion API must block")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Companion"))
+        }
+        XCTAssertEqual(directCalls, 0)
+        _ = try await StudioHotendAssignment.Route.direct.query(["version": 1], api: nil) { body in
+            directCalls += 1
+            XCTAssertEqual(body["command"] as? String, "get_auto_nozzle_mapping")
+            XCTAssertEqual(body["version"] as? Int, 1)
+            return [:]
+        }
+        XCTAssertEqual(directCalls, 1)
     }
 
     func testPendingPrintChoiceOnlyAllowsCompatibleHealthyHotends() {

@@ -43,9 +43,9 @@ org.polyform.Studio.ControllerPrinterLink`, then `codesign --verify --deep
 
 ## Polyform Slicer Companion v0.1 Beta
 
-Build 29 ships as a separate numbered app. The reviewed customer update keeps the path recorded by your original installation, including custom names. See [Updating a paired Mac](#updating-a-paired-mac).
+Build 31 is a separate numbered app for Apple silicon Macs. The reviewed customer update keeps the path recorded by your original installation, including custom names. See [Updating a paired Mac](#updating-a-paired-mac).
 
-Design: `companion-mom-easy-20261114/DESIGN.md` (owner notes). Opening the app
+Opening the app
 in `/Applications` or `~/Applications` gets an identity and its own relay route
 by itself (`fresh_install --action prepare-identity`, `CompanionRelayEnrollment`)
 and shows a 6-digit code. Nothing on the Mac asks for a printer, a code or a
@@ -273,7 +273,8 @@ Use a relocatable Apple silicon CPython 3.13.18 runtime with OpenSSL 3.5.9 and t
 Run the metadata and update tests from the repository root before signing.
 
 ~~~sh
-python3.12 -B -m unittest controller.tests.test_companion_beta_metadata controller.tests.test_fresh_update
+python3.12 -B -m unittest controller.tests.test_companion_beta_metadata controller.tests.test_fresh_update \
+  controller.tests.test_fresh_night controller.tests.test_mac_update controller.tests.test_update_feed
 ~~~
 
 Supply the runtime paths and Developer ID identity for the build.
@@ -289,12 +290,12 @@ xcrun notarytool submit "$COMPANION_RELEASE_OUTPUT/notarization-input.zip" \
 After Apple accepts the submission, staple the ticket to the signed app, archive it, then extract and verify the customer copy. Run these commands with a new extraction directory.
 
 ~~~sh
-companion_app="$COMPANION_RELEASE_OUTPUT/staged/Polyform Slicer Companion 29.app"
-download="$COMPANION_RELEASE_OUTPUT/Polyform-Slicer-Companion-macOS-arm64-build29.zip"
+companion_app="$COMPANION_RELEASE_OUTPUT/staged/Polyform Slicer Companion 31.app"
+download="$COMPANION_RELEASE_OUTPUT/Polyform-Slicer-Companion-macOS-arm64-build31.zip"
 xcrun stapler staple "$companion_app"
 ditto -c -k --norsrc --keepParent "$companion_app" "$download"
 ditto -x -k "$download" "$COMPANION_RELEASE_OUTPUT/verify"
-extracted="$COMPANION_RELEASE_OUTPUT/verify/Polyform Slicer Companion 29.app"
+extracted="$COMPANION_RELEASE_OUTPUT/verify/Polyform Slicer Companion 31.app"
 xcrun stapler validate "$extracted"
 codesign --verify --deep --strict "$extracted"
 spctl --assess --type execute --verbose=4 "$extracted"
@@ -303,18 +304,18 @@ spctl --assess --type execute --verbose=4 "$extracted"
 
 Submit the exact signed package. An Xcode export that re-signs the runtime binaries changes the file hashes in the sealed manifest. Verify that the final ZIP contains the same signed files with only the stapled ticket added.
 
-### Build 29 installation checks
+### Build 31 installation checks
 
-Use two disposable native Mac profiles. Keep the owner’s installation untouched. In the first, open the extracted customer copy as a new user, finish setup with test devices and verify the app and both services after login. In the second, start with the public build 28 ZIP from `v1.1.2-companion.12473` and verify its published checksum. The expected SHA-256 is `a4e1d07549583438f30fdf5570e0b247fbf4fc6cdb4a56339c00ff78a52ded4b`.
+Use two disposable native Mac profiles. Keep the owner’s installation untouched. In the first, open the extracted customer copy as a new user, finish setup with test devices and verify the app and both services after login. In the second, start with the public build 29 ZIP from `v1.1.3-companion.12474` and verify its published checksum. The expected SHA-256 is `9be5199046dd07a6957a9f672dcf7646d7ec06b87798451b60a098a046eb068e`.
 
-Use synthetic printer and device records. Exercise the installed update, check that the original pairings, printer choices and permissions survive, then verify both services report the new build after restart. Exercise failure recovery in a disposable copy. The build 28 customer app uses `FreshRuntime` and `controller.fresh_update`. The separate supervised-server migration allowlist does not apply to this package. A fixture with simulated services covers data migration and rollback only. Record native installation and restart results separately.
+Use synthetic printer and device records. Exercise the installed update, check that the original pairings, printer choices and permissions survive, then verify both services report the new build after restart. Exercise failure recovery in a disposable copy. The build 29 customer app uses `FreshRuntime` and `controller.fresh_update`. The separate supervised-server migration allowlist does not apply to this package. A fixture with simulated services covers data migration and rollback only. Record native installation and restart results separately.
 
 ### Updating a paired Mac
 
-These are the qualification steps for build 29. Distribution remains on hold until the signed customer package passes native testing.
+Use the numbered app to upgrade a paired Mac. The source link in the packaged notice points to this release even though the notice was prepared during beta testing.
 
 1. Finish any print, transfer, camera session or pending setup. Quit the original Companion window. Leave the original app in place and its background services running.
-2. Open the verified ZIP and move **Polyform Slicer Companion 29.app** into Applications as a separate copy. If Finder asks to replace anything, cancel. Open the numbered copy. A new installation without saved setup follows the usual pairing flow.
+2. Open the verified ZIP and move **Polyform Slicer Companion 31.app** into Applications as a separate copy. If Finder asks to replace anything, cancel. Open the numbered copy. A new installation without saved setup follows the usual pairing flow.
 3. Check the installed and offered build numbers. If you expected an update and see fresh setup, quit and verify that you are signed in to the original Mac account. Do not pair again.
 4. Select **Install Update** once. Leave the window open while Companion checks the installation again, keeps a copy of your old app and restarts its services. A stale review or active work stops the update. Resolve the message before checking again.
 5. After success choose **Show Updated App**, quit the separate update copy and open the updated original. Check each saved printer and device pairing, away-from-home status and login preference. Restart and sign back in to confirm the same setup. Only the separate update copy can be put away after verification.
@@ -323,9 +324,19 @@ If startup fails and Companion confirms restoration, open the original to check 
 
 For qualification, inspect the private backup directory beside the installed app, named `.polyform-companion-backup-*`. The previous app resides in `rollback/previous/`. Verify the previous signature and the saved file hashes. For an interrupted backup, the installed app resumes the committed journal. Preserve the work directory if recovery cannot finish. Use a disposable test account for failure injection.
 
+### Automatic updates from build 31
+
+Build 30 and earlier need the one-time numbered installer above. After installation, the title bar shows the running build, even when the app keeps an older filename. The **Updates…** button on the connections screen opens settings. **Check for Updates…** in the app menu checks immediately. A manual check can download a verified archive while automatic updates are off. It cannot install that archive. Enable automatic updates or use the separate official installer.
+
+Automatic updates start enabled. The existing per-user LaunchAgent runs at 03:30 local time. Installation is limited to 03:00–05:00. Quit the window when finished. The services stay available in the background. A print, paused job, pending transfer, camera stream, pairing change or uncertain activity postpones the update. An unavailable feed leaves the installation alone.
+
+The installed app runs `controller.mac_update`. It checks the signed Mac feed using the public verification key in `controller/update_trust.py`. Publish the short-lived signed manifest only after verifying the final stapled ZIP. Its checksum must cover those exact bytes. The owner-only `private/updates` directory holds the setting and cache. The expected ZIP has one root named `Polyform Slicer Companion <build>.app`. The updater checks the archive, team, Developer ID, bundle identity, runtime seals, increasing build number and Gatekeeper notarization before activation. It checks the copy again before stopping services. It keeps the original app path and the existing 03:30 registration. A failed service restart triggers restoration. Keep any recovery files until the app confirms a healthy installation.
+
+Verify a second update with another signed build in a disposable profile. Check that the service heartbeat and controller identify the new build, that both mobile pairings remain usable, and that the restored app starts again after an induced health failure. Offline tests use synthetic records, a test signing key and simulated services. They do not qualify real Apple signatures, hardware, release availability or native installation.
+
 ### Operator checks
 
-**Do not use Finder Replace on a paired installation.** The existing manifest pins the helper and its runtime. Replacing the app alone leaves stale pins and startup fails with `runtime_file_changed`. Keep the working app in place. The published ZIP contains an app. It does not stage an upgrade for the night agent. That agent reads a separately prepared `updates/ready/Studio Companion.app` under the Companion data directory at 03:30 local time. It does not fetch release assets.
+**Do not use Finder Replace on a paired installation.** The existing manifest pins the helper and its runtime. Replacing the app alone leaves stale pins and startup fails with `runtime_file_changed`. Keep the working app in place. The older staged-app folder is no longer an unattended update source.
 
 The explicit update tool is for operators. Run it only within the disposable test account that owns the installation. It resolves the account home via `getpwuid`, so overriding `HOME` will not isolate a test. Never use sudo. Close Companion windows, keep the two existing services available and make sure there is no active print, transfer, camera stream or pending setup. Verify the customer ZIP checksum, ticket, Developer ID, team, Gatekeeper result and offline check above before executing anything from the candidate.
 

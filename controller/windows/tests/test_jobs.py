@@ -146,6 +146,8 @@ class FixturePrinter:
         self.reports.append({"print": report})
     def request_version(self, client, serial, sequence):
         if (version := next(self.versions, None)) is not None:
+            if version.get("sequence_id") == "echo":
+                version = dict(version, sequence_id=str(sequence))
             self.reports.append({"info": version})
 
     def receive_report(self, client, serial, *, timeout, fresh_only=False):
@@ -415,6 +417,116 @@ class JobRoutesTests(unittest.TestCase):
                     self.assertEqual(sent["subtask_id"], "0")
                     self.assertEqual(printer.files["/" + sent["file"]], b"x"*100)
 
+    def test_product_h2c_verified_a4_right_and_final_recheck(self):
+        self.service.lan_print_artifact = lambda _: dict(
+            sha256="a"*64, byte_count=100, plates=[1], path=self.service.artifacts/"fixture.3mf")
+        version = dict(command="get_version", sequence_id="echo", module=[dict(name="ota", product_name="Bambu Lab H2C")])
+        legacy = dict(stat=0, pos=1, info=1)
+        holders = {"legacy": legacy, "uncalibrated": dict(legacy, info=0), "ab": dict(stat=0, info2=129)}
+        changed = {"empty": {}, "bool": dict(info=True), "null": dict(legacy, info2=None),
+                   "malformed": dict(legacy, info2=False), "blank": dict(legacy, info2=""),
+                   "unknown": dict(legacy, info2=30), "h3c": dict(legacy, info2=131),
+                   "p3c": dict(legacy, info2=133), "busy": dict(legacy, stat=1)}
+        def status(fault=""):
+            result = dict(fun="0" if fault == "fun" else "1000000000000000",
+                          device=dict(extruder=dict(state=2, info=[dict(id=0), dict(id=0 if fault == "ids" else 1)]),
+                                      nozzle=dict(info=[dict(id=16, type="HH01" if fault == "flow" else "HS01", diameter=0.6 if fault == "size" else 0.4,
+                                                             stat=1 if fault == "stat" else 0)])),
+                          ams=dict(ams_exist_bits="1", tray_exist_bits="0" if fault == "removed" else "8",
+                                   ams=[dict(id="0", info="103" if fault == "left" else "003", tray=[
+                                       dict(id="3", tray_type="PETG" if fault == "material" else "PLA",
+                                            tray_color="00000000" if fault == "color" else "ABCDEF12")])]))
+            if fault == "code":
+                result["printer_type"] = "O1C2"
+            if fault == "firmware":
+                result["upgrade_state"] = dict(consistency_request=True)
+            if fault == "running":
+                result["gcode_state"] = "RUNNING"
+            return result
+        for fault in ("", *holders, *changed, "running", "ids", "fun", "removed", "color", "left", "material", "size", "stat", "code",
+                      "wrong", "sequence", "missing", "flow", "firmware", "alias", "collision", "retarget"):
+            with self.subTest(fault=fault), self.model_reports(version=version) as send:
+                updates = [status(), status(), status(fault)]
+                if fault:
+                    for update in updates:
+                        update["device"]["holder"] = holders.get(fault, legacy)
+                    if fault in changed:
+                        updates[-1]["device"]["holder"] = changed[fault]
+                alias = fault in ("alias", "collision", "retarget")
+                if alias:
+                    for update in updates:
+                        nozzle = update["device"]["nozzle"]
+                        nozzle["tar_id"] = 18
+                        nozzle["info"][0]["id"] = 0
+                    if fault == "collision":
+                        nozzle["info"].append(dict(nozzle["info"][0], id=18))
+                    if fault == "retarget":
+                        nozzle["tar_id"] = 17
+                wire = 18 if alias else 16
+                versions = [version, version]
+                if fault != "missing":
+                    versions.append({"wrong": dict(version, module=[dict(name="ota", product_name="Bambu Lab H2D")]),
+                                     "sequence": dict(version, sequence_id="0")}.get(fault, version))
+                printer = FixturePrinter(model=None, versions=versions, status_updates=updates)
+                with self.attach(self.fixture_sender(printer, rack_worker=True)):
+                    path = "/v1/lan-prints"
+                    self.assertNotIn("h2c_product_review", self.service.status()["lan_print"])
+                    send(dict(print=dict(command="push_status", msg=0, gcode_state="IDLE", **updates[0])))
+                    current = self.service.status()
+                    self.assertEqual(current["lan_print"]["h2c_product_review"], 1)
+                    self.assertEqual(current["lan_print"]["h2c_tool_review"], 1)
+                    self.assertEqual(current["lan_print"]["feed_review"], 1)
+                    self.assertIsNone(current["printer_model_evidence"]["printer_type"])
+                    body = self.request()
+                    body["options"]["use_ams"] = True
+                    body["mapping"] = dict(ams_mapping=[3], ams_mapping2=[dict(ams_id=0, slot_id=3)], nozzle_mapping=[wire])
+                    body["feed_review"] = dict(schema_version=2, product_name="Bambu Lab H2C",
+                        printer_serial_sha256=SERIAL_HASH, subscription_id=current["printer_model_subscription"]["session_id"],
+                        artifact_sha256="a"*64, plate_index=1, tools=[dict(id=wire, diameter_um=400, actual_id=0 if alias else wire, nozzle_type="HS01")],
+                        feeds=[dict(index=0, ams_id=0, slot_id=3, physical=0, material="PLA", color="#ABCDEF12")],
+                        nozzle_mapping=[wire])
+                    self.assertEqual(self.call("POST", path, body)[0], 202)
+                    job = self.wait_for(path + "/" + body["job_id"], "job", {"printing", "failed", "uncertain"})
+                    accepted = fault in ("", "alias") or fault in holders
+                    self.assertEqual(job["state"], "printing" if accepted else "failed")
+                    self.assertEqual(len(printer.frames), int(accepted))
+                    if accepted:
+                        self.assertEqual(printer.frames[0]["ams_mapping"], [3])
+                        self.assertEqual(printer.frames[0]["nozzle_mapping"], [wire])
+                        self.assertNotIn("feed_review", printer.frames[0])
+
+    def test_coded_h2c_pins_type_with_legacy_and_enhanced_clients_and_rechecks_owner(self):
+        self.service.lan_print_artifact = lambda _: dict(
+            sha256="a"*64, byte_count=100, plates=[1], path=self.service.artifacts/"fixture.3mf")
+        for fault in ("", "flow", "legacy", "owner", "missing"):
+            with self.subTest(fault=fault), self.model_reports(model="O1C2"):
+                def status(kind):
+                    return dict(device=dict(nozzle=dict(info=[dict(id=16, type=kind, stat=0, diameter=0.4)])),
+                                ams=dict(ams_exist_bits="1", tray_exist_bits="8", ams=[dict(id="0", info="003",
+                                    tray=[dict(id="3", tray_color="ABCDEF12", tray_type="PLA")])]))
+                printer = FixturePrinter(status_updates=[status("HS01"), status("HS01"),
+                    status(None if fault == "missing" else "HH01" if fault in ("flow", "legacy") else "HS01")])
+                sender = self.fixture_sender(printer, rack_worker=True)
+                with self.attach(sender):
+                    self.assertEqual(self.service.status()["lan_print"]["h2c_tool_review"], 1)
+                    body = self.request()
+                    body["options"]["use_ams"] = True
+                    body["mapping"] = dict(ams_mapping=[3], ams_mapping2=[dict(ams_id=0, slot_id=3)], nozzle_mapping=[16])
+                    tool = dict(id=16, diameter_um=400)
+                    if fault != "legacy":
+                        tool.update(nozzle_type="HS01", actual_id=16)
+                    body["feed_review"] = dict(schema_version=1, printer_type="O1C2", printer_serial_sha256=SERIAL_HASH,
+                        subscription_id=self.service._native_model_sink.session, artifact_sha256="a"*64, plate_index=1,
+                        tools=[tool], nozzle_mapping=[16],
+                        feeds=[dict(index=0, ams_id=0, slot_id=3, physical=0, material="PLA", color="#ABCDEF12")])
+                    def authorized():
+                        return fault != "owner" or not sender.pending or not sender.pending[2].is_set()
+                    authorized.require = lambda *a, **k: None
+                    self.service.lan_print.submit(body, authorized=authorized)
+                    job = self.wait_for("/v1/lan-prints/" + body["job_id"], "job", {"failed", "printing", "uncertain"})
+                    self.assertEqual(job["state"], "failed" if fault else "printing")
+                    self.assertEqual(len(printer.frames), 0 if fault else 1)
+
     def test_reviewed_two_color_permutation_crosses_each_non_rack_sender(self):
         self.service.lan_print_artifact = lambda _: dict(
             sha256="a"*64, byte_count=100, plates=[1], path=self.service.artifacts/"fixture.3mf")
@@ -430,7 +542,7 @@ class JobRoutesTests(unittest.TestCase):
                         dict(id="2", tray_type="PETG", tray_color="ABCDEF12")])]))
                 if dual:
                     status["device"] = dict(nozzle=dict(info=[
-                        dict(id=0, diameter=0.4, stat=0), dict(id=1, diameter=0.6, stat=0)]))
+                        dict(id=0, diameter=0.4, stat=0, type="HS01"), dict(id=1, diameter=0.6, stat=0)]))
                 is_a1 = model in ("N1", "N2S")
                 printer = FixturePrinter(model=model, drop_reply=is_a1, a1_status="matching" if is_a1 else None,
                                          status_updates=[status])
@@ -705,6 +817,34 @@ class JobRoutesTests(unittest.TestCase):
             self.assertEqual(download["result"]["file"]["sha256"], hashlib.sha256(b"stored sample").hexdigest())
             stored = storage("store_file", artifact_id=self.artifact_id, artifact_sha256="a"*64, artifact_byte_count=100)
             self.assertEqual(printer.files["/" + stored["result"]["file"]["filename"]], b"x"*100)
+            # The owner can disappear after the final file digest and
+            # second printer check while another owner still passes the fence.
+            self.wait_ready(sender)
+            def grant(): return True
+            grant.require = lambda *a, **k: None
+            scoped_list = self.storage_request("list", directory_entry_id=None)
+            self.service.printer_storage.submit(scoped_list, authorized=grant)
+            scoped = self.wait_for(path + "/" + scoped_list["operation_id"], "operation", {"completed", "failed"})
+            scoped_entry = next(e["entry_id"] for e in scoped["result"]["entries"] if e["name"] == "fixture.3mf")
+            scoped_copy = storage("download", entry_id=scoped_entry)
+            self.wait_ready(sender)
+            before = sender._idle
+            calls = 0
+            def idle(client):
+                nonlocal calls
+                result = before(client)
+                calls += 1
+                return result
+            def authorized():
+                return calls < 2
+            authorized.owns = lambda *a: True
+            authorized.require = lambda *a, **k: None
+            with patch.object(sender, "_idle", side_effect=idle):
+                body = self.storage_request("delete", entry_id=scoped_entry, download_operation_id=scoped_copy["operation_id"])
+                self.service.printer_storage.submit(body, authorized=authorized)
+                failed = self.wait_for(path + "/" + body["operation_id"], "operation", {"failed", "completed", "uncertain"})
+                self.assertEqual(failed["state"], "failed")
+                self.assertIn("/fixture.3mf", printer.files)
             removed = storage("delete", entry_id=entry, download_operation_id=download["operation_id"])
             self.assertTrue(removed["result"]["deleted"])
             self.assertNotIn("/fixture.3mf", printer.files)

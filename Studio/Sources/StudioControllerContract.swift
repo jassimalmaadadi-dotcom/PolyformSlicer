@@ -91,6 +91,35 @@ struct StudioControllerStatus: Decodable, Sendable {
     var printer_model_subscription: PrinterModelSubscription? = nil
     var printer_model_evidence: PrinterModelEvidence? = nil
     var companion_build: StudioCompanionBuild? = nil
+    struct PrinterFleet: Decodable, Sendable {
+        struct Member: Decodable, Sendable {
+            let id: String
+            let primary: Bool
+            let print_files_enabled: Bool?
+            var host: String? = nil
+
+            /// Legacy addresses remain visible for monitoring only. The
+            /// legacy identifier must exactly match the canonical LAN address.
+            var recognized: Bool {
+                if StudioControllerReviewValidation.digest(id) { return true }
+                guard !primary, print_files_enabled != true, let host,
+                      StudioFurtherPrinterRegistry.isHomeAddress(host) else { return false }
+                return id == "legacy-" + host
+            }
+        }
+        let schema_version: Int
+        let printers: [Member]
+
+        func authorizes(_ digest: String, primary: String?) -> Bool {
+            guard schema_version == 1, let primary, digest != primary,
+                  StudioControllerReviewValidation.digest(primary), StudioControllerReviewValidation.digest(digest),
+                  printers.allSatisfy(\.recognized),
+                  Set(printers.map(\.id)).count == printers.count,
+                  printers.filter(\.primary).map(\.id) == [primary] else { return false }
+            return printers.contains { !$0.primary && $0.id == digest && $0.print_files_enabled == true }
+        }
+    }
+    var printer_fleet: PrinterFleet? = nil
     let api_version: Int
     let controller_id: UUID
     let session_id: UUID
@@ -127,10 +156,11 @@ struct StudioControllerStatus: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case api_version, controller_id, session_id, worker, capabilities, printer, companion_build
         case supervised_print, chamber_light, task_control, observed_print, motion_control, bambu_status, bridge_print
-        case lan_print, printer_storage, printer_model_subscription, printer_model_evidence
+        case lan_print, printer_storage, printer_model_subscription, printer_model_evidence, printer_fleet
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        printer_fleet = try? values.decodeIfPresent(PrinterFleet.self, forKey: .printer_fleet)
         printer_model_subscription = try? values.decodeIfPresent(PrinterModelSubscription.self, forKey: .printer_model_subscription)
         printer_model_evidence = try? values.decodeIfPresent(PrinterModelEvidence.self, forKey: .printer_model_evidence)
         companion_build = try values.decodeIfPresent(StudioCompanionBuild.self, forKey: .companion_build)
@@ -2085,6 +2115,10 @@ struct StudioControllerLanPrintStatus: Equatable, Sendable {
     var rack_print_review: Int? = nil
     var rack_printer_model: String? = nil
     var a1_version_printer_type: String? = nil
+    // This capability also attests current, independently verified H2C evidence.
+    // Absence, a malformed field or an unrecognized version never enables v2.
+    var h2c_product_review: Int? = nil
+    var h2c_tool_review: Int? = nil
     var maximumPackageBytes: Int {
         [30 * 1_048_576, 512 * 1_048_576].contains(max_package_bytes ?? 0) ? max_package_bytes! : 30 * 1_048_576
     }
@@ -2103,7 +2137,7 @@ struct StudioControllerLanPrintStatus: Equatable, Sendable {
 }
 
 extension StudioControllerLanPrintStatus: Decodable {
-    private enum Keys: String, CodingKey { case enabled, helper, blocking_job_id, blocking_state, active, printer_serial_sha256, max_package_bytes, admission_blocker, feed_review, rack_print_review, rack_printer_model, a1_version_printer_type }
+    private enum Keys: String, CodingKey { case enabled, helper, blocking_job_id, blocking_state, active, printer_serial_sha256, max_package_bytes, admission_blocker, feed_review, rack_print_review, rack_printer_model, a1_version_printer_type, h2c_product_review, h2c_tool_review }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Keys.self)
         let enabled = try? values.decode(Bool.self, forKey: .enabled)
@@ -2135,7 +2169,9 @@ extension StudioControllerLanPrintStatus: Decodable {
                   feed_review: try? values.decodeIfPresent(Int.self, forKey: .feed_review),
                   rack_print_review: try? values.decodeIfPresent(Int.self, forKey: .rack_print_review),
                   rack_printer_model: try? values.decodeIfPresent(String.self, forKey: .rack_printer_model),
-                  a1_version_printer_type: try? values.decodeIfPresent(String.self, forKey: .a1_version_printer_type))
+                  a1_version_printer_type: try? values.decodeIfPresent(String.self, forKey: .a1_version_printer_type),
+                  h2c_product_review: try? values.decodeIfPresent(Int.self, forKey: .h2c_product_review),
+                  h2c_tool_review: values.contains(.h2c_tool_review) ? ((try? values.decode(Int.self, forKey: .h2c_tool_review)) ?? -1) : nil)
     }
 }
 
@@ -2318,11 +2354,21 @@ struct StudioLanNozzleMapping: Decodable, Sendable {
     let request_id: UUID
     let reply: [String: StudioControllerValue]?
 
-    /// The reply in the shape the direct route reads (result, reason, mapping).
+    /// The reply in the shape the direct route reads.
     var replyFields: [String: Any] {
         var fields: [String: Any] = [:]
         if case .string(let result)? = reply?["result"] { fields["result"] = result }
         if case .string(let reason)? = reply?["reason"] { fields["reason"] = reason }
+        // Only absent keys qualify for the direct route's legacy defaults.
+        // Keep malformed values present so the shared mapping check rejects them.
+        for key in ["version", "errno"] {
+            guard let value = reply?[key] else { continue }
+            if case .integer(let number) = value, let exact = Int32(exactly: number) {
+                fields[key] = NSNumber(value: exact)
+            } else {
+                fields[key] = NSNull()
+            }
+        }
         if case .array(let items)? = reply?["mapping"] {
             let numbers = items.compactMap { item -> NSNumber? in
                 guard case .integer(let value) = item, (-1_000_000...1_000_000).contains(value) else { return nil }

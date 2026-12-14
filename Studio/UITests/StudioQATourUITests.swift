@@ -879,7 +879,11 @@ import UIKit
         sleep(3)
         idle(); sleep(2); stop("50-new-cube")
         let sync = app.inspectorButton("profiles.printer.sync")
-        if sync.waitForExistence(timeout: 5) && sync.isHittable { sync.tap(); sleep(4); stop("51-sync-info"); dismissMenus(app) }
+        if sync.waitForExistence(timeout: 5) && sync.isHittable {
+            sync.tap(); sleep(4); stop("51-sync-info")
+            if app.buttons["printers.done"].exists { app.buttons["printers.done"].tap() }
+            else if app.buttons["setup.close"].exists { app.buttons["setup.close"].tap() }
+        }
         app.buttons["slice.plate"].tap()
         let layer = app.descendants(matching: .any)["preview.layer"]
         _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: layer)],

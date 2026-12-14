@@ -313,10 +313,7 @@ import UIKit
         }
         XCTAssertTrue(host.waitForExistence(timeout: 10))
         stop("away-light-printer-setup", app)
-        let back = app.navigationBars["Connection"].buttons["BackButton"]
-        XCTAssertTrue(back.waitForExistence(timeout: 10))
-        back.tap()
-        tap("app.settings.done", app)
+        tap("setup.close", app)
         stop("away-light-prepare", app)
         tap("workspace.preview", app)
         XCTAssertTrue(element("preview.result", app).waitForExistence(timeout: 180))
@@ -339,8 +336,7 @@ import UIKit
         tap("app.settings.connection", app, scroll: true) // App Settings › Connection
         XCTAssertTrue(app.navigationBars["Connection"].waitForExistence(timeout: 10))
         stop("away-largest-remote-setup", app)
-        app.navigationBars["Connection"].buttons.element(boundBy: 0).tap() // Connection › App Settings
-        tap("app.settings.done", app)
+        tap("setup.close", app)
         tap("document.actions", app); tapMenu("Project history…", app, context: documentHistoryPopupContext)
         stop("away-largest-project-history", app)
         tap("history.save", app)
