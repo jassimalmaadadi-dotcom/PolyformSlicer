@@ -1,5 +1,13 @@
 # Polyform Slicer release notes
 
+## Polyform Slicer 1.1.4 (124.79) and Companion
+
+[Mobile source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.4-beta.12479) · [Mac 31 and Windows 124.76 downloads, setup and checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/tag/v1.1.4-companion.12476)
+
+The iPad update improves Direct LAN setup, AMS refresh and syncing a project to the connected printer. On iPhone and iPad, the Companion notice explains optional remote setup. App Store availability is separate from this source release.
+
+Mac 31 is signed and notarized for Apple silicon. Windows Setup 124.76 is an unsigned x64 beta, with native Windows 11 verification pending. Install with the same computer account to retain pairing. Automatic updates require the new Mac app or Windows Setup, with updates enabled. Portable Windows copies still need manual updates.
+
 ## Mac Companion 29 beta
 
 [Signed Mac ZIP](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-macOS-arm64-build29.zip) · [Mac source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/Polyform-Slicer-Companion-macOS-build29-source.tar.gz) · [Mac checksums](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.3-companion.12474/SHA256SUMS-macOS.txt)
