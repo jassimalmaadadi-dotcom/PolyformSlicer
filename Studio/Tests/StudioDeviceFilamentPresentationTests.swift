@@ -34,6 +34,34 @@ final class StudioDeviceFilamentPresentationTests: XCTestCase {
         }
     }
 
+    func testOnlyTheActiveExtruderCanIdentifyAPrintingSlot() throws {
+        var report = try snapshot()
+        report.physicalExtruderCount = 2
+        report.state = "RUNNING"
+        let right = StudioPrinterExtruder(id: 0, side: "right", temperature: nil, targetTemperature: nil, currentNozzleID: 0,
+            currentAMS: .init(amsID: "0", trayID: "0"), rawInfo: "2", rawState: nil)
+        let left = StudioPrinterExtruder(id: 1, side: "left", temperature: nil, targetTemperature: nil, currentNozzleID: 1,
+            currentAMS: .init(amsID: "0", trayID: "1"), rawInfo: "2", rawState: nil)
+        report.extruders = [right, left]
+        report.extruderState = 2 | (1 << 4)
+        XCTAssertNil(StudioDeviceFilamentPresentation.printingBadge(snapshot: report, isCurrent: true, feeding: [right]))
+        XCTAssertEqual(StudioDeviceFilamentPresentation.printingBadge(snapshot: report, isCurrent: true, feeding: [left]), "Printing · Left")
+        report.extruderState = 2 | (15 << 4)
+        XCTAssertNil(StudioDeviceFilamentPresentation.printingBadge(snapshot: report, isCurrent: true, feeding: [right, left]))
+        report.extruderState = nil
+        XCTAssertNil(StudioDeviceFilamentPresentation.printingBadge(snapshot: report, isCurrent: true, feeding: [left]))
+    }
+
+    func testColorNamesKeepHexAndDoNotChangeMultiColorOrClearedValues() {
+        XCTAssertEqual(SlotColor.summary(["#ff0000"], type: 2), "Red · #FF0000")
+        XCTAssertEqual(SlotColor.summary(["218959FF"], type: 2), "Green · #218959")
+        XCTAssertEqual(SlotColor.summary(["F98C36FF"], type: 2), "Orange · #F98C36")
+        XCTAssertEqual(SlotColor.summary(["FAFAFAFF"], type: 2), "White · #FAFAFA")
+        XCTAssertEqual(SlotColor.summary(["000000FF"], type: 2), "Black · #000000")
+        XCTAssertEqual(SlotColor.summary(["11223300"], type: 2), "Not set")
+        XCTAssertEqual(SlotColor.summary(["FF0000FF", "0000FFFF"], type: 0), "2 colors · gradient")
+    }
+
     func testEmptySlotSuppressesRetainedNameAndRemaining() throws {
         var tray = try snapshot().ams[0].trays[1]
         tray.subBrand = "Previous PLA Basic"

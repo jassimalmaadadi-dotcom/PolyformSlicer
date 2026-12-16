@@ -101,8 +101,12 @@ enum StudioDeviceFilamentPresentation {
     /// preparing reports keep the ordinary spool details.
     static func printingBadge(snapshot: StudioPrinterSnapshot, isCurrent: Bool,
                               feeding: [StudioPrinterExtruder]) -> String? {
-        guard isCurrent, snapshot.state == "RUNNING", !feeding.isEmpty else { return nil }
-        let sides = StudioDevicePresentation.orderedExtruders(feeding).compactMap { extruder -> String? in
+        guard isCurrent, snapshot.state == "RUNNING", !snapshot.isChangingFilament, !feeding.isEmpty,
+              let active = StudioPrintControlReport(snapshot).currentExtruderID else { return nil }
+        // Both nozzles can hold filament. Only the current one is printing.
+        let printing = feeding.filter { $0.id == active }
+        guard !printing.isEmpty else { return nil }
+        let sides = StudioDevicePresentation.orderedExtruders(printing).compactMap { extruder -> String? in
             switch extruder.side {
             case "left": return "Left"
             case "right": return "Right"

@@ -10,6 +10,11 @@ import SwiftUI
         case sliceAttempt, sliceSuccess, usbExport, printStarted, printFailed, printUnconfirmed
         case pairAttempt, pairSuccess, pairFailure, reconnectAttempt, reconnectSuccess, reconnectFailure
     }
+    enum PrintMetric: String, Codable, Sendable {
+        case printAttempt, printUploaded, printAccepted
+        case printPreflightFailed, printTransferFailed, printCommandFailed, printPrinterFailed
+        case printPaused, printConnectionLost, printTimeout, printRecovered
+    }
     enum Route: String, Codable, Sendable { case direct, local, relay, unknown }
     struct Snapshot: Codable, Equatable, Sendable {
         var schema = 1
@@ -20,7 +25,18 @@ import SwiftUI
         var counts: [String: Int] = [:]
         var routes: [String: Int] = [:]
     }
+    // One local fingerprint covers all stages of a job. Only an unconfirmed
+    // outcome keeps its route, so a later start can amend the original day.
+    private struct PrintProgress: Codable, Sendable {
+        var day: Int
+        var attempted = false
+        var uploaded = false
+        var accepted = false
+        var outcome = false
+        var route: Route?
+    }
     private struct Window: Codable, Sendable {
+        static let fingerprintLimit = 1024
         let started: Date
         var installation = UUID()
         var rotated: Int
@@ -28,6 +44,15 @@ import SwiftUI
         var pending: Set<Int> = []
         // Only local opaque fingerprints. Never included in Snapshot.
         var seen: [String] = []
+        var prints: [String: PrintProgress]? // Absent in older counts files.
+        var fingerprintCount: Int { seen.count + (prints?.count ?? 0) }
+
+        mutating func expire(before oldest: Int) {
+            guard rows.contains(where: { $0.day < oldest }) else { return }
+            rows.removeAll { $0.day < oldest }
+            pending = pending.filter { $0 >= oldest }
+            prints = prints?.filter { $0.value.day >= oldest }
+        }
     }
     typealias Send = @Sendable (URL, Data) async throws -> Int
 
@@ -107,9 +132,10 @@ import SwiftUI
         answered = choice == "chosen" || choice == "later:" + release
         if choice == "chosen", let marker = try? Data(contentsOf: consent), marker == Data([1]),
            let data = try? Data(contentsOf: file), data.count <= 160_000,
-           let saved = try? JSONDecoder().decode(Window.self, from: data),
-           saved.started <= now(), saved.rows.count <= 7, saved.seen.count <= 1024,
+           var saved = try? JSONDecoder().decode(Window.self, from: data),
+           saved.started <= now(), saved.rows.count <= 7, saved.fingerprintCount <= Window.fingerprintLimit,
            saved.rows.allSatisfy({ $0.platform == platform.rawValue }) {
+            saved.expire(before: Self.day(now()) - 6)
             window = saved
             enabled = true
         }
@@ -206,41 +232,113 @@ import SwiftUI
         update(event, route: nil, startedAt: startedAt, key: key.map { event.rawValue + ":" + $0 })
     }
 
-    func printOutcome(_ event: Event, route: Route, jobKey: String, startedAt: Date) {
+    func printMilestone(_ metric: PrintMetric, jobKey: String, startedAt: Date) {
         guard enabled, !jobKey.isEmpty,
-              event == .printStarted || event == .printFailed || event == .printUnconfirmed else { return }
-        update(event, route: route, startedAt: startedAt, key: "job:" + jobKey)
+              metric == .printAttempt || metric == .printUploaded || metric == .printAccepted else { return }
+        update(nil, route: nil, startedAt: startedAt, key: "job:" + jobKey, metric: metric)
     }
 
-    private func update(_ event: Event?, route: Route?, startedAt: Date, key: String?) {
+    func printOutcome(_ event: Event, route: Route, jobKey: String, startedAt: Date) {
+        printOutcome(event, route: route, jobKey: jobKey, startedAt: startedAt, reason: nil)
+    }
+
+    func printOutcome(_ event: Event, route: Route, jobKey: String, startedAt: Date, reason: PrintMetric?) {
+        guard enabled, !jobKey.isEmpty,
+              event == .printStarted || event == .printFailed || event == .printUnconfirmed else { return }
+        let metric: PrintMetric?
+        switch (event, reason) {
+        case (.printFailed, .printPreflightFailed), (.printFailed, .printTransferFailed),
+             (.printFailed, .printCommandFailed), (.printFailed, .printPrinterFailed),
+             (.printUnconfirmed, .printPaused), (.printUnconfirmed, .printConnectionLost),
+             (.printUnconfirmed, .printTimeout):
+            metric = reason
+        default: metric = nil
+        }
+        update(event, route: route, startedAt: startedAt, key: "job:" + jobKey, metric: metric)
+    }
+
+    func recoverPrintStart(jobKey: String, startedAt: Date) {
+        guard enabled, !jobKey.isEmpty else { return }
+        update(.printStarted, route: nil, startedAt: startedAt, key: "job:" + jobKey, metric: .printRecovered)
+    }
+
+    private func update(_ event: Event?, route: Route?, startedAt: Date, key: String?, metric: PrintMetric? = nil) {
         let now = clock()
         guard var w = window, startedAt >= w.started, startedAt <= now else { return }
         let day = Self.day(now)
         if day < w.rotated { return }
+        w.expire(before: day - 6)
+        var target = day
+        var startRoute = route
         if let key {
             let digest = Data(SHA256.hash(data: Data(key.utf8))).base64EncodedString()
+            // Older versions used the same job digest for the first outcome.
             guard !w.seen.contains(digest) else { return }
-            if w.seen.count == 1024 { w.seen.removeFirst() }
-            w.seen.append(digest)
+            let existing = w.prints?[digest]
+            // Never evict a print while its report is eligible for correction,
+            // or count a new keyed event without room to remember it.
+            if existing == nil && w.fingerprintCount == Window.fingerprintLimit {
+                guard !w.seen.isEmpty else {
+                    issue = "The local usage limit was reached. Some activity couldn’t be counted."
+                    return
+                }
+                w.seen.removeFirst()
+            }
+            if route != nil || metric != nil {
+                guard existing != nil || Self.day(startedAt) >= day - 6 else { return }
+                var job = existing ?? PrintProgress(day: day)
+                switch metric {
+                case .printAttempt:
+                    guard !job.attempted else { return }
+                    job.attempted = true
+                case .printUploaded:
+                    guard !job.uploaded else { return }
+                    job.uploaded = true
+                case .printAccepted:
+                    guard !job.accepted else { return }
+                    job.accepted = true
+                case .printRecovered:
+                    guard job.outcome, let original = job.route, job.day <= day,
+                          let row = w.rows.first(where: { $0.day == job.day }),
+                          row.counts[PrintMetric.printRecovered.rawValue, default: 0] <
+                            row.counts[Event.printUnconfirmed.rawValue, default: 0] else { return }
+                    target = job.day
+                    startRoute = original
+                    job.route = nil
+                default:
+                    guard !job.outcome else { return }
+                    job.outcome = true
+                    job.day = day
+                    if event == .printUnconfirmed { job.route = route }
+                }
+                if w.prints == nil { w.prints = [:] }
+                w.prints?[digest] = job
+            } else {
+                w.seen.append(digest)
+            }
         }
         if day - w.rotated >= 30 {
             w.installation = UUID()
             w.rotated = day
         }
-        w.rows.removeAll { $0.day < day - 6 }
-        w.pending = w.pending.filter { $0 >= day - 6 }
-        if !w.rows.contains(where: { $0.day == day }) {
-            w.rows.append(Snapshot(installation: w.installation.uuidString.lowercased(), day: day,
+        if !w.rows.contains(where: { $0.day == target }) {
+            w.rows.append(Snapshot(installation: w.installation.uuidString.lowercased(), day: target,
                                    platform: platform.rawValue, version: version))
-            w.pending.insert(day)
+            w.pending.insert(target)
         }
-        if let event, let i = w.rows.firstIndex(where: { $0.day == day }) {
-            guard w.rows[i].counts[event.rawValue, default: 0] < 500 else { return }
-            w.rows[i].counts[event.rawValue, default: 0] += 1
-            if event == .printStarted {
-                w.rows[i].routes[(route ?? .unknown).rawValue, default: 0] += 1
+        if (event != nil || metric != nil), let i = w.rows.firstIndex(where: { $0.day == target }) {
+            for name in [event?.rawValue, metric?.rawValue].compactMap({ $0 }) {
+                guard w.rows[i].counts[name, default: 0] < 500 else {
+                    issue = "The daily usage limit was reached. Some activity couldn’t be counted."
+                    return
+                }
+                w.rows[i].counts[name, default: 0] += 1
             }
-            w.pending.insert(day)
+            if metric != nil { w.rows[i].schema = 2 }
+            if event == .printStarted {
+                w.rows[i].routes[(startRoute ?? .unknown).rawValue, default: 0] += 1
+            }
+            w.pending.insert(target)
         }
         window = w
         persistLater()
@@ -287,8 +385,7 @@ import SwiftUI
         let epoch = generation
         let current = Self.day(clock())
         if day < current - 6 {
-            window?.pending.remove(day)
-            window?.rows.removeAll { $0.day == day }
+            window?.expire(before: current - 6)
             persistLater()
             return
         }
@@ -375,7 +472,7 @@ struct StudioUsageSharingSection: View {
                 StudioFormHeader("Help improve Polyform Slicer")
             } footer: {
                 if sharing.available {
-                    Text("Share daily counts of app use, slicing, printing and errors. Your models and print files stay private. Turning this off deletes unsent counts.")
+                    Text("Share daily counts of app use, slicing, print attempts, uploads, accepted requests, confirmed starts and types of errors. Models, print files and job IDs stay private. Turning this off deletes unsent counts.")
                         .accessibilityIdentifier("app.settings.sharing-explanation")
                 }
             }
@@ -605,7 +702,7 @@ private struct StudioUsageChoice: View {
                 Text("I built Polyform Slicer, and sharing basic usage stats helps me see what’s working and what needs fixing. That includes slice activity, confirmed print starts, and whether a print was started locally or remotely. Your models and print files aren’t shared. It’s optional, and you can change your choice in Settings.")
                     .font(.body).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("usage.invitation.message")
-                Text("Daily counts also cover app use, exports, pairing and errors. Polyform receives your device type, app version and a random code that changes every 30 days.")
+                Text("Daily counts also cover app use, exports, pairing, print attempts, uploads, accepted requests, late confirmations and types of errors. Job IDs stay private. Polyform receives your device type, app version and a random code that changes every 30 days.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("usage.invitation.details")
                 StudioPrivacyPolicyLink()

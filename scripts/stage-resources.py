@@ -189,6 +189,50 @@ def p3c_inheritance(domain, base_rows, official_rows, names, read_base, read_off
     return entries, replacements, provenance
 
 
+# Only copy the reviewed process and material fields from the second pin.
+# All machine definitions, project overrides and installed user profiles stay
+# on their original path. In particular this does not opt into other tool modes.
+PROFILE_FIXES = {
+    "filament": frozenset("""
+        nozzle_temperature nozzle_temperature_initial_layer filament_max_volumetric_speed
+        filament_flow_ratio additional_cooling_fan_speed optional_cooling_fan_speed
+        fan_cooling_layer_time filament_dev_drying_cooling_temperature
+        effect_plate_temp effect_plate_temp_initial_layer eng_plate_temp eng_plate_temp_initial_layer
+        filament_retraction_speed filament_deretraction_speed filament_retraction_length
+    """.split()),
+    "process": frozenset({"initial_layer_infill_line_width", "seam_embedded_headroom"}),
+}
+
+
+def updated_stock_profiles(base_git, base_tree, git, tree):
+    root = Path("resources/profiles/BBL")
+    updated, fields = {}, {}
+    with committed_reader(base_git, base_tree) as old, committed_reader(git, tree) as new:
+        for path in sorted(base_tree.keys() & tree.keys()):
+            domain = path.parent.name
+            if (domain not in PROFILE_FIXES or path.parent != root / domain
+                    or path.suffix != ".json" or tree[path] == base_tree[path]):
+                continue
+            mode, original = old(path)
+            base = json.loads(original)
+            upstream = json.loads(new(path)[1])
+            if base.get("name") != upstream.get("name") or base.get("inherits") != upstream.get("inherits"):
+                continue
+            keys = sorted(k for k in PROFILE_FIXES[domain] if k in upstream and base.get(k) != upstream[k])
+            if not keys:
+                continue
+            for k in keys:
+                if k in base:
+                    a, b = base[k], upstream[k]
+                    if type(a) is not type(b) or (isinstance(a, list) and len(a) != len(b)):
+                        raise RuntimeError(f"Incompatible profile values in {path}, field {k}")
+                base[k] = upstream[k]
+            relative = path.relative_to("resources")
+            updated[relative] = mode, (json.dumps(base, indent=4) + "\n").encode()
+            fields[relative.as_posix()] = keys
+    return updated, fields
+
+
 def p3c_overlay(base_git, base_tree, source):
     git, tree = committed_inputs(source, P3C_PROFILES_COMMIT)
     notice = Path("LICENSE")
@@ -259,6 +303,12 @@ def p3c_overlay(base_git, base_tree, source):
         "added_files": sorted(path.as_posix() for path in changes),
         "transformed_profiles": provenance,
     }
+    stock, fields = updated_stock_profiles(base_git, base_tree, git, tree)
+    if stock.keys() & changes.keys():
+        raise RuntimeError("Profile fixes must preserve the P3C overlay")
+    if fields:
+        changes.update(stock)
+        metadata["stock_profile_fields"] = fields
     changes[VENDOR_PROFILE] = (base_tree[vendor][0], (json.dumps(merged, indent=4) + "\n").encode())
     return changes, metadata
 
@@ -333,7 +383,7 @@ def main():
     verify_p3c_profile_source(profiles)
     if options.check_app is not None:
         count = verify_staged_profile_overlay(source, options.check_app.resolve(), UPSTREAM_COMMIT, profiles)
-        print(f"Verified {count} staged P3C resources against the pinned local sources")
+        print(f"Verified {count} staged printer resources against the pinned local sources")
         return
     bundle = Path(os.environ["TARGET_BUILD_DIR"]) / os.environ["UNLOCALIZED_RESOURCES_FOLDER_PATH"]
     count = stage_source_resources(source, bundle, UPSTREAM_COMMIT, p3c_source=profiles)

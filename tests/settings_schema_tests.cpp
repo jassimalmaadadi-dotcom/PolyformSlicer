@@ -47,8 +47,8 @@ int main(int argc, char** argv) {
         const auto schema = Studio::ProfileCatalog::settings_schema();
         write(output / "settings-schema.json", schema);
         require(schema.at("version") == 2, "Unsupported schema contract version");
-        // 2.9.1 (v02.09.01.70) adds 42 settings to the 615 of the 2.8.4 pin and removes none.
-        require(schema.at("definitions").size() == 657, "Pinned FFF/common definition count changed");
+        // 657 definitions in 2.9.1.70, plus the two process settings in z-maintenance.patch.
+        require(schema.at("definitions").size() == 659, "Pinned FFF/common definition count changed");
         std::map<std::string, json> definitions;
         for (const auto& row : schema.at("definitions")) {
             require(definitions.emplace(row.at("key").get<std::string>(), row).second, "Duplicate schema key");
@@ -59,6 +59,12 @@ int main(int argc, char** argv) {
             require(row.at("aliases").is_array() && row.at("enum_choices").is_array() &&
                     row.at("preset_scopes").is_array(), "Invalid metadata arrays");
         }
+        const auto& paint = definitions.at("cross_part_color_penetration");
+        const auto& seam = definitions.at("seam_embedded_headroom");
+        require(paint.at("preset_scopes") == json::array({"process"}) && paint.at("type") == "bool" &&
+                seam.at("preset_scopes") == json::array({"process"}) && seam.at("type") == "float" &&
+                seam.at("unit") == "mm" && seam.at("minimum") == 0 && seam.at("maximum") == 100,
+                "Cross-part paint or embedded seam process setting lost its type, bounds or preset scope");
         std::size_t sla = 0, fallback_enums = 0, suggestions = 0, enum_values = 0, empty_choices = 0;
         std::size_t per_material = 0, shared_memberships = 0;
         const std::vector<std::pair<std::string, std::vector<std::string>>> preset_options{

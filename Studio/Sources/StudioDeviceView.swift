@@ -618,9 +618,7 @@ struct StudioDeviceView: View {
 
     /// The notices the Assistant page shows (internal codes left out), by long code.
     private var shownNoticeCodes: [String] {
-        guard let snapshot = device.snapshot else { return [] }
-        return StudioHMSNotice.notices(snapshot.hms, dictionary: StudioHMSDictionary.forPrinter(
-            serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)).shown.map(\.longCode)
+        device.visiblePrinterNotices.map(\.longCode)
     }
 
     /// Notices not seen yet: opening (or leaving) Assistant marks the current ones seen.
@@ -882,7 +880,7 @@ struct StudioDeviceView: View {
                                      assistantShown: deviceTab == "Assistant", open: openFromBanner)
         } else if let snapshot = device.displaySnapshot, !device.statusIsFresh,
                   let previous = StudioPrinterErrorPresentation(printError: snapshot.printError,
-                    dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)) {
+                    dictionary: device.alertDictionary) {
             // This is a past report only; never expose its action buttons.
             Label(previous.message, systemImage: "exclamationmark.triangle")
                 .studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)

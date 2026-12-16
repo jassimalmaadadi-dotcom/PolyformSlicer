@@ -214,10 +214,14 @@ struct StudioSpoolDetail: View {
             }
             Section {
                 // A new spool's numbers count as they are typed: Save in the bar doesn't end editing.
-                StudioGramsRow(title: "Filament left", grams: current.remainingGrams, identifier: "spool.detail.remaining",
-                               readOnly: printerMeasures || !inventory.canChange, approximate: spool?.measured != true,
-                               typing: isNew ? { [typing] in typing.remaining = $0 } : nil) { grams in
-                    change { $0.remainingGrams = grams }
+                if spool?.hasAmount == false {
+                    row("Filament left", "Not reported")
+                } else {
+                    StudioGramsRow(title: "Filament left", grams: current.remainingGrams, identifier: "spool.detail.remaining",
+                                   readOnly: printerMeasures || !inventory.canChange, approximate: spool?.measured != true,
+                                   typing: isNew ? { [typing] in typing.remaining = $0 } : nil) { grams in
+                        change { $0.remainingGrams = grams }
+                    }
                 }
                 StudioGramsRow(title: "Full spool", grams: current.fullGrams, identifier: "spool.detail.full",
                                readOnly: printerMeasures || !inventory.canChange,
@@ -236,7 +240,10 @@ struct StudioSpoolDetail: View {
                         .accessibilityIdentifier("spool.detail.rfidNote")
                 }
             }
-            if !isNew, spool != nil {
+            if let spool {
+                Section {
+                    StudioSpoolNoteField(inventory: inventory, spoolID: spool.id)
+                }
                 Section {
                     Button("Remove spool", role: .destructive) { confirmsRemove = true }
                         .foregroundStyle(StudioColor.dangerText)
@@ -536,9 +543,10 @@ struct StudioSpoolCardRows: View {
     @ObservedObject var inventory: StudioSpoolInventory
     let slot: StudioFilamentSlot
     let printerSHA256: String?
+    let tray: StudioPrinterTray
     let choose: () -> Void
 
-    private var spool: StudioSpool? { inventory.spool(on: slot, printerSHA256: printerSHA256) }
+    private var spool: StudioSpool? { inventory.noteSpool(on: slot, printerSHA256: printerSHA256, tray: tray) }
 
     var body: some View {
         Button(action: choose) {
@@ -566,6 +574,29 @@ struct StudioSpoolCardRows: View {
             Divider()
             StudioGramsRow(title: "Filament left", grams: spool.remainingGrams, identifier: "filament.slot.spool.remaining",
                            readOnly: !inventory.canChange, approximate: !spool.measured) { grams in inventory.setRemaining(spool.id, grams: grams) }
+            Divider()
+            StudioSpoolNoteField(inventory: inventory, spoolID: spool.id)
+        }
+    }
+}
+
+/// Save against the original UUID even if the slot changes while editing.
+/// The printer report never supplies this text and printer commands never read it.
+struct StudioSpoolNoteField: View {
+    @ObservedObject var inventory: StudioSpoolInventory
+    let spoolID: UUID
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: StudioSpace.x4) {
+            Text("Spool note · This device only").font(.caption).foregroundStyle(StudioColor.textSecondary)
+            TextField("Add a note", text: Binding(get: { inventory.spool(spoolID)?.note ?? "" }, set: { value in
+                inventory.update(spoolID) { $0.note = value.isEmpty ? nil : value }
+            }), axis: .vertical)
+                .font(.subheadline).lineLimit(1...5)
+                .disabled(!inventory.canChange)
+                .accessibilityLabel("Spool note on this device")
+                .accessibilityIdentifier("spool.note")
+                .id(spoolID)
         }
     }
 }

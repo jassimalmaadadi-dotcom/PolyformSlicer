@@ -140,11 +140,51 @@ CalibrationOptions calibration_options(const std::string& mode, const json& requ
 
 // "open"/"append" "options" (docs: import contract). Absent = desktop's
 // defaults: STEP at 0.003 mm / 0.5 rad, merged; colours skipped.
+// The same global overrides and plate routing must survive a palette
+// expansion whether it comes from the sidebar or a staged 3MF append.
+json scoped_profile_selection(DocumentSession& document, json global_selection, bool preserve_scope, bool repair, int removed_filament) {
+    if (preserve_scope && (!global_selection.contains("overrides") || !global_selection.at("overrides").contains("curr_bed_type"))) {
+        const auto current = json::parse(document.config_json());
+        if (current.contains("curr_bed_type")) global_selection["overrides"]["curr_bed_type"] = current.at("curr_bed_type");
+    }
+    if (preserve_scope && !repair) {
+        const auto current = json::parse(document.config_json());
+        const auto routes = json::parse(document.routing_json()).at("global");
+        if (routes.contains("filament_map_mode")) global_selection["filament_map_mode"] = routes.at("filament_map_mode");
+        const bool same_printer = current.value("printer_settings_id", "") == global_selection.value("printer", "");
+        for (const auto* key : {"filament_map", "filament_volume_map", "filament_nozzle_map"}) {
+            if (!same_printer || !routes.contains(key)) continue;
+            json values = json::array();
+            std::istringstream input(routes.at(key).get<std::string>()); std::string token;
+            while (std::getline(input, token, ',')) {
+                std::size_t consumed = 0; const auto value = std::stoll(token, &consumed);
+                if (consumed != token.size()) throw std::invalid_argument("Stored global routing is malformed; project unchanged");
+                values.push_back(value);
+            }
+            const auto count = global_selection.at("filaments").size();
+            // The removed filament's entry leaves the stored routing too, so
+            // the global and active-plate routing stay the same length.
+            if (removed_filament > 0 && values.size() == count + 1 && std::size_t(removed_filament) <= values.size())
+                values.erase(values.begin() + (removed_filament - 1));
+            if (std::string(key) != "filament_nozzle_map" && count > values.size() &&
+                global_selection.contains(key) && global_selection.at(key).is_array() && global_selection.at(key).size() == count) {
+                auto expanded = global_selection.at(key);
+                for (std::size_t i = 0; i < std::min(count, values.size()); ++i) expanded[i] = values[i];
+                values = std::move(expanded);
+            }
+            if (std::string(key) == "filament_nozzle_map" || values.size() == count)
+                global_selection[key] = std::move(values);
+        }
+    }
+    return global_selection;
+}
+
 DocumentImportOptions import_options(const json& request) {
     DocumentImportOptions options;
     if (!request.contains("options")) return options;
     const auto& given = request.at("options");
     if (!given.is_object()) throw std::invalid_argument("Import options must be an object");
+    options.geometry_only = given.value("geometry_only", false);
     if (given.contains("source_plate")) {
         const auto& plate = given.at("source_plate");
         if (!plate.is_number_integer() || plate.get<long long>() < 1 || plate.get<long long>() > 36)
@@ -544,40 +584,7 @@ std::string Engine::execute(const std::string& request_json, Progress progress) 
         }
         if (!synced_color_indices.empty() && removed_filament) throw std::invalid_argument("AMS colors cannot remove a filament");
         if (edit_single_color && removed_filament) throw std::invalid_argument("A color edit cannot remove a filament");
-        auto global_selection = request.at("selection");
-        if (preserve_scope && (!global_selection.contains("overrides") || !global_selection.at("overrides").contains("curr_bed_type"))) {
-            const auto current = json::parse(impl_->document.config_json());
-            if (current.contains("curr_bed_type")) global_selection["overrides"]["curr_bed_type"] = current.at("curr_bed_type");
-        }
-        if (preserve_scope && !repair) {
-            const auto current = json::parse(impl_->document.config_json());
-            const auto routes = json::parse(impl_->document.routing_json()).at("global");
-            if (routes.contains("filament_map_mode")) global_selection["filament_map_mode"] = routes.at("filament_map_mode");
-            const bool same_printer = current.value("printer_settings_id", "") == global_selection.value("printer", "");
-            for (const auto* key : {"filament_map", "filament_volume_map", "filament_nozzle_map"}) {
-                if (!same_printer || !routes.contains(key)) continue;
-                json values = json::array();
-                std::istringstream input(routes.at(key).get<std::string>()); std::string token;
-                while (std::getline(input, token, ',')) {
-                    std::size_t consumed = 0; const auto value = std::stoll(token, &consumed);
-                    if (consumed != token.size()) throw std::invalid_argument("Stored global routing is malformed; project unchanged");
-                    values.push_back(value);
-                }
-                const auto count = global_selection.at("filaments").size();
-                // The removed filament's entry leaves the stored routing too, so
-                // the global and active-plate routing stay the same length.
-                if (removed_filament > 0 && values.size() == count + 1 && std::size_t(removed_filament) <= values.size())
-                    values.erase(values.begin() + (removed_filament - 1));
-                if (std::string(key) != "filament_nozzle_map" && count > values.size() &&
-                    global_selection.contains(key) && global_selection.at(key).is_array() && global_selection.at(key).size() == count) {
-                    auto expanded = global_selection.at(key);
-                    for (std::size_t i = 0; i < std::min(count, values.size()); ++i) expanded[i] = values[i];
-                    values = std::move(expanded);
-                }
-                if (std::string(key) == "filament_nozzle_map" || values.size() == count)
-                    global_selection[key] = std::move(values);
-            }
-        }
+        auto global_selection = scoped_profile_selection(impl_->document, request.at("selection"), preserve_scope, repair, removed_filament);
         auto effective = impl_->profiles->compose(global_selection);
         if (preserve_scope) {
             std::unique_ptr<EffectiveProfile> active;
@@ -647,8 +654,9 @@ std::string Engine::execute(const std::string& request_json, Progress progress) 
         impl_->document.discard_open();
         response["revision"] = impl_->document.revision();
         snapshot = false;
-    } else if (command == "open" || command == "append") {
-        const auto options = import_options(request);
+    } else if (command == "open" || command == "append" || command == "validate_3mf_append") {
+        auto options = import_options(request);
+        options.validate_append = command == "validate_3mf_append";
         try {
             const auto report = [progress](const DocumentProgress& event) {
                 if (progress) progress(event.percent, event.message);
@@ -665,11 +673,28 @@ std::string Engine::execute(const std::string& request_json, Progress progress) 
                 if (!defer_commit) impl_->paint_receipt.clear();
                 return encoded;
             }
+            if (command == "append" && request.contains("append_selection")) {
+                if (expected_revision == UINT64_MAX || options.geometry_only)
+                    throw std::invalid_argument("A palette expansion needs the current project revision and a normal append.");
+                const bool repair = request.value("repair_invalid_routing", false);
+                const auto& selection = request.at("append_selection");
+                const auto global = impl_->profiles->compose(scoped_profile_selection(impl_->document, selection, true, repair, 0));
+                const auto active = impl_->profiles->compose(selection);
+                impl_->document.apply_profile_edit(global.config, global.metadata.dump(), &active.config,
+                    repair, expected_revision, request.value("apply_filament_colors", false), 0, 0, 0, {}, {0, 0}, &options);
+            }
             auto result = json::parse(impl_->document.import_file(path, false, options, report, false));
             // The app reads one flat summary; the full snapshot goes to "document".
             json summary = result.value("import", json::object());
             if (result.contains("filament_remap")) summary["filament_remap"] = result.at("filament_remap");
             response["import"] = std::move(summary);
+            if (options.validate_append) snapshot = false;
+        } catch (const ImportSettingsError& error) {
+            if (!request.value("offer_geometry_recovery", false) || options.geometry_only || options.source_plate) throw;
+            response["success"] = false;
+            response["error"] = error.what();
+            response["geometry_recovery_available"] = true;
+            snapshot = false;
         } catch (const Slic3r::CanceledException&) {
             // Nothing changed: a cancel always comes before the commit.
             response["success"] = false;

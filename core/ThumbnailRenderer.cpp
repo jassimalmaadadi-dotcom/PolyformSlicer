@@ -2,10 +2,12 @@
 #include "PackageInternal.hpp"
 #include "PaintStreamPreflight.hpp"
 #include <libslic3r/Exception.hpp>
+#include <libslic3r/FilamentMixer.hpp>
 #include <libslic3r/MeshBoolean.hpp>
 #include <libslic3r/Model.hpp>
 #include <algorithm>
 #include <limits>
+#include <locale>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -162,6 +164,50 @@ static std::array<unsigned char, 4> decode_thumbnail_color(std::string_view valu
     return {byte(1), byte(3), byte(5), value.size() == 9 ? byte(7) : static_cast<unsigned char>(255)};
 }
 
+std::string detail::filament_mix_error(const Slic3r::DynamicPrintConfig& config, std::size_t index,
+                                       std::size_t count, const std::function<void()>& check) {
+    using namespace Slic3r;
+    const auto* flags = config.option<ConfigOptionBools>("filament_is_mixed");
+    const auto* components = config.option<ConfigOptionStrings>("filament_mixed_components");
+    const auto* ratios = config.option<ConfigOptionStrings>("filament_mixed_sublayer_ratios");
+    const auto* gradients = config.option<ConfigOptionBools>("filament_mixed_gradient");
+    if (!flags || index >= flags->size() || !flags->values[index]) {
+        if ((components && index < components->size() && !components->values[index].empty()) ||
+            (ratios && index < ratios->size() && !ratios->values[index].empty()) ||
+            (gradients && index < gradients->size() && gradients->values[index]))
+            return "missing mixed filament flag";
+        return {};
+    }
+    if (flags->size() != count || !components || components->size() != count || !ratios || ratios->size() != count)
+        return "mix does not match the project filament slots";
+
+    // The engine's validator accepts numeric prefixes and a trailing comma.
+    // Check whole tokens before it checks distinct physical IDs and ratio counts.
+    const auto complete_list = [&](const std::string& text, auto value) {
+        std::istringstream in(text);
+        in.imbue(std::locale::classic());
+        double sum = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (check) check();
+            if (!(in >> value) || value <= 0 || !std::isfinite(sum += value)) return false;
+            in >> std::ws;
+            if (in.eof()) return true;
+            if (in.get() != ',') return false;
+        }
+        return false;
+    };
+    if (!complete_list(components->values[index], 0)) return "invalid components";
+    // An empty entry means equal shares in FilamentMixer.
+    if (!ratios->values[index].empty() && !complete_list(ratios->values[index], 0.0)) return "invalid ratios";
+    const auto* ranges = config.option<ConfigOptionStrings>("filament_mixed_gradient_range");
+    const auto* curves = config.option<ConfigOptionStrings>("filament_mixed_gradient_curve");
+    const std::vector<unsigned char> no_flags;
+    const std::vector<std::string> no_strings;
+    const auto errors = validate_mixed_filament_params(flags->values, components->values, ratios->values,
+        gradients ? gradients->values : no_flags, ranges ? ranges->values : no_strings, curves ? curves->values : no_strings);
+    return errors.empty() ? std::string{} : errors.begin()->second;
+}
+
 detail::ThumbnailMaterialColor detail::validate_thumbnail_material(
     const Slic3r::DynamicPrintConfig& config, std::size_t material, const std::function<void()>& check) {
     using namespace Slic3r;
@@ -171,7 +217,6 @@ detail::ThumbnailMaterialColor detail::validate_thumbnail_material(
     const auto primary = decode_thumbnail_color(colors->values[index]);
     const auto* types = config.option<ConfigOptionStrings>("filament_colour_type");
     const auto* mixed = config.option<ConfigOptionStrings>("filament_multi_colour");
-    const auto* components = config.option<ConfigOptionStrings>("filament_mixed_components");
     const bool explicit_color = mixed && index < mixed->size() && !mixed->values[index].empty();
     if (types && index < types->size()) {
         const auto& type = types->values[index];
@@ -200,8 +245,10 @@ detail::ThumbnailMaterialColor detail::validate_thumbnail_material(
                     "single thumbnail material color differs from the configured color");
         result.multicolor = count > 1;
     }
-    if (components && index < components->size())
-        require(components->values[index].empty(), "mixed virtual-material thumbnails are not available yet");
+    // A virtual slot already carries its blended project display color in
+    // filament_colour. Keep that color and the original authoring slot.
+    if (const auto error = filament_mix_error(config, index, colors->size(), check); !error.empty())
+        throw std::runtime_error("Print package: invalid thumbnail mix: " + error);
     return result;
 }
 

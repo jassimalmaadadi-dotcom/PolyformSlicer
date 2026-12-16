@@ -53,8 +53,9 @@ class ReleaseGateTests(unittest.TestCase):
                     (prefix / ".e0-platform").touch()
                     argv = ["native-build.py", "core", "--platform", platform,
                             "--build-directory", str(root), *extra]
-                    with patch.object(sys, "argv", argv):
+                    with patch.object(sys, "argv", argv), patch.object(builder, "verify_omc") as verify_omc:
                         builder.main()
+                    verify_omc.assert_called_once_with(prefix.resolve(), platform)
                     actual = command.call_args.args
                     self.assertEqual(actual[:3], ("cmake", "--build", root / f"core-{platform}"))
                     self.assertEqual(actual[4:-2], expected)

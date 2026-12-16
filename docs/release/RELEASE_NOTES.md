@@ -1,5 +1,23 @@
 # Polyform Slicer release notes
 
+## Polyform Slicer 1.1.5 (124.81)
+
+- Choose the source filaments for a mixed color and see the selected colors in the picker. Preview can also color toolpaths by object.
+- On P1S and P2S, filament rows follow AMS tray order as you change the number of spools. Notes stay with a tracked spool when you move it.
+- Print alerts distinguish cancellations from failures. If you share usage data, Slicer can correct a count when the printer confirms a start later. Job IDs stay private.
+- Recover the solid parts of supported 3MF projects with **Import geometry only** when settings cannot be read. Slicing fixes cover supports, first-layer nozzle temperatures and collision checks for multiple copies.
+
+Release tag `v1.1.5-beta.12481` · [Matching source](https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.5-beta.12481/Polyform-Slicer-iOS-1.1.5-124.81-source.tar.gz) · [Companion downloads](https://polyform.qa/slicer#companion)
+
+## Polyform Slicer 1.1.5 (124.80) · Private TestFlight beta
+
+- On P1S and P2S, filament rows follow AMS tray order when the number of loaded spools changes. Notes on tracked spools stay with the spool when you move it to another slot.
+- In Preview, choose **Object** to color toolpaths by object. Before sending a print, Slicer rechecks large flushing volumes against the final filament assignments.
+- If Slicer cannot read a 3MF project's settings, you can try **Import geometry only** for supported files. This opens the solid parts in a new project using your current print settings and leaves the original file unchanged.
+- Slicing fixes cover support generation, first-layer nozzle temperatures and collision checks for multiple copies of an object.
+
+In **Settings → License and credits**, choose **Save or share source code** to access the source bundled with this beta. Release tag `v1.1.5-beta.12480` and the source URL `https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.5-beta.12480/Polyform-Slicer-iOS-1.1.5-124.80-source.tar.gz` are reserved. The source archive has not been published at that URL.
+
 ## Polyform Slicer 1.1.4 (124.79)
 
 - Connect another printer on the local network and see what to do if setup is interrupted. Print review keeps verified AMS details through partial updates and lets you retry a missing report.

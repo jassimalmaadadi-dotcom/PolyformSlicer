@@ -1562,6 +1562,26 @@
     },
     {
       "aliases": [],
+      "category": "Strength",
+      "description": "Allow top and bottom surface color penetration from a part to cross into adjacent parts. When disabled, color penetration is kept inside the part itself.",
+      "enum_choices": [],
+      "full_label": "",
+      "key": "cross_part_color_penetration",
+      "label": "Cross-part color penetration",
+      "mode": "advanced",
+      "multiline": false,
+      "nullable": false,
+      "per_material": false,
+      "preset_scopes": [
+        "process"
+      ],
+      "readonly": false,
+      "technology": "fff",
+      "type": "bool",
+      "unit": ""
+    },
+    {
+      "aliases": [],
       "category": "",
       "description": "Bed types supported by the printer",
       "enum_choices": [
@@ -11187,6 +11207,28 @@
       "technology": "fff",
       "type": "int",
       "unit": "°"
+    },
+    {
+      "aliases": [],
+      "category": "Quality",
+      "description": "When a seam can be hidden inside the print (e.g. at the joint of two materials), prefer the seam position that leaves at least this much hidden wall in the printing direction before the wall becomes visible. This hides extrusion defects caused by unstable nozzle pressure after a filament change. Set to 0 to disable.",
+      "enum_choices": [],
+      "full_label": "",
+      "key": "seam_embedded_headroom",
+      "label": "Embedded seam headroom",
+      "maximum": 100.0,
+      "minimum": 0.0,
+      "mode": "advanced",
+      "multiline": false,
+      "nullable": false,
+      "per_material": false,
+      "preset_scopes": [
+        "process"
+      ],
+      "readonly": false,
+      "technology": "fff",
+      "type": "float",
+      "unit": "mm"
     },
     {
       "aliases": [],

@@ -7,6 +7,20 @@ import XCTest
 final class StudioMixedFilamentTests: XCTestCase {
     typealias M = StudioMixedFilaments
 
+    func testOutstandingMatchExpiresWhenProjectInputsChange() {
+        typealias Input = StudioMixedFilamentSheet.MatchInput
+        func input(_ color: String = "#FF0000", _ material: String = "PLA", _ virtual: Set<Int> = [], _ size: String = "0.4") -> Input {
+            .init(target: 3, palette: [color, "#0000FF", "#800080"], materials: [material, "PLA", "PLA"],
+                  virtualSlots: virtual, nozzleSizes: [size, "0.4", "0.4"])
+        }
+        let pending = input()
+        XCTAssertEqual(pending, input())
+        XCTAssertNotEqual(pending, input("#00FF00"))
+        XCTAssertNotEqual(pending, input("#FF0000", "PETG"))
+        XCTAssertNotEqual(pending, input("#FF0000", "PLA", [0]))
+        XCTAssertNotEqual(pending, input("#FF0000", "PLA", [], "0.6"))
+    }
+
     func testAProjectsMixesAreReadFromTheEnginesSettings() {
         // As the 2.9.1 engine reports them (Mac host, 13 Nov 2026).
         let settings = ["filament_is_mixed": "0,0,1,1", "filament_mixed_components": ";;1,2;2,1",

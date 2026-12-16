@@ -27,73 +27,9 @@ def export(platform, build, prefix, upstream, harness, sdk_zero_provenance, depe
         (history / (audit.digest(marker) + ".xcconfig")).write_bytes(marker.read_bytes())
     marker.write_text("STUDIO_CORE_LINKED = 0\n")
     contract = audit._contract(build, prefix, platform, upstream, harness)
-    # The pinned upstream revision intentionally carries one reviewed local
-    # move-transfer patch. Bind it explicitly rather than implying a clean tree.
-    gcode = upstream / "src/libslic3r/GCode.cpp"
-    patch = NATIVE / "core/patches/gcode-result-move.patch"
-    gcode_overlay = {"path": str(gcode), "baseline_sha256": "8f39b0f2e8452651c3f40f65ee2d1184ee33889bed1699bad88ea747d5614f7d",
-                     "sha256": audit.digest(gcode), "patch": str(patch), "patch_sha256": audit.digest(patch)}
-    if (gcode_overlay["sha256"] != "14b9173e3fe9caccf08f714e7d53dbdae378c2e5e215f9792f339cb5c35ece65" or
-        gcode_overlay["patch_sha256"] != "9ab0ce4ec91f5bd2ae9ea10f20a2e49db6859ae4b7ce82ac28424d0e7d7e6f5d"):
-        raise ValueError("Reviewed upstream G-code overlay missing or changed")
-    # A second reviewed patch: the G-code processor copied the last arc's points
-    # into every straight move (gigabytes on a large print). Memory only; the
-    # G-code written to disk is byte-identical with and without it.
-    processor = upstream / "src/libslic3r/GCode/GCodeProcessor.cpp"
-    processor_patch = NATIVE / "core/patches/gcodeprocessor-arc-points.patch"
-    processor_overlay = {"path": str(processor), "baseline_sha256": "24e73b5e150a652faac79b9e26ea1ce9dfc9848388fe88db217fe489827971df",
-                         "sha256": audit.digest(processor), "patch": str(processor_patch), "patch_sha256": audit.digest(processor_patch)}
-    if (processor_overlay["sha256"] != "348815371f4b0c842ec2748a2168602895f84c1839057243e3c62cdd47d19845" or
-        processor_overlay["patch_sha256"] != "a1e3e6d68a0a4095c5b63d2fa76411bbc9f6901dd189ca55912ae21a066588c4"):
-        raise ValueError("Reviewed upstream G-code processor overlay missing or changed")
-    # A third reviewed patch (12 Nov 2026): the travel check that decides on retraction inside infill
-    # measured nearly every wall line of the layer for every sample, because the shared tree search
-    # overflows a 32-bit square. The check now searches the same tree with the box distance in double.
-    # Its answers are the same (568,894 checks compared bit for bit on the Mac); only the time changes.
-    wall_patch = NATIVE / "core/patches/retract-wall-distance.patch"
-    wall_overlays = []
-    for relative, baseline_sha, patched_sha in (
-            ("src/libslic3r/AABBTreeLines.hpp", "208348b29626c6bfbbeb0ab320fd6e897e5de12427dc21c1d60b985f2933adb4",
-             "232f9a6b9094a4d8d1468f5860badc546d0d49b10a19c8f03c12517dedbef79f"),
-            ("src/libslic3r/GCode/RetractWhenCrossingPerimeters.cpp", "46bf9880773887d71df72e85f647e4981bb2870632c8d571e6034723b4f01f2d",
-             "1a58c190c64287b959067192cba940f38a2461c2e8ecd2c585f6aa33b553cb85")):
-        overlay = {"path": str(upstream / relative), "baseline_sha256": baseline_sha, "sha256": audit.digest(upstream / relative),
-                   "patch": str(wall_patch), "patch_sha256": audit.digest(wall_patch)}
-        if overlay["sha256"] != patched_sha or overlay["patch_sha256"] != "da9ceab5e3bf4875331ad362f74d2547c36d7f249eaefa1ec2e533e7ef35efff":
-            raise ValueError("Reviewed upstream wall-distance overlay missing or changed")
-        wall_overlays.append(overlay)
-    # Two single-thread stretches of Bambu's engine, spread over the slice's workers (12 Nov 2026).
-    # Organic support: the per-layer cross-sections and "floating sheath" feeds of the lightning fill.
-    # Infill: each island's share of the layer's no-overlap area. Every item is the same computation
-    # on the same inputs as before, gathered in the original order; only the time changes. Checked on
-    # the Mac: the support lists point for point against Bambu's own loops run in the same slice
-    # (0 different on every run), the infill by byte-identical G-code on projects that repeat.
-    side_by_side_overlays = []
-    for relative, baseline_sha, patched_sha, name, patch_sha in (
-            # organic-lightning-layers.patch (TreeSupport3D.cpp) is gone: Bambu Studio 2.9.1 runs those two
-            # loops in parallel itself.
-            ("src/libslic3r/Fill/Fill.cpp", "e6a4785de13b7917d909088f90f0dc6624ae56fc82b7bb9839b3bd95ad5c6aa0",
-             "bba64041595a8ba0bd840c52fac5bcc3fe84c03159ec211cccbd03f504c29aa3", "infill-islands.patch",
-             "6185980e2efaebd563a0b8e0c2d7be7c7dd7f834cbd208505adbc4adde7b583b"),
-            # Supports over cooldown areas: bounding boxes first, the same overlap test for the pairs that
-            # meet. Ported to 2.9.1's code (13 Nov 2026) and proven again there, old and new answer side by
-            # side in the same slice: 89,978 answers on three projects, 0 different.
-            ("src/libslic3r/Support/SupportCommon.cpp", "e3611b729e9ff4a86e5ef89aea842bf6031afb1bece8322f49eb88075773af6d",
-             "c8ecacf8805801558f2f17da0bb3afd70790c44313bc31ba74301fd4b454e180", "support-cooldown-overlap.patch",
-             "691bc716ad5526f97d8f0ba5f4b3c87110351117273d189a510c9282d262aaba"),
-            # Print package: the G-code member was deflated on one core (most of the package step on a
-            # large print). It is deflated in 4 MB pieces, several at once, written in order through the
-            # same staged entry. Same contents, same entry layout, same level; the stored bytes differ
-            # (0.03 percent larger). Checked with the app's verifier, zlib and Info-ZIP.
-            ("src/libslic3r/Format/bbs_3mf.cpp", "1d6f4a20f502b7b27193566e2c9bbde699fc6dc0cf8b9cae95eb8c5ccf27ce3d",
-             "585960eab5c74a4901cec4e611979dfecae7fd2d6fc957d55b4c7270ab7d4568", "package-gcode-pieces.patch",
-             "b3093ac5b63f3d0cba66b1ae019d54c481e01d61b098dc74c0bf4fec76be3432")):
-        patch = NATIVE / "core/patches" / name
-        overlay = {"path": str(upstream / relative), "baseline_sha256": baseline_sha, "sha256": audit.digest(upstream / relative),
-                   "patch": str(patch), "patch_sha256": audit.digest(patch)}
-        if overlay["sha256"] != patched_sha or overlay["patch_sha256"] != patch_sha:
-            raise ValueError("Reviewed upstream side-by-side overlay missing or changed: " + name)
-        side_by_side_overlays.append(overlay)
+    from native_inputs import PATCH_MANIFEST, reviewed_overlays, verify_omc
+    overlays = reviewed_overlays(upstream)
+    gcode_overlay = next(item for item in overlays if item["patch"].endswith("/gcode-result-move.patch"))
     baseline, targets = audit.read_probe(build)
     headers, core_evidence = audit._validate_targets(baseline, targets, build, prefix, contract["sdk"], upstream, harness, platform)
     probe, target = targets["StudioLinkProbe"], targets["StudioCore"]
@@ -117,6 +53,9 @@ def export(platform, build, prefix, upstream, harness, sdk_zero_provenance, depe
     for name in info["dylibs"]:
         audit._load_install_name(name, sdk, platform)
     flags, archives, frameworks = audit._link_contract(probe, build, prefix, sdk, platform, deployment)
+    omc = verify_omc(prefix, platform, archives)
+    if prefix / "include" not in {Path(header) for header in headers}:
+        raise ValueError("Qualified OpenMeshCraft include directory is missing from the link graph")
     native_archive = audit._target_artifact(target, build)
     forced = {Path(f[len("-Wl,-force_load,"):]) for f in flags if f.startswith("-Wl,-force_load,")}
     required = {native_archive, audit._target_artifact(targets["libslic3r"], build), audit._target_artifact(targets["libslic3r_cgal"], build)}
@@ -139,7 +78,8 @@ def export(platform, build, prefix, upstream, harness, sdk_zero_provenance, depe
               "headers": [str(p) for p in headers] + [str(NATIVE / "core")],
               "native_sources": {str(p): audit.digest(p) for p in source_paths},
               "reviewed_upstream_overlay": gcode_overlay,
-              "reviewed_upstream_overlays": [gcode_overlay, processor_overlay, *wall_overlays, *side_by_side_overlays],
+              "reviewed_upstream_overlays": overlays,
+              "patch_manifest_sha256": audit.digest(PATCH_MANIFEST), "openmeshcraft": omc,
               "targets": core_evidence, "file_api_hashes": baseline["_e0_reply_hashes"],
               "sdk_unrecorded_provenance": provenance,
               "limits": ["Link/platform audit only; runtime and output correctness require actual tests."]}

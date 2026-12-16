@@ -78,6 +78,22 @@ struct StudioPrintAlertContent: Equatable, Sendable {
     let title: String
     let body: String
 
+    /// Resolve only for the printer which produced the event, including fleet members.
+    static func visible(_ event: StudioPrintEvent, snapshot: StudioPrinterSnapshot, job: String?,
+                        dictionary: StudioHMSDictionary) -> Self? {
+        var notice: String?
+        if case .attention(let entry) = event {
+            switch dictionary.lookup(hms: entry) {
+            case .internalCode: return nil
+            case .text(let text): notice = text
+            case .unknown, .unavailable: break
+            }
+        } else if case .failed = event, dictionary.isPrintCancellation(snapshot.printError) {
+            return .init(title: "Print cancelled", body: (job.flatMap { $0.isEmpty ? nil : $0 } ?? "Your print") + " was cancelled.")
+        }
+        return make(event, job: job, printer: snapshot.printerName, notice: notice)
+    }
+
     static func make(_ event: StudioPrintEvent, job: String?, printer: String?, notice: String? = nil) -> StudioPrintAlertContent {
         let print = job.flatMap { $0.isEmpty ? nil : $0 } ?? "Your print"
         let on = printer.flatMap { $0.isEmpty ? nil : " on " + $0 } ?? ""
@@ -370,13 +386,9 @@ enum StudioPhoneNotificationDestination: Equatable, Sendable {
     }
 
     private func post(_ event: StudioPrintEvent, snapshot: StudioPrinterSnapshot, printer: StudioDeviceStore?) {
-        var notice: String?
-        if case .attention(let entry) = event {
-            let dictionary = StudioHMSDictionary.forPrinter(serial: device?.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)
-            if case .text(let text) = dictionary.lookup(hms: entry) { notice = text }
-        }
-        let words = StudioPrintAlertContent.make(event, job: showsPrintNames ? snapshot.jobName.map(StudioFlowDynamicsMode.displayJobName) : nil,
-                                                 printer: snapshot.printerName, notice: notice)
+        guard let words = StudioPrintAlertContent.visible(event, snapshot: snapshot,
+            job: showsPrintNames ? snapshot.jobName.map(StudioFlowDynamicsMode.displayJobName) : nil,
+            dictionary: printer?.alertDictionary(forCurrentReport: snapshot) ?? .unavailable) else { return }
         let content = UNMutableNotificationContent()
         content.title = words.title
         content.body = words.body

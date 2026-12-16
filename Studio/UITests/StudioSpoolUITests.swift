@@ -27,8 +27,13 @@ import XCTest
         wait(slice, "enabled == true", timeout: 120)
         let device = app.buttons["workspace.device"]
         XCTAssertTrue(device.waitForExistence(timeout: 30)); device.tap()
-        if !item("device.board").waitForExistence(timeout: 10) { device.tap() }
-        XCTAssertTrue(item("device.board").waitForExistence(timeout: 30), "The board is showing")
+        // Layout 2 uses the Print side panel on iPads too small for the tile board.
+        XCTAssertTrue(item("device.filaments").waitForExistence(timeout: 30), "The filament rack is showing")
+        if !item("device.board").exists {
+            let printTab = app.buttons["device.stage.tab.print"]
+            XCTAssertTrue(printTab.waitForExistence(timeout: 10) && printTab.isSelected, "Device opened the Print tab")
+            XCTAssertTrue(item("device.panel").exists, "The compact Device panel is showing")
+        }
     }
 
     private func item(_ identifier: String) -> XCUIElement { app.descendants(matching: .any)[identifier].firstMatch }
@@ -44,11 +49,45 @@ import XCTest
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
 
-    private static let tiles = ["device.camera.hero", "device.job.card", "device.board.temperature", "device.board.air",
-                                "device.board.move", "device.filaments", "device.board.hotends"]
+    private var tiles: [String] {
+        let common = ["device.camera.hero", "device.job.card", "device.filaments"]
+        if item("device.board").exists {
+            return common + ["device.board.temperature", "device.board.air", "device.board.move", "device.board.hotends"]
+        }
+        return common + ["device.panel", "controls.temperature.diagram", "device.ams.info.0",
+                         "device.filaments.amsSettings", "device.stage.tab.print"]
+    }
 
     private func frames(_ identifiers: [String]) -> [String: CGRect] {
-        Dictionary(uniqueKeysWithValues: identifiers.map { ($0, item($0).frame) })
+        Dictionary(uniqueKeysWithValues: identifiers.map { id in
+            let element = item(id)
+            XCTAssertTrue(element.exists, id)
+            let frame = element.frame
+            XCTAssertFalse(frame.isEmpty, id)
+            return (id, frame)
+        })
+    }
+
+    private func reveal(_ target: XCUIElement, in surface: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<4 {
+            if target.exists && target.isHittable { return }
+            if target.exists && target.frame.midY < surface.frame.minY { surface.swipeDown(velocity: .slow) }
+            else { surface.swipeUp(velocity: .slow) }
+        }
+        XCTAssertTrue(target.exists && target.isHittable, "Control is reachable", file: file, line: line)
+    }
+
+    // Editing the note brings up the iPad keyboard. Dismissing the sheet can
+    // leave this vertical scroll view partway between its end and the header.
+    // Measure the same selected rack at its top boundary, not the offset left
+    // by the swipe that revealed Edit. Keep absolute screen frame comparisons.
+    private func alignCompactRack(selected slot: XCUIElement, rack: XCUIElement) {
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        wait(slot, "selected == true", timeout: 5)
+        XCTAssertTrue(rack.exists)
+        rack.swipeDown(velocity: .fast)
+        let settings = app.buttons["device.filaments.amsSettings"]
+        XCTAssertTrue(settings.isHittable && slot.isHittable, "Both the rack header and selected spool are in view")
     }
 
     private func assertUnmoved(_ before: [String: CGRect], _ message: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -68,24 +107,29 @@ import XCTest
         let a3 = app.buttons["device.filaments.slot.A3"]
         XCTAssertTrue(a3.waitForExistence(timeout: 30))
         sleep(2) // the first reports settle
-        let before = frames(Self.tiles + ["device.filaments.slot.A3", "device.filaments.slot.A1"])
+        let tracked = tiles + ["device.filaments.slot.A3", "device.filaments.slot.A1"]
+        let boardFrames = item("device.board").exists ? frames(tracked) : nil
         XCTAssertFalse(a3.label.contains(" g"), "Nothing is counted for A3 before a spool is bound: " + a3.label)
 
         a3.tap()
         let edit = app.buttons["device.filaments.edit"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 5)); edit.tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        let rack = app.scrollViews.containing(.button, identifier: "device.filaments.edit").firstMatch
+        if boardFrames == nil { alignCompactRack(selected: a3, rack: rack) }
+        let before = boardFrames ?? frames(tracked)
+        if boardFrames == nil { reveal(edit, in: rack) }
+        edit.tap()
         XCTAssertTrue(item("filament.slot.sheet").waitForExistence(timeout: 10))
+        let scroller = app.scrollViews.containing(NSPredicate(format: "identifier == %@", "filament.slot.sheet")).firstMatch
+        let sheet = scroller.exists ? scroller : item("filament.slot.sheet")
         let card = item("filament.slot.spool")
+        reveal(card, in: sheet)
         XCTAssertTrue(card.waitForExistence(timeout: 10), "Third-party spools get the Spool card")
         XCTAssertEqual(card.value as? String, "Not tracked")
         sleep(2) // the sheet's own flow-dynamics read finishes
         let sent = item("spools.fixture.sent")
         XCTAssertTrue(sent.waitForExistence(timeout: 5))
         let sentBefore = try XCTUnwrap(sent.value as? String)
-        // The card sits under the Filament card's colours: scroll the sheet until it is in view.
-        let scroller = app.scrollViews.containing(NSPredicate(format: "identifier == %@", "filament.slot.sheet")).firstMatch
-        let sheet = scroller.exists ? scroller : item("filament.slot.sheet")
-        for _ in 0..<4 where !card.isHittable { sheet.swipeUp(velocity: .slow) }
         XCTAssertTrue(card.isHittable, "The Spool card can be reached")
         sleep(1)
         shot("fm-01-slot-spool-card")
@@ -125,6 +169,7 @@ import XCTest
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         wait(card, "value != 'Not tracked'")
         let field = app.textFields["filament.slot.spool.remaining"]
+        reveal(field, in: sheet)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "750 grams", "The amount typed before Save was kept")
         // Focusing selects the number; the caret also goes to its end, so the deletes clear it either way.
@@ -132,20 +177,32 @@ import XCTest
         sleep(1)
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6) + "640")
         wait(field, "value == '640 grams'")
-        field.typeText("\n")
+        // The native number pad may have no Return. Leaving the field commits it.
+        app.staticTexts["Filament left"].tap()
+        XCTAssertTrue(nativeKeypads.firstMatch.waitForNonExistence(timeout: 5))
         wait(field, "value == '640 grams'")
+        let note = item("spool.note")
+        reveal(note, in: sheet)
+        note.tap()
+        wait(note, "hasKeyboardFocus == true", timeout: 5)
+        note.typeText("Sample roll")
+        wait(note, "value == 'Sample roll'")
         sleep(1)
         XCTAssertEqual(item("spools.fixture.sent").value as? String, sentBefore, "Binding and typing send nothing to the printer")
 
         app.buttons["filament.slot.close"].tap()
         XCTAssertTrue(item("filament.slot.sheet").waitForNonExistence(timeout: 10))
         wait(a3, "label CONTAINS '≈640 g'")
+        if boardFrames == nil { alignCompactRack(selected: a3, rack: rack) }
         assertUnmoved(before, "a bound spool changes only the numbers")
 
         // App Settings › Spools: the bound spool and the Bambu Lab spools the AMS read on its own.
         app.buttons["app.settings.open"].tap()
+        let settings = item("app.settings.form")
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
         let spools = item("app.settings.spools")
-        XCTAssertTrue(spools.waitForExistence(timeout: 10)); spools.tap()
+        reveal(spools, in: settings)
+        spools.tap()
         XCTAssertTrue(item("spools.page").waitForExistence(timeout: 10))
         let loaded = app.buttons.matching(identifier: "spools.row.loaded")
         wait(loaded.firstMatch, "exists == true")
@@ -162,7 +219,10 @@ import XCTest
         bound.tap()
         XCTAssertTrue(item("spool.detail").waitForExistence(timeout: 10))
         XCTAssertEqual(app.textFields["spool.detail.remaining"].value as? String, "640 grams")
-        XCTAssertTrue(app.buttons["spool.detail.remove"].exists)
+        let savedNote = item("spool.note")
+        reveal(savedNote, in: item("spool.detail"))
+        wait(savedNote, "value == 'Sample roll'")
+        reveal(app.buttons["spool.detail.remove"], in: item("spool.detail"))
         sleep(1)
         shot("fm-04-spool-detail")
     }

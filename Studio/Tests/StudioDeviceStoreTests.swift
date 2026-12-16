@@ -1554,6 +1554,126 @@ import XCTest
         store.disconnect(); await trace.drainForTesting()
     }
 
+    private func h2cAlertReport(hardware: Bool = false, mixedNotices: Bool = false) throws -> Data {
+        var raw: [String: Any] = [:]
+        if hardware {
+            let source = try XCTUnwrap(JSONSerialization.jsonObject(with: json(StudioDeviceUIFixture.sync)) as? [String: Any])
+            raw = try XCTUnwrap(source["print"] as? [String: Any])
+            raw.removeValue(forKey: "printer_type")
+            raw["fun"] = "1000000000000000"
+        }
+        var notices = [["attr": 0x0500_0600, "code": 0x0002_0005], ["attr": 0x0500_0600, "code": 0x0002_0006]]
+        if mixedNotices {
+            notices += [["attr": 0x0700_F400, "code": 0x0002_0001], ["attr": 0x0500_0600, "code": 0x0002_FFFF]]
+        }
+        raw["command"] = "push_status"; raw["msg"] = 0; raw["gcode_state"] = "FAILED"
+        raw["print_error"] = 0x0300_400C; raw["hms"] = notices
+        return try JSONSerialization.data(withJSONObject: ["print": raw])
+    }
+
+    func testH2CAlertUsesFreshSameSessionModelForBothLayoutsAndRoutesOnlyForDisplay() async throws {
+        for away in [false, true] {
+            let receipts = H2CReceiptSource(h2cReceipt(100))
+            let fixture = DeviceStoreFixture(receiptClock: { receipts.read() })
+            fixture.usesRemoteAccess = away
+            let store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed); transport.emit(.message(fullStatus(progress: 10)))
+            await drainCallbacks(); await waitForPositiveFixtureHistory(store)
+            XCTAssertEqual(store.connectionUsesRemoteAccess, away)
+            XCTAssertTrue(store.alertDictionary.actionsLoaded)
+
+            let report = try h2cAlertReport()
+            transport.emit(.message(report)); await drainCallbacks()
+            XCTAssertNil(store.snapshot?.printerModel)
+            XCTAssertNil(store.projectPrinterModel)
+            XCTAssertTrue(store.visiblePrinterNotices.isEmpty)
+            XCTAssertEqual(StudioPhonePrinterIssue.message(device: store, noticeCount: 0), "Print cancelled")
+            XCTAssertEqual(StudioPhonePrinterIssue.count(noticeCount: store.visiblePrinterNotices.count,
+                printError: store.snapshot?.printError, dictionary: store.alertDictionary, isCurrent: store.statusIsFresh), 1)
+            for code in [0x0300_400C, 0x0300_800A, 0x07FF_8012] {
+                let error = try XCTUnwrap(StudioPrinterErrorPresentation(printError: code, dictionary: store.alertDictionary))
+                XCTAssertFalse(error.canRespond)
+                XCTAssertTrue(error.actions.isEmpty)
+            }
+            XCTAssertNil(store.currentPhoneAlert)
+            XCTAssertTrue(store.phoneAlertResponses.isEmpty)
+
+            transport.emit(.message(try h2cAlertReport(mixedNotices: true))); await drainCallbacks()
+            let shown = store.visiblePrinterNotices
+            XCTAssertEqual(shown.map(\.longCode), ["0700F40000020001", "050006000002FFFF"])
+            XCTAssertEqual(shown.last?.lookup, .unknown)
+            XCTAssertEqual(StudioDeviceView.assistantBadge(shown: shown.map(\.longCode), seen: []), 2)
+            XCTAssertEqual(StudioPhonePrinterIssue.count(noticeCount: shown.count, printError: store.snapshot?.printError,
+                dictionary: store.alertDictionary, isCurrent: store.statusIsFresh), 2)
+
+            fixture.clock.advance(31); receipts.set(h2cReceipt(131))
+            transport.emit(.message(report)); await drainCallbacks()
+            XCTAssertTrue(store.statusIsFresh)
+            XCTAssertFalse(store.alertDictionary.isLoaded, "New status cannot renew an omitted model")
+            XCTAssertEqual(store.visiblePrinterNotices.count, 2)
+            XCTAssertTrue(transport.commands.isEmpty)
+            store.disconnect()
+        }
+    }
+
+    func testH2CAlertProductRequiresCorroboratingHardwareAndRejectsConflictingEvidence() async throws {
+        for away in [false, true] {
+            let fixture = DeviceStoreFixture(receipt: h2cReceipt(100))
+            fixture.usesRemoteAccess = away
+            let store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed)
+            transport.emit(.message(json(#"{"info":{"command":"get_version","module":[{"name":"ota","product_name":"Bambu Lab H2C"}]}}"#)))
+            transport.emit(.message(try h2cAlertReport()))
+            await drainCallbacks(); await waitForPositiveFixtureHistory(store)
+            XCTAssertEqual(store.visiblePrinterNotices.count, 2, "Serial and product name alone are insufficient")
+            XCTAssertFalse(store.alertDictionary.isLoaded)
+            transport.emit(.message(try h2cAlertReport(hardware: true))); await drainCallbacks()
+            XCTAssertNil(store.snapshot?.printerModel)
+            XCTAssertTrue(store.visiblePrinterNotices.isEmpty)
+            XCTAssertEqual(StudioPhonePrinterIssue.message(device: store, noticeCount: 0), "Print cancelled")
+            XCTAssertFalse(store.alertDictionary.actionsLoaded)
+            transport.emit(.message(json(#"{"info":{"command":"get_version","module":[{"name":"ota","product_name":"Bambu Lab A1"}]}}"#)))
+            await drainCallbacks()
+            XCTAssertFalse(store.alertDictionary.isLoaded)
+            XCTAssertEqual(store.visiblePrinterNotices.count, 2)
+            XCTAssertTrue(transport.commands.isEmpty)
+            store.disconnect()
+        }
+    }
+
+    func testH2CAlertNeverReusesRetiredIdentityAfterReconnectOrPrinterChange() async throws {
+        for away in [false, true] {
+            let fixture = DeviceStoreFixture(receipt: h2cReceipt(100))
+            fixture.usesRemoteAccess = away
+            let store = fixture.store
+            let report = try h2cAlertReport()
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            var last = try XCTUnwrap(fixture.transports.last)
+            last.emit(.subscribed); last.emit(.message(fullStatus(progress: 10))); await drainCallbacks()
+            await waitForPositiveFixtureHistory(store)
+            for endpoint in [printerA, printerB] {
+                XCTAssertTrue(store.alertDictionary.isLoaded)
+                store.disconnect()
+                XCTAssertFalse(store.alertDictionary.isLoaded)
+                XCTAssertTrue(connect(store, to: endpoint, code: endpoint == printerA ? codeA : codeB))
+                let current = try XCTUnwrap(fixture.transports.last)
+                current.emit(.subscribed); current.emit(.message(report))
+                last.emit(.message(fullStatus(progress: 96))); await drainCallbacks()
+                XCTAssertFalse(store.alertDictionary.isLoaded)
+                XCTAssertEqual(store.visiblePrinterNotices.count, 2)
+                XCTAssertTrue(try XCTUnwrap(StudioPhonePrinterIssue.message(device: store, noticeCount: 2)).contains("Check its screen"))
+                current.emit(.message(fullStatus(progress: 20))); await drainCallbacks()
+                last = current
+            }
+            XCTAssertTrue(fixture.transports.allSatisfy { $0.commands.isEmpty })
+            store.disconnect()
+        }
+    }
+
     func testH2CTransportRetirementAndSelectionChangesRejectLateCallbacks() async throws {
         let fixture = DeviceStoreFixture(receipt: h2cReceipt(100)), store = fixture.store
         XCTAssertTrue(connect(store, to: printerA, code: codeA))
@@ -2591,6 +2711,45 @@ extension StudioDeviceStoreTests {
         try await waitForPhoneAlertFixture("the anonymous job to invalidate the warning") { store.currentPhoneAlert == nil }
         XCTAssertNil(store.currentPhoneAlert); XCTAssertTrue(transport.commands.isEmpty)
         store.disconnect()
+    }
+
+    func testPhoneAlertRejectsConflictingVersionDuringConfirmationOnBothRoutes() async throws {
+        for remote in [false, true] {
+            let receipts = H2CReceiptSource(h2cReceipt(100))
+            let fixture = DeviceStoreFixture(receiptClock: { receipts.read() })
+            fixture.usesRemoteAccess = remote
+            let store = fixture.store
+            XCTAssertTrue(connect(store, to: printerA, code: codeA))
+            let transport = try XCTUnwrap(fixture.transports.first)
+            transport.emit(.subscribed); transport.emit(.message(phoneWarning()))
+            try await waitForPhoneAlertFixture("the verified H2C warning") { store.currentPhoneAlert != nil }
+            let binding = try XCTUnwrap(store.currentPhoneAlert?.binding)
+            XCTAssertEqual(store.phoneAlertResponses, [.resume, .stop])
+            let response: StudioPhoneAlertResponse = remote ? .stop : .resume
+            let requests = transport.fullStatusRequests
+            let result = Task { try await store.respondToPhoneAlert(response, for: binding, isSelected: { true }) }
+            defer { result.cancel() }
+            try await waitForPhoneAlertFixture("the confirmation refresh") { transport.fullStatusRequests > requests }
+            fixture.clock.advance(1); receipts.set(h2cReceipt(101))
+            transport.emit(.message(json(StudioDeviceUIFixture.a1MiniProjects)))
+            transport.emit(.message(phoneWarning()))
+            try await waitForPhoneAlertFixture("the repeated warning after conflicting version evidence") {
+                store.latestJobObservation?.receipt.receivedUptime == 101
+            }
+            XCTAssertEqual(store.currentPhoneAlert?.binding, binding, "The warning alone still matches")
+            XCTAssertNil(store.snapshot?.productName)
+            XCTAssertEqual(store.observedPrinterSyncInventory?.modelConflict, true)
+            XCTAssertFalse(store.alertDictionary.isLoaded)
+            XCTAssertTrue(store.phoneAlertResponses.isEmpty)
+            do {
+                try await result.value
+                XCTFail("Conflicting printer identity must cancel the pending response")
+            } catch {
+                XCTAssertNil(store.lastPhoneAlertAttempt)
+                XCTAssertTrue(transport.commands.isEmpty)
+            }
+            store.disconnect()
+        }
     }
 
     func testPhoneAlertRechecksAndRequiresCorrelatedSuccessOnBothRoutes() async throws {

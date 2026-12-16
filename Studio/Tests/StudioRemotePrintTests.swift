@@ -522,6 +522,40 @@ import XCTest
         }
     }
 
+    func testOnlyKnownCompanionFailureCategoriesAreReported() {
+        let id = UUID()
+        XCTAssertEqual(StudioLANPrinter.companionReason(macJob(id, "failed", error: "feed_review_changed")), .printPreflightFailed)
+        XCTAssertEqual(StudioLANPrinter.companionReason(macJob(id, "failed", error: "upload_failed")), .printTransferFailed)
+        XCTAssertEqual(StudioLANPrinter.companionReason(macJob(id, "failed", error: "printer_refused")), .printCommandFailed)
+        XCTAssertEqual(StudioLANPrinter.companionReason(macJob(id, "unconfirmed", error: "watch_timeout")), .printTimeout)
+        XCTAssertEqual(StudioLANPrinter.companionReason(macJob(id, "unconfirmed", error: "connection_lost")), .printConnectionLost)
+        XCTAssertNil(StudioLANPrinter.companionReason(macJob(id, "failed", error: "unknown error")))
+        XCTAssertNil(StudioLANPrinter.companionReason(macJob(id, "printing", error: "watch_timeout")))
+    }
+
+    func testSameCompanionJobCanConfirmAfterAttentionWithoutResubmission() async throws {
+        let (root, folder, package) = try fixture()
+        defer { cleanUp(root, folder) }
+        let link = FakeMacLink(), usage = StudioPrintUsageSpy()
+        link.fake.printSubmissionRoute = .relay
+        link.fake.onSubmit = { submission in
+            StudioLanPrintReceipt(job: self.macJob(submission.jobID, "attention"), created: true)
+        }
+        let printer = StudioLANPrinter(storageRoot: root, usage: usage)
+        try await printer.startViaMac(request(package), link: link)
+        let id = try XCTUnwrap(printer.latest?.id)
+        XCTAssertEqual(usage.events, [.printUnconfirmed])
+        XCTAssertEqual(usage.milestones, [.printAttempt, .printUploaded, .printAccepted])
+        link.fake.onLookup = { _ in self.macJob(UUID(), "printing") }
+        _ = await printer.checkWithMac(id, link: link)
+        XCTAssertTrue(usage.recovered.isEmpty)
+        link.fake.onLookup = { id in self.macJob(id, "printing") }
+        _ = await printer.checkWithMac(id, link: link)
+        _ = await printer.checkWithMac(id, link: link)
+        XCTAssertEqual(usage.recovered, [id.uuidString])
+        XCTAssertEqual(link.fake.submits, 1)
+    }
+
     func testUsagePreservesOriginalRouteWhenRecoveredByAnotherClient() async throws {
         let (root, folder, package) = try fixture()
         defer { cleanUp(root, folder) }

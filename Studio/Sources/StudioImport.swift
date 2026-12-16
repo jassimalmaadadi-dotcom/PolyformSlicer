@@ -581,6 +581,8 @@ struct StudioImportPlate: Identifiable, Equatable {
     let available: Bool
 }
 
+struct StudioImportSettingsError: Error {}
+
 struct StudioImportQuestion: Identifiable, Equatable {
     enum Kind: Equatable {
         /// Import STEP: detail and split (desktop StepMeshDialog).
@@ -589,6 +591,7 @@ struct StudioImportQuestion: Identifiable, Equatable {
         /// (desktop TextureImportDialog, one page).
         case colors(palette: [String])
         case plate([StudioImportPlate])
+        case recoverGeometry(append: Bool)
     }
 
     let id = UUID()
@@ -601,6 +604,7 @@ enum StudioImportAnswer: Equatable {
     case cancel
     case step(StudioSTEPOptions)
     case plate(StudioImportPlate)
+    case geometryOnly
     /// One choice per palette colour, in order.
     case colors([StudioImportColorChoice])
     /// Desktop's Skip: the shape only, on one filament.

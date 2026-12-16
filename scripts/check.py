@@ -25,7 +25,7 @@ import time
 
 NATIVE = Path(__file__).resolve().parents[1]
 CHECK_ROOT = Path(os.environ.get("STUDIO_CHECK_ROOT", NATIVE / "build" / "qa")).expanduser().resolve()
-NATIVE_TESTS = ["StudioProfileTests", "StudioDocumentTests", "StudioSettingsSchemaTests", "StudioPackageTests",
+NATIVE_TESTS = ["StudioProfileTests", "StudioEngineMaintenanceTests", "StudioDocumentTests", "StudioSettingsSchemaTests", "StudioPackageTests",
                 "StudioThumbnailTests", "StudioThumbnailDispatchTests", "StudioThumbnailSparseSafetyTests",
                 "StudioThumbnailSparseRasterTests", "StudioRetainedPackageTests", "StudioPaintPreflightTests"]
 results = []

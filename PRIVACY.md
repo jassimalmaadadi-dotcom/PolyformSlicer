@@ -33,7 +33,8 @@ Earlier versions offered a separate option to measure usage on your device for u
 We use these reports to estimate how many installations use Slicer, understand feature use and find reliability problems. Sharing begins with a report for the day you agree. Opening the app can record an active day even if you never print. The app sends updated counts over an encrypted connection as you use it. We receive the UTC date, iPad or iPhone, app version, a random installation code and daily counts of the following activity.
 
 - New slice requests, successful slices and saves of print-ready files on iPad. A save cannot tell us whether you used a USB drive or printed the file.
-- Confirmed print starts by route, which can be direct to a local printer, through a local Companion, through a remote relay or unknown. Failed and unconfirmed submissions are counted separately. These reports cannot establish how many prints finished.
+- Print attempts, uploads, accepted print requests and confirmed starts. Starts are counted by connection type (direct, local Companion, remote relay or unknown).
+- Failed and unconfirmed submissions, including broad reasons such as a failed upload, a pause or a lost connection. If the app later sees the same job running, it can correct the count for the original day. These reports cannot establish how many prints finished.
 - Companion pairing attempts, requested reconnections to a printer or Companion and their outcomes.
 
 Only activity begun after consent is eligible. Analytics reports exclude models, filenames, print files, commands, camera frames, names, printer and job identifiers, network addresses, location, credentials, logs and detailed errors.

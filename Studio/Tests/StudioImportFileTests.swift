@@ -248,6 +248,31 @@ final class StudioImportFileTests: XCTestCase {
         XCTAssertNil(model.selectedInstanceID)
     }
 
+    @MainActor func testStopAfterAppendValidationKeepsPaletteAndHistory() async throws {
+        var checked = false
+        weak var destination: StudioModel?
+        let (model, root) = try await cubeProject("append-cancel") { request, response in
+            if request["command"] as? String == "validate_3mf_append" {
+                checked = (response["import"] as? [String: Any])?["validated_project"] as? Bool == true
+                destination?.cancel()
+            }
+            if checked { XCTAssertNotEqual(request["command"] as? String, "profiles") }
+            return response
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        destination = model
+        let fixture = Bundle.main.bundleURL.appendingPathComponent("Fixtures/painted-two-material-bridge.3mf")
+        let filaments = model.selection.filaments, history = model.undoHistory, ids = model.objects.map(\.id)
+        let revision = model.documentRevision
+        let result = await model.importFiles([fixture], append: true)
+        XCTAssertTrue(checked)
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertEqual(model.selection.filaments, filaments)
+        XCTAssertEqual(model.undoHistory, history)
+        XCTAssertEqual(model.objects.map(\.id), ids)
+        XCTAssertEqual(model.documentRevision, revision)
+    }
+
     @MainActor func testCancelingOrRefusingAPlatePreservesTheEditedProjectAndOriginalFile() async throws {
         let selected = StudioImportPlate(id: 2, name: "Roof", available: true)
         var offerPlates = false

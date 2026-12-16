@@ -2542,6 +2542,7 @@ extension StudioControllerStoreTests {
         let original = supervisedPrintJob(f,request:request,proof:proof,state:.uncertain)
         let reported = try printTrackingFixture(original)
         XCTAssertTrue(try XCTUnwrap(reported.print_observation).matches(reported))
+        XCTAssertEqual(f.printUsage.milestones, [.printAttempt])
         XCTAssertTrue(f.printUsage.events.isEmpty, "Staging, dispatch and missing replies cannot establish a start")
         f.api.lookupJob = reported;await f.store.reconcile()
         XCTAssertEqual(f.store.lastJob?.state,.uncertain);XCTAssertNotNil(f.store.attempt)

@@ -412,6 +412,12 @@ extension StudioSliceStatistics {
 
     // MARK: Desktop formats
 
+    /// Only measured intervals on extrusion moves. Hide absent estimates.
+    static func extrusionTimeText(_ seconds: Float?) -> String? {
+        guard let seconds, seconds.isFinite, seconds > 0, seconds < 2_000_000_000 else { return nil }
+        return "Extrusion ≈" + shortTime(seconds)
+    }
+
     /// The legend's "%.2f m".
     static func lengthText(_ meters: Double) -> String { String(format: "%.2f m", meters) }
     /// The legend's "%.2f g".

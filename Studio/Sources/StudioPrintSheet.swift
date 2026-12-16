@@ -740,6 +740,13 @@ struct StudioPrintSheet: View {
         guard let package else { return nil }
         return model.verifiedPackageRouting(package, plate: chosenPlate.index)
     }
+    private func flushReviewProblem(_ package: StudioPrintPackage, plate: Int, usesMapping: Bool,
+                                    mapping: [Int]?, replacementTarget: Int?) -> String? {
+        guard let routing = model.verifiedPackageRouting(package, plate: plate) else { return StudioFlushCapability.unverified }
+        return StudioFlushCapability.current(model: model, device: device).sendProblem(
+            routing: routing, usesMapping: usesMapping, mapping: mapping, replacementTarget: replacementTarget,
+            legacySettings: model.effectiveSettings, filaments: model.selection.filaments.count)
+    }
     /// Only a receipt-bound package for this exact plate has a plate number.
     private var packagePlateNumber: Int? { completedRouting == nil ? nil : chosenPlate.number }
     /// Admission is route-specific: neither route borrows identity from the other.
@@ -2036,6 +2043,11 @@ struct StudioPrintSheet: View {
         if nozzleMappingNeeded && !hotendsAssigned {
             return ("The printer didn't assign a hotend to every filament.", ("Ask again", { setAssignment(assignmentInput, retry: true) }))
         }
+        if let issue = flushReviewProblem(package, plate: chosenPlate.index, usesMapping: nozzleMappingNeeded,
+                                          mapping: nozzleMapping, replacementTarget: nozzleReplacementTarget) {
+            if issue == StudioFlushCapability.needsRefresh { return (issue, printerRefreshAction) }
+            return (issue, ("Back to Prepare", { backToPrepare() }))
+        }
         if !isRackPrint {
             guard let evidence = feedEvidence(for: reviewedFilaments, mapping: nozzleMappingNeeded ? nozzleMapping : nil) else {
                 return ("Refresh the printer and check the loaded filament and nozzle size before printing.", printerRefreshAction)
@@ -2957,6 +2969,10 @@ struct StudioPrintSheet: View {
             }
             if let mismatch = printerModelMismatch { return mismatch }
             if let issue = projectPrintModelProblem(for: route) { return issue }
+            if let issue = flushReviewProblem(package, plate: submittedPlate, usesMapping: usesPrinterMapping,
+                                              mapping: submittedMapping, replacementTarget: submittedReview?.replacementTarget) {
+                return issue
+            }
             if let issue = singleToolProblem ?? fixedDualNozzleProblem ?? rackReviewProblem { return issue }
             if submittedFeeds != feedEvidence(for: submittedFilaments, mapping: submittedMapping) {
                 return "The loaded filament or nozzle changed. Refresh the printer and review the plate."
@@ -3012,7 +3028,7 @@ struct StudioPrintSheet: View {
                    upgrade.isUpdating || upgrade.forceUpgrade || upgrade.consistencyRequest {
                     throw StudioLANCommandError.printerUpdating
                 }
-                try await lan.startViaMac(request, link: macLink,
+                try await lan.startViaMac(request, link: macLink, usageDevice: device,
                                          h2cProductBinding: {
                                              guard let serial = submittedPrinterSerialSHA else { return nil }
                                              return device.h2cProductBinding(serial: serial)
@@ -3032,6 +3048,13 @@ struct StudioPrintSheet: View {
                                         }
                                         guard let paired else { return nil }
                                         return StudioPrintRouteGate.controllerLedgerBlocker(of: paired)
+                                    },
+                                    flushReviewBeforeUpload: {
+                                        guard device.existingLocalPrintSession() == submittedLocalSession else {
+                                            return "The printer connection changed. Review the print again."
+                                        }
+                                        return flushReviewProblem(package, plate: submittedPlate, usesMapping: usesPrinterMapping,
+                                                                  mapping: submittedMapping, replacementTarget: submittedReview?.replacementTarget)
                                     },
                                     created: { id in created(id) })
             }

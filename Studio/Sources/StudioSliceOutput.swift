@@ -74,6 +74,90 @@ struct StudioPreviewRows: RandomAccessCollection, Equatable, Sendable {
     }
 }
 
+/// Optional source data shared by the JSON overview, the complete archive
+/// and its derived chunk index. Keep source moves exact even above Float's
+/// integer range. File labels are opaque and may be sparse or start at zero.
+struct StudioPreviewMoveInfo: Codable, Sendable {
+    struct Filament: Codable, Sendable {
+        let slot: Int
+        let extruder: Int?
+        let group: Int?
+        let extrusion_s: Float?
+        let silent_extrusion_s: Float?
+    }
+    private enum CodingKeys: String, CodingKey { case schema_version, filaments, objects }
+    private let schema_version: Int
+    private let filaments: [Filament]
+    private let objects: [[Int]]
+    let labels: [Int]
+    private let colors: [Int: Int]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema_version = try c.decode(Int.self, forKey: .schema_version)
+        let rows = try c.decode([Filament].self, forKey: .filaments)
+        let spans = try c.decode([[Int]].self, forKey: .objects)
+        let slots = Set(rows.map(\.slot))
+        // A duplicate assignment is ambiguous. Keep the geometry readable.
+        filaments = schema_version == 1 && slots.count == rows.count && slots.allSatisfy { (0..<255).contains($0) } ? rows : []
+        var previous = -1, ids = Set<Int>()
+        let valid = schema_version == 1 && spans.count <= 65_536 && spans.allSatisfy { span in
+            guard span.count == 3, span[0] > previous, span[0] <= span[1], span[1] < 9_007_199_254_740_992,
+                  (0...Int(Int32.max)).contains(span[2]) else { return false }
+            previous = span[1]
+            ids.insert(span[2])
+            return ids.count <= 64
+        }
+        objects = valid ? spans : []
+        labels = valid ? ids.sorted() : []
+        colors = Dictionary(uniqueKeysWithValues: labels.enumerated().map { ($0.element, Self.packedColor($0.offset)) })
+    }
+
+    func filament(_ slot: Int) -> Filament? { filaments.first { $0.slot == slot } }
+
+    /// Do not transplant current project assignments onto a saved or imported move.
+    static func toolLabel(_ row: [Double], info: Self?) -> String {
+        guard row.count >= 12, let slot = Int(exactly: row[7]), (0..<255).contains(slot) else {
+            return "Nozzle unknown · Filament unknown"
+        }
+        let material = "Filament \(slot + 1)"
+        guard let entry = info?.filament(slot), let extruder = entry.extruder, (1...2).contains(extruder),
+              let group = entry.group, (0...255).contains(group) else { return "Nozzle unknown · " + material }
+        return "Nozzle \(extruder) · Group \(group) · " + material
+    }
+
+    func objectLabel(sourceMove: Int) -> Int? {
+        var low = 0, high = objects.count
+        while low < high {
+            let middle = (low + high) / 2, span = objects[middle]
+            if sourceMove < span[0] { high = middle }
+            else if sourceMove > span[1] { low = middle + 1 }
+            else { return span[2] }
+        }
+        return nil
+    }
+
+    // One RGB24 value fits exactly in a Float. Share the palette between
+    // Metal, the legend and OBJ. Unlabelled extrusion stays neutral.
+    static let neutral = 0x949CA6
+    private static func packedColor(_ index: Int) -> Int {
+        let hue = (0.58 + Double(index) * 0.61803398875).truncatingRemainder(dividingBy: 1)
+        func channel(_ phase: Double) -> Int {
+            let k = (phase + hue * 6).truncatingRemainder(dividingBy: 6)
+            return Int((235 - 170 * max(0, min(k, 4 - k, 1))).rounded())
+        }
+        return (channel(5) << 16) | (channel(3) << 8) | channel(1)
+    }
+    func packedColor(sourceMove: Int) -> Int {
+        guard let label = objectLabel(sourceMove: sourceMove) else { return Self.neutral }
+        return colors[label] ?? Self.neutral
+    }
+    func rgb(label: Int?) -> SIMD3<Float> {
+        let value = label.flatMap { colors[$0] } ?? Self.neutral
+        return SIMD3(Float(value >> 16), Float((value >> 8) & 255), Float(value & 255)) / 255
+    }
+}
+
 /// A validated, immutable preview that can cross from a detached loader to the UI.
 /// Reads validated preview metadata and its optional lossless binary companion;
 /// it never loads the print archive.
@@ -86,14 +170,15 @@ struct StudioSliceOutput: Sendable {
     /// Unretract 2, Seam 3, Tool change 4, Colour change 5, Pause 6, Custom G-code 7).
     /// Current rows append the original processor move index and G-code line.
     let markers: StudioPreviewRows
+    let moveInfo: StudioPreviewMoveInfo?
 
-    init(revision: UInt64, layerHeights: [Double], segments: [[Double]], sampled: Bool, markers: [[Double]] = []) {
+    init(revision: UInt64, layerHeights: [Double], segments: [[Double]], sampled: Bool, markers: [[Double]] = [], moveInfo: StudioPreviewMoveInfo? = nil) {
         self.init(revision: revision, layerHeights: layerHeights, segments: StudioPreviewRows(segments),
-                  sampled: sampled, markers: StudioPreviewRows(markers))
+                  sampled: sampled, markers: StudioPreviewRows(markers), moveInfo: moveInfo)
     }
-    init(revision: UInt64, layerHeights: [Double], segments: StudioPreviewRows, sampled: Bool, markers: StudioPreviewRows = StudioPreviewRows([])) {
+    init(revision: UInt64, layerHeights: [Double], segments: StudioPreviewRows, sampled: Bool, markers: StudioPreviewRows = StudioPreviewRows([]), moveInfo: StudioPreviewMoveInfo? = nil) {
         self.revision = revision; self.layerHeights = layerHeights; self.segments = segments
-        self.sampled = sampled; self.markers = markers
+        self.sampled = sampled; self.markers = markers; self.moveInfo = moveInfo
     }
 
     static let maximumFileBytes = 128 * 1_024 * 1_024
@@ -144,7 +229,7 @@ struct StudioSliceOutput: Sendable {
 
     private static func output(_ payload: Payload) -> StudioSliceOutput {
         StudioSliceOutput(revision: payload.revision, layerHeights: payload.layers,
-                          segments: payload.segments, sampled: payload.sampled, markers: payload.markers)
+                          segments: payload.segments, sampled: payload.sampled, markers: payload.markers, moveInfo: payload.moveInfo)
     }
 
     private static func payload(data: Data, expectedRevision: UInt64) throws -> Payload {
@@ -240,7 +325,7 @@ struct StudioSliceOutput: Sendable {
             }
             try Task.checkCancellation()
             let (segments, markers) = StudioPreviewRows.validatedBinary(data, segments: count, markers: markerCount)
-            return StudioSliceOutput(revision: payload.revision, layerHeights: payload.layers, segments: segments, sampled: false, markers: markers)
+            return StudioSliceOutput(revision: payload.revision, layerHeights: payload.layers, segments: segments, sampled: false, markers: markers, moveInfo: payload.moveInfo)
         }
     }
 
@@ -311,12 +396,14 @@ struct StudioSliceOutput: Sendable {
         let sampled: Bool
         let markers: [[Double]]
         let binaryOverview: BinaryOverview?
+        let moveInfo: StudioPreviewMoveInfo?
 
         enum CodingKeys: String, CodingKey {
             case schemaVersion = "schema_version", revision, layers = "layer_z", segments
             case segmentSchema = "segment_schema", sampled = "display_only_sampling", markers
             case markerSchema = "marker_schema"
             case binaryOverview = "binary_overview"
+            case moveInfo = "move_info"
         }
 
         init(from decoder: Decoder) throws {
@@ -330,6 +417,7 @@ struct StudioSliceOutput: Sendable {
             let columns = schema.count
             revision = try object.decode(UInt64.self, forKey: .revision)
             sampled = try object.decode(Bool.self, forKey: .sampled)
+            moveInfo = try? object.decode(StudioPreviewMoveInfo.self, forKey: .moveInfo)
             binaryOverview = try object.decodeIfPresent(BinaryOverview.self, forKey: .binaryOverview)
             if let binaryOverview, binaryOverview.schema_version != 1 { throw StudioSliceOutputError.invalidPreview }
 

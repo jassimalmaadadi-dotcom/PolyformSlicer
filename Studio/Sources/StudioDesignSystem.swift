@@ -1695,11 +1695,12 @@ struct StudioNativeMenuButton: View {
         }
 
         private static func swatch(_ hex: String) -> UIImage {
-            let color = StudioMaterialColors.Value(hex: hex)?.color ?? .gray
+            let value = StudioMaterialColors.Value(hex: hex)
+            let border = value?.usesDarkForeground == true ? UIColor.black : UIColor.white
             return UIGraphicsImageRenderer(size: CGSize(width: 18, height: 18)).image { _ in
                 let path = UIBezierPath(roundedRect: CGRect(x: 1, y: 1, width: 16, height: 16), cornerRadius: 4)
-                UIColor(color).setFill(); path.fill()
-                UIColor.white.withAlphaComponent(0.35).setStroke(); path.stroke()
+                UIColor(value?.color ?? .gray).setFill(); path.fill()
+                border.withAlphaComponent(0.35).setStroke(); path.stroke()
             }.withRenderingMode(.alwaysOriginal)
         }
 

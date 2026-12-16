@@ -183,6 +183,39 @@ class StageResourcesTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Staged P3C resource differs"):
                 stage.verify_staged_profile_overlay(self.source, self.bundle, self.pin, p3c)
 
+    def test_stock_updates_are_field_scoped_and_committed(self):
+        source, _ = self.p3c_fixture()
+        rel = "profiles/BBL/filament/Fixture.json"
+        original = {"name": "Fixture", "inherits": "Stock", "filament_max_volumetric_speed": ["15"],
+                    "filament_start_gcode": "unchanged", "default_filament_colour": ["#FFFFFF"]}
+        self.write("resources/" + rel, json.dumps(original).encode())
+        self.pin = self.commit()
+        incoming = dict(original, filament_max_volumetric_speed=["18"], filament_start_gcode="other",
+                        default_filament_colour=["#ABCDEF"])
+        self.write("resources/" + rel, json.dumps(incoming).encode(), source)
+        revision = self.commit(source)
+        self.write("resources/" + rel, b"uncommitted", source)
+        with patch.object(stage, "P3C_PROFILES_COMMIT", revision):
+            stage.stage_source_resources(self.source, self.bundle, self.pin, p3c_source=source)
+            resources = self.bundle / "CoreResources"
+            updated = resources / rel
+            self.assertEqual(json.loads(updated.read_bytes()), dict(original, filament_max_volumetric_speed=["18"]))
+            manifest = json.loads((resources / "manifest.json").read_text())
+            self.assertEqual(manifest["profile_overlay"]["stock_profile_fields"], {rel: ["filament_max_volumetric_speed"]})
+            updated.write_bytes(b"stale")
+            with self.assertRaisesRegex(RuntimeError, "Staged P3C resource differs"):
+                stage.verify_staged_profile_overlay(self.source, self.bundle, self.pin, source)
+
+    def test_profile_shape_mismatch_cannot_change_feed_count(self):
+        source, _ = self.p3c_fixture()
+        name = "resources/profiles/BBL/filament/Fixture.json"
+        self.write(name, b'{"name":"Fixture","nozzle_temperature":["200"]}')
+        self.pin = self.commit()
+        self.write(name, b'{"name":"Fixture","nozzle_temperature":["210","200"]}', source)
+        with patch.object(stage, "P3C_PROFILES_COMMIT", self.commit(source)):
+            with self.assertRaisesRegex(RuntimeError, "Incompatible profile values"):
+                stage.stage_source_resources(self.source, self.bundle, self.pin, p3c_source=source)
+
     def test_p3c_overlay_refuses_paths_outside_the_printer_namespace(self):
         p3c, pin = self.p3c_fixture(invalid_path=True)
         with patch.object(stage, "P3C_PROFILES_COMMIT", pin):

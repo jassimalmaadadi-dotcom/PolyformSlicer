@@ -27,12 +27,12 @@ struct StudioPreviewShells: Equatable {
 /// How Preview colours the toolpaths: by filament, by line type, or along
 /// desktop's colour range for one value (GCodeRenderer EViewType).
 enum StudioPreviewColorMode: Int, CaseIterable, Sendable {
-    case material, feature, height, width, speed, fan, temperature, flow, layerTime, auxFan
+    case material, feature, height, width, speed, fan, temperature, flow, layerTime, auxFan, object
 
     /// The preview row's column for a range scheme (engine segment_schema).
     var column: Int? {
         switch self {
-        case .material, .feature: return nil
+        case .material, .feature, .object: return nil
         case .height: return 11
         case .width: return 10
         case .speed: return 12
@@ -1571,6 +1571,7 @@ struct StudioViewport: UIViewRepresentable {
             #if STUDIO_SLICE_RESOURCE_DIAGNOSTICS
             if displayedPreviewID != preview?.id { diagnosticPreviewSourceGeneration &+= 1 }
             #endif
+            let changedPreview = displayedPreviewID != preview?.id
             displayedPreviewID = preview?.id
             previewRanges = preview?.ranges ?? [:]
             let next = preview?.stream
@@ -1595,7 +1596,8 @@ struct StudioViewport: UIViewRepresentable {
             guard !previewResourcesSuspended else { return }
             updateMarkers(resident.markers, draw: draw)
             let source = resident.segments
-            guard !StudioPreparedPreviewDraw.reusesSource(previewSource, source) else { return }
+            // Identical source rows can have different object labels.
+            guard changedPreview || !StudioPreparedPreviewDraw.reusesSource(previewSource, source) else { return }
             previewSource = source
             previewSourceRows = draw.sourceRows
             previewSourceMoves = draw.sourceMoves
@@ -5475,7 +5477,7 @@ struct StudioPreparedPreviewDraw: Sendable {
         prepare(segments: StudioPreviewRows(source), markers: StudioPreviewRows(markerSource), metadataMode: metadataMode, isCancelled: isCancelled)
     }
     static func prepare(segments source: StudioPreviewRows, markers markerSource: StudioPreviewRows, metadataMode: MetadataMode = .none,
-                        isCancelled: () -> Bool = { Task.isCancelled }) -> Self? {
+                        moveInfo: StudioPreviewMoveInfo? = nil, isCancelled: () -> Bool = { Task.isCancelled }) -> Self? {
         guard !isCancelled() else { return nil }
         var rows: [Int] = [], markerRows: [Int] = []
         rows.reserveCapacity(source.count); markerRows.reserveCapacity(markerSource.count)
@@ -5518,13 +5520,20 @@ struct StudioPreparedPreviewDraw: Sendable {
             let end = SIMD3<Float>(Float(row[3]), Float(row[4]), Float(row[5]))
             let type = Int(row[9]), role = Int(row[8]), extrusion = type == 10
             func column(_ index: Int) -> Float { index < row.count ? Float(row[index]) : 0 }
-            segments.append(Segment(start: SIMD4(start, 1), end: SIMD4(end, 1),
+            // Only travel/wipe vertices use homogeneous start.w. Extrusions
+            // have an unused float there, so the 96-byte chunk ABI stays fixed.
+            let move = StudioPreviewDraw.sourceMove(row)
+            var startW: Float = 1
+            if extrusion, let move, let moveInfo, !moveInfo.labels.isEmpty {
+                startW = Float(moveInfo.packedColor(sourceMove: move))
+            }
+            segments.append(Segment(start: SIMD4(start, startW), end: SIMD4(end, 1),
                 materialSlot: SIMD4(Float(Int(row[7])), Float(role), column(16), Float(type)),
                 feature: StudioViewportPalette.featureRGBA(role),
                 info: SIMD4(extrusion ? Float(row[10]) : 0, Float(row[6]),
                             extrusion ? 1 + max(column(17), 0) : 0, extrusion ? Float(row[11]) : 0),
                 values: SIMD4(column(12), column(13), column(14), column(15))))
-            moves.append(StudioPreviewDraw.sourceMove(row))
+            moves.append(move)
             ends.append(end); layers.append(Int(Float(row[6])))
         }
         var markers: [Marker] = [], markerMoves: [Int?] = [], markerLayers: [Int] = []
@@ -6081,12 +6090,15 @@ private extension StudioViewport.Coordinator {
             }
             float slot = segment.materialSlot.x;
             uint colorIndex = slot >= 0 && slot < u.viewport.w ? uint(slot) : uint(u.viewport.w);
-            // parameters.x: 0 filament, 1 line type, 2-9 a desktop range scheme.
+            // parameters.x: 0 filament, 1 line type, 2-9 ranges, 10 object.
             float mode = u.parameters.x;
             if (mode < 0.5) {
                 out.color = materialColors[colorIndex];
             } else if (mode < 1.5) {
                 out.color = segment.feature;
+            } else if (mode > 9.5) {
+                uint rgb = segment.start.w > 1.0 ? uint(segment.start.w) : 0x949CA6u;
+                out.color = float4(float3(rgb >> 16, (rgb >> 8) & 255u, rgb & 255u) / 255.0, 1.0);
             } else {
                 float value = mode < 2.5 ? segment.info.w : mode < 3.5 ? segment.info.x : mode < 4.5 ? segment.values.x :
                     mode < 5.5 ? segment.values.y : mode < 6.5 ? segment.values.z : mode < 7.5 ? segment.values.w :

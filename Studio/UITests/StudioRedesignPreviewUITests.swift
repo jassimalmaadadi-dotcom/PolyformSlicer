@@ -326,6 +326,11 @@ import UIKit
         XCTAssertEqual(slider.value as? String, "Whole layer")
         app.buttons["preview.moves.play"].tap()
         wait("value != 'Whole layer'", slider, 5, "Play changes the move slider")
+        let marker = element("preview.toolPosition")
+        wait("label CONTAINS 'Nozzle 1' AND label CONTAINS 'Filament 1'", marker, 5, "Move overlay identifies the cube's tool")
+        XCTAssertLessThanOrEqual(marker.frame.maxY, moves.frame.minY)
+        XCTAssertGreaterThanOrEqual(marker.frame.minX, legend.frame.maxX)
+        XCTAssertLessThanOrEqual(marker.frame.maxX, layer.frame.minX)
         shot("Preview-playing")
         app.buttons["preview.moves.play"].tap()
 

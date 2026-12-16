@@ -469,10 +469,13 @@ import Combine
         XCTAssertEqual(model.notice, "Added 1 filament for painted-two-material-bridge.3mf.")
         XCTAssertEqual(model.selection.filaments.count, 2)
         XCTAssertTrue(model.objects.contains { $0.partFilaments.contains(2) }, "The 3MF's second-filament parts kept filament 2")
-        await model.undo(); await model.undo(); await model.undo()
+        await model.undo()
+        XCTAssertEqual(model.objects.count, 2)
+        XCTAssertEqual(model.selection.filaments.count, 2)
+        await model.undo()
         XCTAssertNil(model.error)
         XCTAssertEqual(model.objects.count, 1)
-        XCTAssertEqual(model.selection.filaments.count, 1)
+        XCTAssertEqual(model.selection.filaments.count, 1, "One undo removes the 3MF and its palette")
         XCTAssertEqual(StudioModel.importNote(["filament_remap": ["used": 4, "available": 2]], file: "Big.3mf"),
                        "Big.3mf uses 4 filaments and this project has 2. Its parts on filaments 3–4 now use filament 1.")
     }

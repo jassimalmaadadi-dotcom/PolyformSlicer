@@ -58,9 +58,31 @@ enum SlotColor {
         return String(format: "%02X%02X%02XFF", byte(red), byte(green), byte(blue))
     }
 
+    /// Display-only colour families. Matching, edits and commands always use
+    /// the original value, including alpha. The hex stays visible for precision.
+    static func name(_ raw: String?) -> String? {
+        guard let hex = normalized(raw), let rgb = UInt32(hex.prefix(6), radix: 16) else { return nil }
+        let r = Double(rgb >> 16), g = Double((rgb >> 8) & 255), b = Double(rgb & 255)
+        let high = max(r, g, b), low = min(r, g, b), span = high - low
+        if high < 28 { return "Black" }
+        if span < 20 { return low > 230 ? "White" : high < 90 ? "Dark gray" : high > 183 ? "Light gray" : "Gray" }
+        let sector = high == r ? (g - b) / span : high == g ? 2 + (b - r) / span : 4 + (r - g) / span
+        let hue = (sector * 60 + 360).truncatingRemainder(dividingBy: 360)
+        switch hue {
+        case 15..<46: return high < 175 ? "Brown" : low > 150 ? "Beige" : "Orange"
+        case 46..<70: return "Yellow"
+        case 70..<160: return "Green"
+        case 160..<195: return high < 180 ? "Teal" : "Cyan"
+        case 195..<255: return "Blue"
+        case 255..<295: return "Purple"
+        case 295..<335: return "Magenta"
+        default: return low > 90 && high > 190 ? "Pink" : "Red"
+        }
+    }
+
     static func summary(_ colors: [String], type: Int) -> String {
-        guard let first = colors.first else { return "Not set" }
-        if colors.count == 1 { return "#" + String(first.prefix(6)) }
+        guard let first = normalized(colors.first), let family = name(first) else { return "Not set" }
+        if colors.count == 1 { return family + " · #" + String(first.prefix(6)) }
         return "\(colors.count) colors · " + (type == 0 ? "gradient" : "multi-color")
     }
 }

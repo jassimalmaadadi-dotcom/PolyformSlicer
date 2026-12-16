@@ -21,7 +21,7 @@ enum StudioPhoneIssuePage: String, Identifiable {
     static func message(device: StudioDeviceStore, noticeCount: Int) -> String? {
         if let snapshot = device.displaySnapshot,
            let error = StudioPrinterErrorPresentation(printError: snapshot.printError,
-                dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)) {
+                dictionary: device.alertDictionary) {
             return error.message
         }
         guard noticeCount > 0 else { return nil }
@@ -237,9 +237,10 @@ private struct StudioPhoneWarningCard: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             if let snapshot = device.snapshot,
                let model = StudioPrinterErrorPresentation(printError: snapshot.printError,
-                    dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)) {
+                    dictionary: device.alertDictionary) {
                 VStack(alignment: .leading, spacing: StudioSpace.x8) {
-                    Label(model.level.title + " · " + model.display, systemImage: "exclamationmark.triangle")
+                    Label(model.level.title + " · " + model.display,
+                          systemImage: model.isCancellation ? "info.circle" : "exclamationmark.triangle")
                         .studioFont(.sectionTitle).accessibilityIdentifier("errors.code")
                     Text(model.message).studioFont(.body)
                     if let hint = model.hint {
@@ -253,7 +254,7 @@ private struct StudioPhoneWarningCard: View {
                     if model.actions.contains(.okRack), snapshot.nozzlesReported {
                         Button("Show hotends") { open(.hotendRack) }.buttonStyle(.bordered)
                     }
-                    if case .text = model.lookup, let evidence = device.currentPhoneAlert, evidence.binding.error == model.code,
+                    if model.canRespond, let evidence = device.currentPhoneAlert, evidence.binding.error == model.code,
                        !device.phoneAlertResponses.isEmpty {
                         ForEach(device.phoneAlertResponses) { response in
                             Button(response.title, role: response == .stop ? .destructive : nil) {
@@ -267,7 +268,7 @@ private struct StudioPhoneWarningCard: View {
                         if operation == nil, feedback == nil, device.lastPhoneAlertAttempt == evidence.binding.occurrence {
                             Text("A response was already submitted. Check the printer’s screen.").studioFont(.footnote)
                         }
-                    } else {
+                    } else if !model.isCancellation {
                         Text("Check the printer’s screen to respond.").studioFont(.footnote)
                             .foregroundStyle(StudioColor.textSecondary)
                             .accessibilityIdentifier("phone.alert.readOnly")

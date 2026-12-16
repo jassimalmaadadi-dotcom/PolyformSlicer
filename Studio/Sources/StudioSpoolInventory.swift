@@ -64,12 +64,21 @@ struct StudioSpool: Codable, Equatable, Identifiable, Sendable {
     var usedUp: Bool
     let created: Date
     var updated: Date
+    /// Optional for existing local inventories. Both travel with the spool UUID.
+    var note: String? = nil
+    var remainingUnknown: Bool? = nil
 
     var isRFID: Bool { tagDigest != nil }
+    // Older RFID records used a full spool as a placeholder for unknown.
+    var hasAmount: Bool {
+        remainingGrams.isFinite && remainingGrams >= 0 &&
+            !(remainingUnknown ?? (isRFID && !measured && remainingGrams == fullGrams))
+    }
     /// "≈640 g", or "640 g" for the printer's own figure.
     var amount: StudioSpoolAmount {
         StudioSpoolAmount(grams: remainingGrams, exact: measured,
-                          fraction: fullGrams > 0 ? min(max(remainingGrams / fullGrams, 0), 1) : nil)
+                          fraction: hasAmount && fullGrams > 0 ? min(max(remainingGrams / fullGrams, 0), 1) : nil,
+                          known: hasAmount)
     }
 }
 
@@ -81,7 +90,11 @@ struct StudioSpoolAmount: Equatable, Sendable {
     /// Left of a full spool (0...1), for the spool glyph.
     let fraction: Double?
 
-    var text: String { (exact ? "" : "≈") + Self.grams(grams) }
+    var known = true
+    var text: String {
+        guard known, grams.isFinite, grams >= 0 else { return "Unknown" }
+        return (exact ? "" : "≈") + Self.grams(grams)
+    }
     static func grams(_ value: Double) -> String { String(whole(value)) + " g" }
     /// Whole grams for display, 0...100 kg: a value from a malformed report or file never traps.
     static func whole(_ value: Double) -> Int {
@@ -152,7 +165,8 @@ enum StudioSpoolMatching {
     /// A figure beyond any spool (over 100 kg: a malformed report) is no figure.
     static func printerAmount(_ tray: StudioPrinterTray) -> (grams: Double, exact: Bool)? {
         if let grams = tray.remainingGrams, grams > 0 { return StudioSpoolInventory.grams(grams).map { ($0, true) } }
-        guard tray.isBrandFilament == true, let weight = tray.weight, let percent = tray.remainingPercent else { return nil }
+        guard tray.isBrandFilament == true, let weight = printerWeight(tray),
+              let percent = tray.remainingPercent, (0...100).contains(percent) else { return nil }
         return StudioSpoolInventory.grams((weight * percent / 100).rounded(.down)).map { ($0, false) }
     }
 
@@ -293,7 +307,9 @@ enum StudioSpoolMatching {
     /// Copies the printer's figure when it gives one; otherwise Studio's own count stays.
     static func copyPrinterAmount(_ tray: StudioPrinterTray, into spool: inout StudioSpool, now: Date) {
         if spool.isRFID, let weight = printerWeight(tray), weight != spool.fullGrams { spool.fullGrams = weight; spool.updated = now }
-        guard let amount = printerAmount(tray) else { return }
+        let reported = printerAmount(tray)
+        if spool.isRFID { spool.remainingUnknown = reported == nil }
+        guard let amount = reported else { return }
         if spool.remainingGrams != amount.grams || spool.measured != amount.exact {
             spool.remainingGrams = amount.grams; spool.measured = amount.exact; spool.updated = now
         }
@@ -377,10 +393,27 @@ enum StudioSpoolMatching {
         return spools.first { $0.mount?.isAt(slot, printer: printerSHA256) == true }
     }
 
+    /// The five-report empty hold protects an existing mount. It is not
+    /// evidence that an old spool's note belongs on a replacement.
+    func noteSpool(on slot: StudioFilamentSlot, printerSHA256: String?, tray: StudioPrinterTray) -> StudioSpool? {
+        guard let spool = spool(on: slot, printerSHA256: printerSHA256), let mount = spool.mount,
+              tray.isPresent == true || (slot.isExternal && tray.isPresent == nil),
+              tray.isReading != true, mount.missingReports == 0 else { return nil }
+        if spool.isRFID || tray.isBrandFilament == true || tray.tagDigest != nil {
+            guard let digest = tray.tagDigest, spool.tagDigest == digest else { return nil }
+        } else {
+            let signature = StudioSpoolMatching.signature(tray)
+            guard mount.filamentID == signature.filamentID, mount.color == signature.color else { return nil }
+        }
+        return spool
+    }
+
     func amounts(printerSHA256: String?) -> StudioSpoolAmounts {
         guard let printerSHA256 else { return .init() }
         var result = StudioSpoolAmounts()
-        for spool in spools { if let mount = spool.mount, mount.printerSHA256 == printerSHA256 { result.bySlot[mount.slot] = spool.amount } }
+        for spool in spools where spool.hasAmount {
+            if let mount = spool.mount, mount.printerSHA256 == printerSHA256 { result.bySlot[mount.slot] = spool.amount }
+        }
         return result
     }
 
@@ -438,7 +471,10 @@ enum StudioSpoolMatching {
         edit(&next[index])
         next[index].fullGrams = Self.grams(next[index].fullGrams) ?? before.fullGrams
         next[index].remainingGrams = Self.grams(next[index].remainingGrams) ?? before.remainingGrams
-        if next[index].remainingGrams != before.remainingGrams { next[index].measured = false }
+        if next[index].remainingGrams != before.remainingGrams {
+            next[index].measured = false
+            next[index].remainingUnknown = false
+        }
         if before.isRFID {
             next[index].filamentID = before.filamentID; next[index].material = before.material
             next[index].colors = before.colors; next[index].colorType = before.colorType; next[index].tagDigest = before.tagDigest

@@ -92,6 +92,49 @@ import XCTest
         XCTAssertEqual(usage.keys, [uncertain.id.uuidString])
     }
 
+    func testLateStartRequiresSameStoredJobAndFreshUninterruptedEvidence() async throws {
+        let transport = StoredPrintDropTransport()
+        let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+            makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+        defer { device.disconnect() }
+        let serial = "31BTEST000001"
+        XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial,
+                                     accessCode: "synthetic-code", remember: false))
+        transport.emit(.subscribed)
+        transport.emit(.message(Data(StudioFilamentUIFixture.initial.utf8)))
+        try await until({ device.statusIsFresh }, "Ready")
+        let pause = StudioPausedUsage(), usage = StudioPrintUsageSpy()
+        let file = "Benchy.gcode.3mf"
+        let hash = StudioRemotePrintPolicy.printerSerialSHA256(serial)
+        let session = device.activitySessionID
+        func emit(_ state: String, _ path: String, _ job: String, time: TimeInterval = 0) {
+            let report = StudioPrinterJobReport(messageKind: .full, presentFields: [.state, .gcodeFile, .jobID],
+                values: [.state: state, .gcodeFile: path, .jobID: job])
+            device.jobObservations.send(.init(transportSessionID: session, printerSerialSHA256: hash,
+                receipt: .init(receivedAt: Date(), receivedUptime: ProcessInfo.processInfo.systemUptime + time), report: report))
+        }
+        for scenario in ["missingID", "switched", "otherFile", "finished", "stale", "oldSession", "revoked", "same"] {
+            let id = UUID(), created = Date()
+            let job = scenario == "missingID" ? "0" : "12"
+            pause.prepare(device, usage: usage)
+            emit("PAUSE", file, job)
+            // An unrelated incoming version packet clears the current observation.
+            device.jobObservations.send(nil)
+            pause.observe(device, usage: usage, id: id, created: created, serialHash: hash,
+                          session: scenario == "oldSession" ? UUID() : session, file: file, stored: true)
+            if scenario == "finished" { emit("FINISH", file, job) }
+            if scenario == "switched" { emit("RUNNING", file, "13") }
+            if scenario == "otherFile" { emit("RUNNING", "old-" + file, job) }
+            if scenario == "stale" { emit("RUNNING", file, job, time: -60) }
+            usage.enabled = scenario != "revoked"
+            emit("RUNNING", file, job)
+            usage.enabled = true
+            emit("RUNNING", file, job)
+            XCTAssertEqual(usage.recovered, scenario == "same" ? [id.uuidString] : [], scenario)
+        }
+        XCTAssertTrue(transport.commands.isEmpty)
+    }
+
     func testStoredPrintUsageRequiresMatchingFileAndAllowsIntentionalReprints() async throws {
         let root = try root(), transport = StoredPrintDropTransport(), usage = StudioPrintUsageSpy()
         let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
@@ -140,6 +183,7 @@ import XCTest
         }
         XCTAssertEqual(usage.events, [.printStarted, .printStarted])
         XCTAssertEqual(usage.routes, [.direct, .direct])
+        XCTAssertEqual(usage.milestones, [.printAttempt, .printAccepted, .printAttempt, .printAccepted])
         XCTAssertEqual(Set(usage.keys).count, 2)
         XCTAssertEqual(transport.commands.count, 2)
     }

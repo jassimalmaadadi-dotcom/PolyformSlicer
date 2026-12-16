@@ -15,7 +15,7 @@ import tempfile
 
 from native_inputs import (
     BUILD, P3C_PROFILE_PATHS, P3C_PROFILES_COMMIT, REPO, UPSTREAM_COMMIT, UPSTREAM_URL,
-    p3c_profile_source, upstream_source, verify_p3c_profile_source, verify_upstream,
+    p3c_profile_source, upstream_source, verify_p3c_profile_source, verify_upstream, reviewed_stack, reviewed_overlays, verify_omc,
 )
 
 RECIPES = REPO / "core/native-build"
@@ -83,7 +83,7 @@ def tree_at_revision(path, url, revision, sparse_paths=()):
 def patched_tree(root, upstream):
     # Always apply the exact tracked patches to a fresh target checkout. The
     # public resource checkout is independent and remains unchanged.
-    patches = [RECIPES / "patches/core-platform.patch", *sorted((REPO / "core/patches").glob("*.patch"))]
+    patches, _ = reviewed_stack()
     target = root / "patched-upstream"
     expected = b"".join(path.read_bytes() for path in patches)
     fingerprint = hashlib.sha256(expected).hexdigest()
@@ -94,6 +94,7 @@ def patched_tree(root, upstream):
     if target.exists():
         if not marker.is_file() or marker.read_text().splitlines() != [fingerprint, tracked_digest(target)]:
             raise SystemExit("Patched source already exists with a different build contract. Use a fresh --build-directory.")
+        reviewed_overlays(target)
         return target
     with tempfile.TemporaryDirectory(prefix="studio-patched-", dir=root) as workspace:
         pristine = Path(workspace) / "checkout"
@@ -101,6 +102,7 @@ def patched_tree(root, upstream):
         for patch in patches:
             command("git", "-C", pristine, "apply", "--check", patch)
             command("git", "-C", pristine, "apply", patch)
+        reviewed_overlays(pristine)
         pristine.rename(target)
     marker.write_text(f"{fingerprint}\n{tracked_digest(target)}\n")
     return target
@@ -190,15 +192,19 @@ def main():
             if not (dependency_recipes / "deps").is_dir():
                 parser.error("Run fetch to obtain the pinned dependency recipe checkout.")
             verify_upstream(dependency_recipes, DEPENDENCY_RECIPES_COMMIT)
+            verify_p3c_profile_source(profiles)
             command("cmake", "-S", RECIPES / "dependencies", "-B", deps_build, *common,
+                    f"-DE0_OMC_SOURCE:PATH={profiles}",
                     f"-DE0_UPSTREAM={dependency_recipes}", f"-DE0_DOWNLOAD_DIR={root / 'downloads'}",
                     f"-DE0_INNER_JOBS={options.jobs}")
             if action == "deps":
                 command("cmake", "--build", deps_build, "--target", "e0_deps", "--parallel", 1)
+                verify_omc(prefix, selected)
             return
         if action in ("configure-core", "core", "export"):
             if not (prefix / ".e0-platform").is_file():
                 parser.error("Build the dependencies for the selected platform first.")
+            verify_omc(prefix, selected)
             patched = patched_tree(root, upstream)
             if action == "export":
                 args = ["--sdk-zero-provenance", options.sdk_zero_provenance] if options.sdk_zero_provenance else []

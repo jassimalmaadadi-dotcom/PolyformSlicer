@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-from native_inputs import REPO, UPSTREAM_COMMIT, sha256, upstream_source, verify_upstream
+from native_inputs import REPO, UPSTREAM_COMMIT, reviewed_stack, sha256, upstream_source, verify_upstream
 
 PRODUCERS = (
     "PrintConfig.cpp", "PrintConfig.hpp", "Config.cpp", "Config.hpp", "Preset.cpp", "Preset.hpp"
@@ -32,10 +32,20 @@ def main():
     text, examples = DOC_EXAMPLE.subn("https://example.invalid", raw)
     if examples != 1:
         raise SystemExit("Review changes in the schema's HTTP user-information example.")
+    # The schema is emitted by the patched engine, while desktop layout inputs
+    # are read from the pristine checkout. Bind both sets of producer hashes.
+    _, overlays = reviewed_stack()
     source_hashes = {f"src/libslic3r/{name}": sha256(source / "src/libslic3r" / name) for name in PRODUCERS}
+    producers = {}
+    for path, digest in source_hashes.items():
+        overlay = overlays.get(path)
+        if overlay and overlay["before"] != digest:
+            raise SystemExit("Settings producer baseline differs from the native manifest: " + path)
+        producers[path] = overlay["sha256"] if overlay else digest
     metadata = {"source_commit": UPSTREAM_COMMIT,
                 "settings_schema_sha256": hashlib.sha256(text.encode()).hexdigest(),
                 "source_files_sha256": source_hashes,
+                "producer_files_sha256": producers,
                 "raw_schema_sha256": hashlib.sha256(original).hexdigest(),
                 "documented_transform": "The HTTP documentation example uses the reserved example.invalid host."}
     pin = SCHEMA.with_suffix(".source.json")

@@ -119,9 +119,131 @@ def rejected(command, path, reason):
     return message
 
 
+def mixed_h2c_cube(command, components="3,2"):
+    selection = profile("H2C")
+    colors = ["#FFFFFF", "#FF3B5C", "#153DFF", "#191919"]
+    blend = command("blend_colors", colors=[colors[2], colors[1]], weights=[45, 55])["color"]
+    selection.update(filaments=selection["filaments"] * 2 + ["Bambu PLA Basic @BBL H2C",
+                     "Generic PA-CF @BBL H2C 0.4 nozzle", "Bambu PLA Basic @BBL H2C"],
+                     filament_map_mode="Auto For Flush", filament_map=[2, 2, 2, 1, 2], filament_volume_map=[0] * 5)
+    selection["overrides"].update(filament_colour=";".join(colors + [blend]), filament_is_mixed="0,0,0,0,1",
+                                  filament_mixed_components=f'"";"";"";"";"{components}"',
+                                  filament_mixed_sublayer_ratios='"";"";"";"";"0.4500,0.5500"')
+    command("profiles", selection=selection)
+    obj = command("add_primitive", kind="cube", size_mm=8)["added"]["object_id"]
+    return obj, colors + [blend]
+
+
+def mixed_h2c(command, dest, *, layer_change=False):
+    obj, colors = mixed_h2c_cube(command)
+    assert command("snapshot")["document"]["prepare_prime_towers"][0]["state"] == "single_filament"
+    if layer_change:
+        command("object_filament", object_id=obj, filament=2)
+        command("custom_gcode_set", type="filament_change", z=4.0, filament=5)
+    else:
+        command("object_filament", object_id=obj, filament=5)
+    document = command("snapshot")["document"]
+    preview = document["prepare_prime_towers"][0]
+    assert preview["visible"] and preview["filaments"] == [2, 3] and preview["position_mm"][:2] == [165, 250]
+
+    # Slice a fresh plate without arranging first or supplying tower coordinates.
+    authored = command("config")["config"]
+    result = command("slice_package", expected_revision=document["revision"], workers=1, output_directory=str(dest))
+    assert command("snapshot")["document"]["revision"] == document["revision"]
+    assert command("config")["config"] == authored
+    tower = result["report"]["prime_tower"]
+    assert tower["default_placement"] and [tower["x"], tower["y"]] == preview["position_mm"][:2]
+    assert tower["estimated_size"] == preview["size_mm"][:2] and result["report"]["gcode_check"]["error_code"] == 0
+    routing = result["report"]["routing"]
+    assert routing["checked_extrusion_moves"] > 0
+    groups = {row["material"]: {n["nozzle_group"] for n in row["nozzles"]} for row in routing["completed"]}
+    assert set(groups) == {2, 3}
+    receipt = result["package_receipt"]
+    assert receipt["structurally_verified"] and not receipt["physical_print_qualified"]
+    with zipfile.ZipFile(result["package_path"]) as z:
+        assert z.testzip() is None
+        assert z.read("Metadata/plate_1.gcode") == Path(result["gcode_path"]).read_bytes()
+        assert z.read("Metadata/plate_1.png").startswith(b"\x89PNG\r\n\x1a\n")
+        settings = json.loads(z.read(SETTINGS))
+        assert settings["filament_colour"] == colors
+        assert settings["filament_is_mixed"] == ["0", "0", "0", "0", "1"]
+        assert settings["filament_mixed_components"][4] == "3,2"
+        assert settings["filament_mixed_sublayer_ratios"][4] == "0.4500,0.5500"
+        info = ET.fromstring(z.read("Metadata/slice_info.config"))
+        mixed, = info.iter("mixed_filament")
+        assert (mixed.get("id"), mixed.get("components"), mixed.get("color")) == ("5", "3,2", colors[4])
+        physical = {int(f.get("id")): f for f in info.iter("filament")}
+        assert set(physical) == {2, 3}
+        for slot, f in physical.items():
+            directly_used = "true" if layer_change and slot == 2 else "false"
+            assert float(f.get("used_g")) > 0 and f.get("directly_used") == directly_used
+            assert {int(i) for i in f.get("group_id").split(",")} == groups[slot]
+
+    arranged, = command("arrange", scope="plate")["arrange"]["prime_towers"]
+    # Arrange converts through the engine's scaled integer coordinates.
+    assert all(abs(arranged[axis] - tower[axis]) < 0.00002 for axis in ("x", "y"))
+    if layer_change:
+        return
+    second = command("add_primitive", kind="cube", size_mm=8)["added"]["object_id"]
+    command("object_filament", object_id=second, filament=2)
+    combined = command("snapshot")["document"]["prepare_prime_towers"][0]
+    assert combined["filaments"] == [2, 3] and combined["size_mm"][:2] == preview["size_mm"][:2]
+    command("prime_tower_transform", plate=0, position_mm=[150, 245], rotation_degrees=0)
+    saved = command("snapshot")["document"]["prepare_prime_towers"][0]
+    assert not saved["default_placement"] and saved["position_mm"][:2] == [150, 245]
+
+
+def mixed_h2c_modifier(command, dest):
+    obj, _ = mixed_h2c_cube(command)
+    command("object_filament", object_id=obj, filament=2)
+    modifier = command("add_volume", object_id=obj, type="modifier", shape="cube",
+                       size_mm=5, placement="center")["added"]["volume_id"]
+    command("volume_filament", object_id=obj, volume_ids=[modifier], filament=5)
+    document = command("snapshot")["document"]
+    preview = document["prepare_prime_towers"][0]
+    assert preview["visible"] and preview["filaments"] == [2, 3] and preview["position_mm"][:2] == [165, 250]
+
+    # A material-changing modifier still needs a tower even though its
+    # thumbnail can only be handled through the explicit preview-only path.
+    result = command("slice_package", expected_revision=document["revision"], workers=1, output_directory=str(dest),
+                     allow_preview_only_on_package_failure=True)
+    report = result["report"]
+    assert report["preview_only"] and "material-changing modifier thumbnails" in report["package_error"]
+    assert "package_path" not in result and "package_receipt" not in result
+    assert report["gcode_check"]["error_code"] == 0 and report["routing"]["checked_extrusion_moves"] > 0
+    assert {row["material"] for row in report["routing"]["completed"]} == {2, 3}
+    tower = report["prime_tower"]
+    assert tower["default_placement"] and [tower["x"], tower["y"]] == preview["position_mm"][:2]
+    assert tower["estimated_size"] == preview["size_mm"][:2]
+    assert command("snapshot")["document"]["revision"] == document["revision"]
+    arranged, = command("arrange", scope="plate")["arrange"]["prime_towers"]
+    assert all(abs(arranged[axis] - tower[axis]) < 0.00002 for axis in ("x", "y"))
+
+
 def run(host, resources, root):
     def launch():
         return session(host, resources, root)
+
+    with launch() as cmd:
+        mixed_h2c(cmd, root / "mixed-h2c")
+    with launch() as cmd:
+        mixed_h2c(cmd, root / "mixed-h2c-layer", layer_change=True)
+    print("H2C assigned and layer-change mixes, tower, routing, thumbnails and physical filament usage passed")
+
+    with launch() as cmd:
+        mixed_h2c_modifier(cmd, root / "mixed-h2c-modifier")
+    print("H2C mixed modifier reserves the same tower in Prepare, Slice and Arrange with preview-only output")
+
+    for components in ("3,4294967298", "3,2junk"):
+        with launch() as cmd:
+            obj, _ = mixed_h2c_cube(cmd, components)
+            cmd("object_filament", object_id=obj, filament=5)
+            document = cmd("snapshot")["document"]
+            preview = document["prepare_prime_towers"][0]
+            assert not preview["visible"] and preview["state"] == "mixed_filament_unavailable", (components, preview)
+            cmd("arrange", scope="plate", expect_error="Invalid mixed filament for prime tower")
+            assert cmd("snapshot")["document"]["revision"] == document["revision"]
+    print("Malformed H2C mix component IDs rejected in Prepare and Arrange")
 
     clean = root / "0.3mf"
     digests = []

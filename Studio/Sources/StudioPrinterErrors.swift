@@ -145,8 +145,24 @@ struct StudioHMSDictionary: Sendable {
     static let unavailable = StudioHMSDictionary(info: nil, actions: nil)
 
     let isLoaded: Bool
-    let actionsLoaded: Bool
-    private let textOnly: Bool
+    private(set) var actionsLoaded: Bool
+    private var textOnly: Bool
+    private let h2c: Bool
+
+    /// A prior model or independently corroborated product can explain an alert,
+    /// but cannot enable even the generic retry, live view or close commands.
+    fileprivate static let h2cAlertText: Self = {
+        var copy = bundled
+        copy.actionsLoaded = false
+        copy.textOnly = true
+        return copy
+    }()
+
+    func isPrintCancellation(_ code: Int?) -> Bool {
+        guard h2c, code == 0x0300_400C, case .text = lookup(printError: 0x0300_400C) else { return false }
+        return true
+    }
+
     let version: String?
     private let errorTexts: [String: String]
     private let errorInternal: Set<String>
@@ -222,6 +238,7 @@ struct StudioHMSDictionary: Sendable {
                 if let image = row["image"] as? String { images[ecode] = image }
             }
         }
+        self.h2c = deviceType == Self.deviceType
         self.textOnly = deviceType != Self.deviceType
         self.isLoaded = loaded
         self.version = version
@@ -332,6 +349,50 @@ struct StudioHMSDictionary: Sendable {
     func allowsClose(forPrintError code: Int) -> Bool {
         guard isLoaded, !Self.retryConfirmCodes.contains(StudioPrinterErrorCode.display(code)) else { return true }
         return !tableActions(forPrintError: code).contains(StudioPrinterErrorAction.removeCloseButton.rawValue)
+    }
+}
+
+extension StudioDeviceStore {
+    /// Both Direct LAN and Companion deliver the selected printer's authenticated
+    /// subscription here. Retained display snapshots never supply catalog evidence.
+    var alertDictionary: StudioHMSDictionary {
+        guard let snapshot else { return .unavailable }
+        return alertDictionary(forCurrentReport: snapshot)
+    }
+
+    var visiblePrinterNotices: [StudioHMSNotice] {
+        guard let snapshot, !snapshot.hms.isEmpty else { return [] }
+        return StudioHMSNotice.notices(snapshot.hms, dictionary: alertDictionary).shown
+    }
+
+    /// Notification observers receive the new report before @Published stores it.
+    func alertDictionary(forCurrentReport report: StudioPrinterSnapshot) -> StudioHMSDictionary {
+        guard statusIsFresh, let serial = endpoint?.serial,
+              let binding = printerSyncObservation()?.binding,
+              let inventory = observedPrinterSyncInventory, inventory.binding == binding,
+              !inventory.blocksSnapshotFallback else { return .unavailable }
+        if let model = report.printerModel {
+            guard inventory.modelCode == model else { return .unavailable }
+            return .forPrinter(serial: serial, model: model, product: report.productName)
+        }
+
+        // A full status can omit printer_type. Only use the original observation
+        // on this connection, never the serial prefix, an OTA name or a preset alone.
+        guard report.reportTree["printer_type"] == nil,
+              serial.uppercased().hasPrefix(StudioHMSDictionary.deviceType),
+              modelHistory.state(for: binding.deviceKey) == .clear else { return .unavailable }
+        if let code = inventory.modelCode {
+            guard StudioDevicePresentation.exactModelName(code: code) == StudioRemotePrintModelProof.h2cProduct,
+                  report.productName == nil || report.productName == StudioRemotePrintModelProof.h2cProduct || report.productName == code,
+                  let receipt = inventory.identityReceipt else { return .unavailable }
+            let now = printReviewBoundary()
+            let ages = [now.receivedAt.timeIntervalSince(receipt.receivedAt), now.receivedUptime - receipt.receivedUptime]
+            guard ages.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 30 }) else { return .unavailable }
+        } else {
+            guard report.productName == StudioRemotePrintModelProof.h2cProduct,
+                  h2cProductBinding(serial: binding.deviceKey) == binding else { return .unavailable }
+        }
+        return .h2cAlertText
     }
 }
 
@@ -639,6 +700,8 @@ struct StudioPrinterErrorPresentation: Equatable {
     let lookup: StudioHMSDictionary.Lookup
     let actions: [StudioPrinterErrorAction]
     let allowsClose: Bool
+    let canRespond: Bool
+    let isCancellation: Bool
 
     init?(printError: Int?, dictionary: StudioHMSDictionary) {
         guard let printError, StudioPrinterErrorCode.isActive(printError) else { return nil }
@@ -647,14 +710,17 @@ struct StudioPrinterErrorPresentation: Equatable {
         code = printError
         ecode = StudioPrinterErrorCode.ecode(printError)
         display = StudioPrinterErrorCode.display(printError)
-        level = StudioPrinterErrorLevel(printError: printError)
+        isCancellation = dictionary.isPrintCancellation(printError)
+        level = isCancellation ? .info : StudioPrinterErrorLevel(printError: printError)
         self.lookup = lookup
         // Generic retry codes alone cannot establish that an action applies
         // to this printer. An unverified warning is always read-only.
         if case .text = lookup {
+            canRespond = dictionary.actionsLoaded
             actions = dictionary.actions(forPrintError: printError)
             allowsClose = dictionary.allowsClose(forPrintError: printError)
         } else {
+            canRespond = false
             actions = []
             allowsClose = true
         }
@@ -663,6 +729,7 @@ struct StudioPrinterErrorPresentation: Equatable {
     /// Describe only the severity encoded in the report when the model or
     /// firmware meaning is unknown. Do not guess a cause from another family.
     var message: String {
+        if isCancellation { return "Print cancelled" }
         switch lookup {
         case .text(let text): return text
         case .unknown, .internalCode, .unavailable:
@@ -865,7 +932,7 @@ struct StudioPrinterErrorBanner: View {
            // The filament-change card, when on screen, asks the printer's own question during a change.
            !(filamentCardShown && snapshot.filamentChangePrompt != nil && snapshot.isChangingFilament),
            let model = StudioPrinterErrorPresentation(printError: snapshot.printError,
-                dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName)) {
+                dictionary: device.alertDictionary) {
             let occurrence = occurrences.occurrence(serial: device.endpoint?.serial ?? "", code: model.code)
             let key = occurrence.id
             let context = StudioPrinterErrorContext(snapshot: snapshot, printError: model.code)
@@ -1142,7 +1209,7 @@ struct StudioPrinterErrorBanner: View {
     private func close(_ model: StudioPrinterErrorPresentation, key: String) {
         pending = nil; showsDetails = false
         occurrences.close(key)
-        guard case .text = model.lookup, canSend, working == nil else { return }
+        guard model.canRespond, canSend, working == nil else { return }
         let code = model.code
         Task {
             _ = try? await device.sendControlCommand(StudioPrinterErrorCommand.closeNotice(printError: code),
@@ -1187,7 +1254,7 @@ struct StudioPrinterErrorBanner: View {
     /// "Check Assistant": the printer's HMS notices, inline.
     private func details(_ snapshot: StudioPrinterSnapshot) -> some View {
         let notices = StudioHMSNotice.notices(snapshot.hms,
-            dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName))
+            dictionary: device.alertDictionary)
         return VStack(alignment: .leading, spacing: 8) {
             Text("Assistant").font(labelFont.weight(.semibold)).foregroundStyle(StudioColor.textSecondary)
             if notices.shown.isEmpty {
@@ -1365,7 +1432,7 @@ struct StudioAssistantPage: View {
     @ViewBuilder private var content: some View {
         if let snapshot = device.snapshot ?? displayOnlySnapshot, reportAvailable {
             let notices = StudioHMSNotice.notices(snapshot.hms,
-                dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName))
+                dictionary: device.alertDictionary)
             if notices.shown.isEmpty {
                 // The compact sheet already presents the active print warning above this list.
                 if !compact || !StudioPrinterErrorCode.isActive(snapshot.printError) {

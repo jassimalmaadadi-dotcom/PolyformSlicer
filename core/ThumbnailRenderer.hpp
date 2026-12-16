@@ -44,6 +44,10 @@ struct ThumbnailLimits {
     unsigned max_paint_depth = 32;
 };
 namespace detail {
+// Shared by tower placement and thumbnails before resolving an authored
+// slot. The index is zero-based. Ordinary physical slots need no mix data.
+std::string filament_mix_error(const Slic3r::DynamicPrintConfig& config, std::size_t index,
+                               std::size_t count, const std::function<void()>& check = {});
 struct ThumbnailMaterialColor {
     std::array<unsigned char, 3> rgb;
     bool translucent;

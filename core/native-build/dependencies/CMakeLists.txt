@@ -110,6 +110,14 @@ file(WRITE "${_platform_marker}" "${_e0_platform}\n")
 file(WRITE "${CMAKE_BINARY_DIR}/deps-source-manifest.tsv" "target\turl\thash\tpatch\tdepends\n")
 file(WRITE "${CMAKE_BINARY_DIR}/deps-patch-manifest.tsv" "path\tsha256\n")
 file(GLOB_RECURSE _recipe_files "${_deps}/*.cmake" "${_deps}/*.in" "${_deps}/*.patch")
+# OpenMeshCraft alone comes from 2.9.2.65. Include the copied wrapper
+# sources as well as the recipe, templates and patch files it actually uses.
+list(FILTER _recipe_files EXCLUDE REGEX "/deps/OpenMeshCraft/")
+set(_omc_dir "${E0_OMC_SOURCE}/deps/OpenMeshCraft")
+file(GLOB_RECURSE _omc_inputs "${_omc_dir}/*.cmake" "${_omc_dir}/*.in"
+  "${_omc_dir}/*.patch" "${_omc_dir}/wrapper/*.cpp" "${_omc_dir}/wrapper/*.h")
+get_filename_component(_omc_auditor "${_e0_root}/../../scripts/native_inputs.py" ABSOLUTE)
+list(APPEND _recipe_files ${_omc_inputs} "${_omc_auditor}")
 file(GLOB _e0_patches "${_e0_root}/patches/dependencies/*.patch")
 file(GLOB _driver_files "${CMAKE_CURRENT_LIST_DIR}/*.cmake" "${CMAKE_CURRENT_LIST_DIR}/*.py"
   "${CMAKE_CURRENT_LIST_DIR}/*.conf" "${CMAKE_CURRENT_LIST_DIR}/CMakeLists.txt")
@@ -232,8 +240,13 @@ function(bambustudio_add_cmake_project name)
   endif()
   # The pinned Boost recipe uses | as its list separator; use it everywhere so
   # prefix/toolchain list values reach child CMake without accidental splitting.
+  set(_external_prefix "${CMAKE_BINARY_DIR}/dep_${name}-prefix")
+  if(name STREQUAL "OpenMeshCraft")
+    # Never reuse patch, build or install stamps from the old Boolean recipe.
+    set(_external_prefix "${CMAKE_BINARY_DIR}/dep_OpenMeshCraft-29265-prefix")
+  endif()
   ExternalProject_Add(dep_${name}
-    EXCLUDE_FROM_ALL TRUE PREFIX "${CMAKE_BINARY_DIR}/dep_${name}-prefix"
+    EXCLUDE_FROM_ALL TRUE PREFIX "${_external_prefix}"
     ${_source} ${_patch} ${_extra}
     DOWNLOAD_DIR "${E0_DOWNLOAD_DIR}/${name}" INSTALL_DIR "${E0_PREFIX}"
     DEPENDS ${P_DEPENDS} LIST_SEPARATOR |
@@ -243,6 +256,13 @@ function(bambustudio_add_cmake_project name)
     STEP_TARGETS download patch configure
     LOG_DOWNLOAD TRUE LOG_CONFIGURE TRUE LOG_BUILD TRUE LOG_INSTALL TRUE
     LOG_OUTPUT_ON_FAILURE TRUE)
+  if(name STREQUAL "OpenMeshCraft")
+    ExternalProject_Add_Step(dep_OpenMeshCraft verify_install DEPENDEES install
+      DEPENDS "${_omc_auditor}" ${_omc_inputs}
+      COMMAND "${Python3_EXECUTABLE}" -I -B "${_omc_auditor}" --record-omc
+        --platform "${_e0_platform}" --prefix "${E0_PREFIX}"
+        --omc-source "${E0_OMC_SOURCE}" --omc-build <BINARY_DIR>)
+  endif()
   if(name STREQUAL "Boost")
     ExternalProject_Add_Step(dep_Boost install_complete_headers DEPENDEES install
       DEPENDS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/install-boost-headers.cmake"
@@ -261,7 +281,23 @@ set(GMP_PKG dep_GMP)
 set(MPFR_PKG dep_MPFR)
 set(OPENSSL_PKG dep_OpenSSL)
 foreach(_name Cereal Boost TBB Blosc OpenVDB CGAL NLopt libnoise OpenMeshCraft OCCT OpenCV Assimp)
-  include("${_deps}/${_name}/${_name}.cmake")
+  if(_name STREQUAL "OpenMeshCraft")
+    # The second, independently pinned source also supplies Bambu's coplanar
+    # fixes, winding-label patches and their matching Boolean wrapper.
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${E0_OMC_SOURCE}" rev-parse HEAD
+      RESULT_VARIABLE _omc_rc OUTPUT_VARIABLE _omc_revision OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${E0_OMC_SOURCE}" status --porcelain --untracked-files=all -- deps/OpenMeshCraft
+      RESULT_VARIABLE _status_rc OUTPUT_VARIABLE _omc_changes OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT _omc_rc EQUAL 0 OR NOT _status_rc EQUAL 0 OR _omc_changes OR
+       NOT _omc_revision STREQUAL "7aff212e8ab491fb29065973e65de5e5fe0918b8" OR
+       NOT EXISTS "${_omc_dir}/0001-OpenMeshCraft-coplanar-crash-fix.patch" OR
+       NOT EXISTS "${_omc_dir}/0002-OpenMeshCraft-coincident-winding-labels-export.patch")
+      message(FATAL_ERROR "Fetch the pinned, clean 2.9.2.65 OpenMeshCraft recipe before building dependencies")
+    endif()
+    include("${_omc_dir}/OpenMeshCraft.cmake")
+  else()
+    include("${_deps}/${_name}/${_name}.cmake")
+  endif()
 endforeach()
 get_property(_targets GLOBAL PROPERTY E0_DEP_TARGETS)
 add_custom_target(e0_deps DEPENDS ${_targets})

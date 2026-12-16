@@ -115,8 +115,13 @@ struct StudioFilamentSlotSheet: View {
     }
     /// "Left spool" / "Right spool" for external spools, as on the tile.
     private var slotTitle: String { slot.displayName(externalCount: snapshot?.externalSpools.count ?? 2) }
+    private var printingBadge: String? {
+        guard let tray, tray.isPresent != false, let snapshot else { return nil }
+        let feeding = StudioDevicePresentation.feedingExtruders(snapshot, tray: tray, unitID: slot.isExternal ? nil : String(slot.amsID))
+        return StudioDeviceFilamentPresentation.printingBadge(snapshot: snapshot, isCurrent: device.phase == .connected, feeding: feeding)
+    }
     private var inNozzle: Bool {
-        guard let extruderID, let snapshot else { return false }
+        guard device.phase == .connected, tray?.isPresent != false, let extruderID, let snapshot else { return false }
         return snapshot.loadedSlot(extruderID: extruderID) == slot && snapshot.extruderHasFilament(extruderID)
     }
     /// Bambu sends extruder 0's nozzle diameter for every slot (save_pa_profile_selection).
@@ -250,14 +255,18 @@ struct StudioFilamentSlotSheet: View {
                     Text(remaining).font(.caption).monospacedDigit().foregroundStyle(StudioColor.textSecondary)
                         .accessibilityIdentifier("filament.slot.remaining")
                 }
-                if isRFID || tray?.isReading == true || inNozzle {
+                if isRFID || tray?.isReading == true || inNozzle || printingBadge != nil {
                     HStack(spacing: 6) {
                         if isRFID { badge("Bambu Lab RFID", systemImage: "wave.3.right") }
                         if tray?.isReading == true {
                             HStack(spacing: 4) { ProgressView().controlSize(.mini); Text("Reading tag…") }
                                 .font(.caption2.weight(.semibold)).foregroundStyle(StudioColor.textSecondary)
                         }
-                        if inNozzle { badge("In the \(side) nozzle", systemImage: "arrow.down.to.line") }
+                        if let printingBadge {
+                            badge(printingBadge, systemImage: "printer.fill")
+                        } else if inNozzle {
+                            badge("In the \(side) nozzle", systemImage: "arrow.down.to.line")
+                        }
                     }
                 }
             }
@@ -272,7 +281,7 @@ struct StudioFilamentSlotSheet: View {
     /// Studio counts shows its amount once, in the Spool card below, where it is typed.
     private var remainingLine: String? {
         guard !slot.isExternal, let tray else { return nil }
-        return StudioDevicePresentation.remainingFilament(tray)
+        return StudioDevicePresentation.remainingFilament(tray) ?? (isRFID && tray.isPresent == true ? "Remaining not reported" : nil)
     }
 
     private var printerSHA256: String? {
@@ -286,7 +295,7 @@ struct StudioFilamentSlotSheet: View {
     @ViewBuilder private var spoolCard: some View {
         if let spools, let tray, tray.isPresent != false, !(tray.material ?? "").isEmpty {
             card("Spool") {
-                StudioSpoolCardRows(inventory: spools, slot: slot, printerSHA256: printerSHA256) { choosingSpool = true }
+                StudioSpoolCardRows(inventory: spools, slot: slot, printerSHA256: printerSHA256, tray: tray) { choosingSpool = true }
             }
         }
     }
@@ -326,6 +335,10 @@ struct StudioFilamentSlotSheet: View {
             .accessibilityElement(children: .combine)
             Divider()
             infoRow("Nozzle temperature", reportedRange ?? "Not reported")
+            if let spools, let tray, let spool = spools.noteSpool(on: slot, printerSHA256: printerSHA256, tray: tray) {
+                Divider()
+                StudioSpoolNoteField(inventory: spools, spoolID: spool.id)
+            }
             Text("Bambu Lab spools set themselves up from their RFID tag, so their type and color can't be changed here.")
                 .font(.caption).foregroundStyle(StudioColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

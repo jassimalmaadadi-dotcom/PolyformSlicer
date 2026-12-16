@@ -2864,7 +2864,7 @@ struct StudioWorkspaceDeviceStatusRegion<Content: View>: View {
         let fresh = device.statusIsFresh || controller.statusIsFresh
         guard fresh || device.endpoint != nil else { return nil }
         if device.statusIsFresh, let snapshot = device.snapshot,
-           snapshot.state == "PAUSE" || snapshot.hms.contains(where: { !$0.isHiddenFromAlerts }) {
+           snapshot.state == "PAUSE" || !device.visiblePrinterNotices.isEmpty {
             return .attention
         }
         // Not connected, for whatever reason, is the red dot (the same rule as the Device screen).

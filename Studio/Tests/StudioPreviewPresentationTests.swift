@@ -281,7 +281,7 @@ final class StudioPreviewPresentationTests: XCTestCase {
     func testRangeLegendFollowsDesktop() {
         XCTAssertEqual(StudioPreviewScheme.allCases.map(\.title),
                        ["Summary", "Line type", "Layer height", "Line width", "Speed", "Fan speed", "AUX fan speed", "Temperature", "Flow",
-                        "Filament", "Layer time"])
+                        "Filament", "Layer time", "Object"])
         XCTAssertEqual(StudioPreviewScheme.speed.rangeTitle, "Speed (mm/s)")
         XCTAssertNil(StudioPreviewScheme.lineType.rangeTitle)
         XCTAssertEqual(StudioPreviewScheme.flow.colorMode, .flow)

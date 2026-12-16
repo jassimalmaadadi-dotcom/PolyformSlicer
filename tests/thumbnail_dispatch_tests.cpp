@@ -74,6 +74,80 @@ void check_pixel_budget_dispatch(const DynamicPrintConfig& config) {
     std::cout << "PASS full and sparse pixel budgets request the completed-slice image\n";
 }
 
+void check_mixed_filament() {
+    DynamicPrintConfig plain;
+    plain.set_key_value("filament_colour", new ConfigOptionStrings({"#F00000", "#E6A03D", "#382654", "#FFFFFF", "#856953"}));
+    plain.set_key_value("filament_type", new ConfigOptionStrings({"PLA", "PLA", "PLA", "PLA", "PLA"}));
+    auto mix = plain;
+    mix.set_key_value("filament_is_mixed", new ConfigOptionBools{false, false, false, false, true});
+    mix.set_key_value("filament_mixed_components", new ConfigOptionStrings({"", "", "", "", "3,2"}));
+    mix.set_key_value("filament_mixed_sublayer_ratios", new ConfigOptionStrings({"", "", "", "", "0.4500,0.5500"}));
+    auto model = fixture(false);
+    auto* object = model.objects[0];
+    auto& paint = object->volumes[0]->mmu_segmentation_facets;
+    paint.reset();
+    auto render = [&](const DynamicPrintConfig& c, P::ThumbnailLimits limits = {}) {
+        return P::render_revision_thumbnail(model, c, 41, {2}, {}, limits).rgba.pixels;
+    };
+    const auto base = render(plain);
+    object->config.set_key_value("extruder", new ConfigOptionInt(5));
+    const auto assigned = render(plain);
+    need(assigned != base && render(mix) == assigned, "mixed object lost its saved project color");
+    object->config.set_key_value("extruder", new ConfigOptionInt(1));
+    paint.set_triangle_from_string(2, "2C"); // Top face, extended paint state 3 + 2.
+    const auto annotation = paint.get_data();
+    const auto painted = render(plain);
+    need(painted != base && painted != assigned, "mixed paint fixture has no visible boundary");
+    for (std::size_t source_cap : {250000, 11}) {
+        P::ThumbnailLimits limits;
+        limits.max_painted_source_triangles = source_cap;
+        need(render(mix, limits) == painted, "mixed paint differs from its ordinary display color");
+        limits.max_paint_working_bytes = 70000;
+        need(render(mix, limits) == base, "mixed paint prevented the object snapshot");
+    }
+    need(paint.get_data() == annotation, "mixed rendering changed the painted slot");
+    std::cout << "PASS assigned and painted 45/55 mix uses the saved color in full and sparse renders and permits snapshots\n";
+
+    auto invalid = [&](const DynamicPrintConfig& candidate) {
+        need(classify(model, candidate, {}) == 2, "malformed mix was rendered or treated as recoverable");
+    };
+    for (const auto* key : {"filament_is_mixed", "filament_mixed_components", "filament_mixed_sublayer_ratios"}) {
+        auto bad = mix;
+        bad.erase(key);
+        invalid(bad);
+    }
+    for (const auto* ids : {"", "3", "3,3", "3,0", "3,5", "3,6", "3,2junk", "3,2,", "3,4294967298"}) {
+        auto bad = mix;
+        bad.set_key_value("filament_mixed_components", new ConfigOptionStrings({"", "", "", "", ids}));
+        invalid(bad);
+    }
+    for (const auto* shares : {"0.45", "0,1", "-1,2", "0.45,0.55junk", "0.45,0.55,", "nan,1", "1,inf"}) {
+        auto bad = mix;
+        bad.set_key_value("filament_mixed_sublayer_ratios", new ConfigOptionStrings({"", "", "", "", shares}));
+        invalid(bad);
+    }
+    auto nested = mix;
+    nested.set_key_value("filament_is_mixed", new ConfigOptionBools{false, false, true, false, true});
+    nested.set_key_value("filament_mixed_components", new ConfigOptionStrings({"", "", "1,2", "", "3,2"}));
+    invalid(nested);
+    auto swatches = mix;
+    swatches.set_key_value("filament_multi_colour", new ConfigOptionStrings({"", "", "", "", "#0000F0 #00FFFF"}));
+    need(classify(model, swatches, {}) == 1, "a mixed slot hid a multicolor spool");
+    // A translucent base forces the sliced-image path before the paint is read.
+    // An empty Print lets us distinguish reaching that path from hiding bad paint.
+    Print empty;
+    auto sliced_error = [&](DynamicPrintConfig candidate) {
+        candidate.set_key_value("filament_colour", new ConfigOptionStrings({"#F0000080", "#E6A03D", "#382654", "#FFFFFF", "#856953"}));
+        try { (void)P::render_print_thumbnail(empty, model, candidate, 41, {2}, {}); }
+        catch (const P::UnsupportedThumbnail&) { throw; }
+        catch (const std::runtime_error& error) { return std::string(error.what()); }
+        throw std::runtime_error("empty print yielded a thumbnail");
+    };
+    need(sliced_error(mix).find("incomplete sliced object image") != std::string::npos, "valid mix blocked sliced-image admission");
+    need(sliced_error(nested).find("invalid thumbnail mix") != std::string::npos, "sliced-image fallback hid a nested mix");
+    std::cout << "PASS invalid mixes remain fatal and separate alpha and multicolor rules still apply\n";
+}
+
 void check_sliced_image_admission(const DynamicPrintConfig& config) {
     auto color_config = config;
     color_config.set_key_value("filament_colour", new ConfigOptionStrings({"#G0000080", "#0000F0"}));
@@ -121,4 +195,4 @@ void check_sliced_image_admission(const DynamicPrintConfig& config) {
 
 int main(){try{DynamicPrintConfig c;c.set_key_value("filament_colour",new ConfigOptionStrings({"#F00000","#0000F0"}));c.set_key_value("filament_type",new ConfigOptionStrings({"PLA","PLA"}));P::ThumbnailLimits l;l.max_painted_source_triangles=11;need(classify(fixture(false),c,l)==0,"sparse fit must render under supplied selector cap");std::cout<<"PASS sparse fits supplied selector cap\n";need(classify(fixture(true),c,l)==1,"fully annotated source must not bypass supplied selector cap");std::cout<<"PASS dense source respects supplied selector cap\n";need(classify(fixture(false,true),c,l)==2,"malformed sparse paint must remain fatal");std::cout<<"PASS malformed sparse paint remains fatal\n";P::ThumbnailLimits ordinary;need(classify(fixture(false),c,ordinary)==0,"ordinary full selector must remain renderable");std::cout<<"PASS ordinary full-selector path remains valid\n";
 auto invalid=fixture(false);auto *bad=invalid.objects[0]->volumes[0];auto mesh=bad->mesh();mesh.its.indices[0][0]=-1;bad->set_mesh(std::move(mesh));bad->mmu_segmentation_facets.reset();bad->mmu_segmentation_facets.set_triangle_from_string(0,"4");need(classify(invalid,c,l)==2,"invalid sparse geometry must remain fatal");std::cout<<"PASS invalid sparse geometry remains fatal\n";
-l.max_duration=std::chrono::milliseconds(0);need(classify(fixture(false),c,l)==2,"dispatch must honor one duration budget");std::cout<<"PASS duration budget cannot restart\n";check_object_snapshot(c);check_pixel_budget_dispatch(c);check_sliced_image_admission(c);return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}
+l.max_duration=std::chrono::milliseconds(0);need(classify(fixture(false),c,l)==2,"dispatch must honor one duration budget");std::cout<<"PASS duration budget cannot restart\n";check_object_snapshot(c);check_pixel_budget_dispatch(c);check_sliced_image_admission(c);check_mixed_filament();return 0;}catch(const std::exception&e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

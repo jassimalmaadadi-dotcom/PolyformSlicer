@@ -49,6 +49,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <map>
@@ -59,6 +60,40 @@
 
 namespace Studio {
 namespace slice_statistics_detail {
+
+// The 2.9.1 processor timestamps moves with cumulative seconds. Attribute
+// only the increment on an extrusion, once per source move (never per arc
+// subdivision, sampled row or layer). Untimed markers carry zero. Travel,
+// load/unload and other overhead are deliberately outside this estimate.
+struct PreviewExtrusionTimes {
+    struct Mode {
+        float previous = 0;
+        bool valid = true;
+        std::array<double, 256> by_slot{};
+    };
+    std::array<Mode, 2> modes{};
+
+    void include(const Slic3r::GCodeProcessorResult::MoveVertex& move) {
+        for (std::size_t i = 0; i < modes.size(); ++i) {
+            auto& mode = modes[i];
+            const float end = move.time[i];
+            if (!mode.valid || end == 0) continue;
+            if (!std::isfinite(end) || end < mode.previous) { mode.valid = false; continue; }
+            if (move.type == Slic3r::EMoveType::Extrude)
+                mode.by_slot[move.extruder_id] += end - mode.previous;
+            mode.previous = end;
+        }
+    }
+
+    void append(nlohmann::json& row, int slot, const Slic3r::PrintEstimatedStatistics& estimates) const {
+        for (std::size_t i = 0; i < modes.size(); ++i) {
+            const auto& mode = modes[i];
+            const double total = estimates.modes[i].time;
+            if (mode.valid && std::isfinite(total) && mode.previous <= total && mode.by_slot[slot] > 0)
+                row[i == 0 ? "extrusion_s" : "silent_extrusion_s"] = mode.by_slot[slot];
+        }
+    }
+};
 
 struct FilamentUsage {
     double m{0.0};

@@ -1055,7 +1055,7 @@ struct StudioSidebar: View {
         }
         .modifier(StudioSidebarSubdivisionAlert(model: model, request: $subdivision))
         .sheet(isPresented: $flushingOpen) {
-            StudioFlushingVolumesSheet(model: model) { flushingOpen = false }
+            StudioFlushingVolumesSheet(model: model, device: device) { flushingOpen = false }
                 .presentationDetents([.large])
         }
         .sheet(item: $editingRange) { target in

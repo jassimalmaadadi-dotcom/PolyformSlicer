@@ -645,6 +645,50 @@ import XCTest
         attach("sizes-05-one-size")
     }
 
+    func testMixedFilamentPickerShowsProjectColorsInBothModes() throws {
+        app.launchEnvironment["STUDIO_UI_TEST_FILAMENT_COLORS"] = "#FF0000;#0000FF;#FFFFFF;#800080"
+        launchCube()
+        let tools = app.inspectorButton("profiles.filament.manage")
+        waitEnabled(tools); tools.tap()
+        let addMix = app.buttons["Add mixed filament…"]
+        XCTAssertTrue(addMix.waitForExistence(timeout: 10)); addMix.tap()
+
+        // UIKit exposes the menu rows by title. Keep the open menus for visual swatch checks.
+        func choice(_ slot: Int) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Filament \(slot) · ")).firstMatch
+        }
+        let first = app.buttons["mix.component.1"]
+        waitEnabled(first, timeout: 10); first.tap()
+        waitEnabled(choice(3), timeout: 10)
+        XCTAssertFalse(choice(2).isEnabled)
+        attach("mix-picker-01-by-hand")
+        choice(3).tap()
+        wait(first, "value BEGINSWITH 'Filament 3,'")
+        wait(app.staticTexts["mix.title"], "label == '3 + 2 · 50/50'")
+
+        let addThird = app.buttons["mix.component.add"]
+        waitEnabled(addThird, timeout: 10); addThird.tap()
+        let third = app.buttons["mix.component.3"]
+        waitEnabled(third, timeout: 10); third.tap()
+        waitEnabled(choice(4), timeout: 10)
+        XCTAssertFalse(choice(2).isEnabled)
+        XCTAssertFalse(choice(3).isEnabled)
+        attach("mix-picker-02-third")
+        choice(4).tap()
+        wait(third, "value BEGINSWITH 'Filament 4,'")
+
+        let mode = app.segmentedControls["mix.mode"].buttons["Match a color"]
+        waitEnabled(mode, timeout: 10); mode.tap()
+        let target = app.buttons["mix.match.target"]
+        wait(target, "value BEGINSWITH 'Filament 4,'")
+        wait(app.staticTexts["mix.title"], "label == '1 + 2 + 3 · 40/40/20'", timeout: 30)
+        target.tap()
+        for slot in 1...4 { waitEnabled(choice(slot), timeout: 10) }
+        attach("mix-picker-03-match")
+        choice(2).tap()
+        wait(target, "value BEGINSWITH 'Filament 2,'")
+    }
+
     /// Color Matching (Bambu Studio 2.9.1): the closest mix of the other filaments to one project
     /// color, added in that color's place on the model, one undo step.
     func testColorMatchingFindsAMixAndTakesTheTargetsPlace() throws {

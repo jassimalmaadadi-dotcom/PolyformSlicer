@@ -101,6 +101,208 @@ private actor UsageTestSink {
         FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     }
 
+    func testPrintStagesReasonsAndRetriesSendOnlyDailyCounts() async throws {
+        let dir = temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sink = UsageTestSink()
+        let time = Date()
+        let app = StudioUsageSharing(directory: dir, endpoint: URL(string: "https://example.invalid"),
+            platform: .iPhone, version: "1.1.5", now: { time }, send: { _, data in await sink.accept(data) })
+        app.setEnabled(true)
+        defer { app.setEnabled(false) }
+        let key = "private-file.3mf"
+        let failures: [StudioUsageSharing.PrintMetric] = [.printPreflightFailed, .printTransferFailed,
+                                                          .printCommandFailed, .printPrinterFailed]
+        let uncertain: [StudioUsageSharing.PrintMetric] = [.printPaused, .printConnectionLost, .printTimeout]
+        for _ in 0..<2 {
+            for metric in [StudioUsageSharing.PrintMetric.printAttempt, .printUploaded, .printAccepted] {
+                app.printMilestone(metric, jobKey: key, startedAt: time)
+            }
+            for reason in failures + uncertain {
+                let event: StudioUsageSharing.Event = failures.contains(reason) ? .printFailed : .printUnconfirmed
+                app.printOutcome(event, route: .relay, jobKey: reason.rawValue, startedAt: time, reason: reason)
+                app.printOutcome(.printStarted, route: .direct, jobKey: reason.rawValue, startedAt: time)
+                app.printMilestone(reason, jobKey: "invalid", startedAt: time)
+            }
+        }
+        app.printMilestone(.printAttempt, jobKey: "second", startedAt: time)
+        app.printMilestone(.printAttempt, jobKey: "", startedAt: time)
+        app.printMilestone(.printAttempt, jobKey: "future", startedAt: time.addingTimeInterval(1))
+        app.printMilestone(.printRecovered, jobKey: key, startedAt: time)
+        app.printOutcome(.printStarted, route: .local, jobKey: key, startedAt: time, reason: .printRecovered)
+        app.printOutcome(.printFailed, route: .local, jobKey: "f", startedAt: time, reason: .printTimeout)
+        app.printOutcome(.printUnconfirmed, route: .direct, jobKey: "u", startedAt: time, reason: .printTransferFailed)
+        for job in [key, "f", "second", "missing"] { app.recoverPrintStart(jobKey: job, startedAt: time) }
+        await app.flush()
+        XCTAssertEqual(app.queuedDays, 1)
+        XCTAssertNotNil(app.issue)
+        await app.flush()
+        XCTAssertEqual(app.queuedDays, 0)
+        let sent = await sink.reports
+        let data = try XCTUnwrap(sent.first)
+        let report = try JSONDecoder().decode(StudioUsageSharing.Snapshot.self, from: data)
+        XCTAssertEqual(report.schema, 2)
+        XCTAssertEqual(report.counts, ["printAttempt": 2, "printUploaded": 1, "printAccepted": 1,
+            "printStarted": 1, "printFailed": 5, "printUnconfirmed": 4,
+            "printPreflightFailed": 1, "printTransferFailed": 1, "printCommandFailed": 1, "printPrinterFailed": 1,
+            "printPaused": 1, "printConnectionLost": 1, "printTimeout": 1])
+        XCTAssertEqual(report.routes, ["local": 1])
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(key))
+        XCTAssertEqual(Set(try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any]).keys),
+                       ["schema", "installation", "platform", "version", "day", "counts", "routes"])
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(report, try JSONDecoder().decode(StudioUsageSharing.Snapshot.self, from: XCTUnwrap(sent.last)))
+    }
+
+    func testLateConfirmationUsesOriginalReportAcrossRestartsAndRotation() async throws {
+        let dir = temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sink = UsageTestSink()
+        let key = "private-job-id"
+        var time = Date(timeIntervalSince1970: 21_000 * 86_400)
+        func launch(_ version: String) -> StudioUsageSharing {
+            StudioUsageSharing(directory: dir, endpoint: URL(string: "https://example.invalid"),
+                platform: .iPad, version: version, now: { time }, send: { _, data in await sink.accept(data) })
+        }
+        func waitForSave(_ count: String) async throws {
+            for _ in 0..<100 {
+                if let data = try? Data(contentsOf: dir.appendingPathComponent("counts.json")),
+                   let saved = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   (saved["pending"] as? [Int])?.isEmpty == true, String(decoding: data, as: UTF8.self).contains(count) {
+                    XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(key))
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("Usage writer did not finish saving " + count)
+        }
+        var app = launch("1.1.5")
+        app.setEnabled(true)
+        defer { app.setEnabled(false) }
+        time.addTimeInterval(28 * 86_400)
+        let start = time
+        app.printMilestone(.printAttempt, jobKey: key, startedAt: start)
+        time.addTimeInterval(86_400)
+        app.printOutcome(.printUnconfirmed, route: .relay, jobKey: key, startedAt: start)
+        await app.flush() // First report fails once.
+        await app.flush()
+        await app.flush()
+        try await waitForSave("printUnconfirmed")
+        let original = await sink.reports
+        let decoder = JSONDecoder()
+        let old = try decoder.decode(StudioUsageSharing.Snapshot.self, from: XCTUnwrap(original.last))
+        XCTAssertEqual(old.schema, 1)
+        XCTAssertEqual(old.day, 21_029)
+        XCTAssertEqual(old.counts, ["printUnconfirmed": 1])
+        time.addTimeInterval(86_400)
+        app = launch("1.1.6")
+        app.foreground()
+        app.printMilestone(.printAttempt, jobKey: key, startedAt: start)
+        app.printOutcome(.printStarted, route: .direct, jobKey: key, startedAt: start)
+        for _ in 0..<2 { app.recoverPrintStart(jobKey: key, startedAt: start) }
+        XCTAssertEqual(app.queuedDays, 2)
+        await app.flush()
+        await app.flush()
+        try await waitForSave("printRecovered")
+        let sent = await sink.reports
+        let corrected = try decoder.decode(StudioUsageSharing.Snapshot.self, from: XCTUnwrap(sent.dropLast().last))
+        XCTAssertEqual(corrected.schema, 2)
+        XCTAssertEqual(corrected.day, old.day)
+        XCTAssertEqual(corrected.installation, old.installation)
+        XCTAssertEqual(corrected.version, old.version)
+        XCTAssertEqual(corrected.counts, ["printUnconfirmed": 1, "printStarted": 1, "printRecovered": 1])
+        XCTAssertEqual(corrected.routes, ["relay": 1])
+        let today = try decoder.decode(StudioUsageSharing.Snapshot.self, from: XCTUnwrap(sent.last))
+        XCTAssertNotEqual(today.installation, old.installation)
+        XCTAssertEqual(today.schema, 1)
+        XCTAssertTrue(today.counts.isEmpty)
+        app = launch("1.1.6")
+        XCTAssertTrue(app.enabled)
+        app.recoverPrintStart(jobKey: key, startedAt: start)
+        app.printOutcome(.printFailed, route: .local, jobKey: key, startedAt: start)
+        XCTAssertEqual(app.queuedDays, 0)
+    }
+
+    func testOlderAcknowledgementCannotClearRecoveryAndExpiredOrRevokedJobsStayOut() async throws {
+        let dir = temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sink = UsageTestSink()
+        let gate = UsageDeliveryGate()
+        let start = Date(timeIntervalSince1970: 21_000 * 86_400)
+        var time = start
+        let app = StudioUsageSharing(directory: dir, endpoint: URL(string: "https://example.invalid"),
+            platform: .iPhone, version: "1.1.5", now: { time }, send: { _, data in
+                if await sink.accept(data) == 503 { return await gate.hold() }
+                return 204
+            })
+        app.setEnabled(true)
+        defer { app.setEnabled(false) }
+        for key in ["recover", "expire"] {
+            app.printOutcome(.printUnconfirmed, route: .direct, jobKey: key, startedAt: start, reason: .printTimeout)
+        }
+        let delivery = Task { await app.flush() }
+        try await gate.waitForRequest()
+        time.addTimeInterval(6 * 86_400)
+        app.recoverPrintStart(jobKey: "recover", startedAt: start)
+        await gate.release()
+        await delivery.value
+        XCTAssertEqual(app.queuedDays, 1)
+        await app.flush()
+        let reports = await sink.reports
+        let report = try JSONDecoder().decode(StudioUsageSharing.Snapshot.self, from: XCTUnwrap(reports.last))
+        XCTAssertEqual(report.counts, ["printUnconfirmed": 2, "printTimeout": 2, "printStarted": 1, "printRecovered": 1])
+        XCTAssertEqual(report.routes, ["direct": 1])
+        time.addTimeInterval(86_400)
+        app.recoverPrintStart(jobKey: "expire", startedAt: start)
+        app.printOutcome(.printStarted, route: .direct, jobKey: "expire", startedAt: start)
+        XCTAssertEqual(app.queuedDays, 0)
+        let old = time
+        app.printOutcome(.printUnconfirmed, route: .direct, jobKey: "revoked", startedAt: old)
+        app.setEnabled(false)
+        time.addTimeInterval(1)
+        app.setEnabled(true)
+        app.recoverPrintStart(jobKey: "revoked", startedAt: old)
+        app.printMilestone(.printAccepted, jobKey: "revoked", startedAt: old)
+        app.printOutcome(.printFailed, route: .local, jobKey: "revoked", startedAt: old, reason: .printCommandFailed)
+        await app.flush()
+        let fresh = await sink.reports
+        XCTAssertTrue(try JSONDecoder().decode(StudioUsageSharing.Snapshot.self, from: XCTUnwrap(fresh.last)).counts.isEmpty)
+    }
+
+    func testDailyLimitKeepsReasonsRoutesAndRecoveryAtomic() async throws {
+        let dir = temporary()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sink = UsageTestSink()
+        let now = Date()
+        let app = StudioUsageSharing(directory: dir, endpoint: URL(string: "https://example.invalid"),
+            platform: .iPad, version: "1.1.5", now: { now }, send: { _, data in await sink.accept(data) })
+        app.setEnabled(true)
+        defer { app.setEnabled(false) }
+        app.printOutcome(.printUnconfirmed, route: .relay, jobKey: "pending", startedAt: now)
+        for i in 0..<500 {
+            app.printOutcome(.printStarted, route: .local, jobKey: "start-\(i)", startedAt: now)
+            app.printOutcome(.printFailed, route: .local, jobKey: "fail-\(i)", startedAt: now, reason: .printPreflightFailed)
+        }
+        app.printOutcome(.printFailed, route: .local, jobKey: "extra", startedAt: now, reason: .printTransferFailed)
+        app.recoverPrintStart(jobKey: "pending", startedAt: now)
+        XCTAssertNotNil(app.issue)
+        // Fill the remaining fingerprint slots. Existing jobs can still
+        // progress, and overflow cannot evict the oldest job or bypass dedup.
+        for i in 0..<23 { app.printMilestone(.printAttempt, jobKey: "attempt-\(i)", startedAt: now) }
+        for _ in 0..<2 {
+            app.printMilestone(.printAttempt, jobKey: "overflow", startedAt: now)
+            app.record(.sliceAttempt, startedAt: now, key: "overflow")
+            app.printMilestone(.printUploaded, jobKey: "attempt-0", startedAt: now)
+            app.printOutcome(.printUnconfirmed, route: .relay, jobKey: "pending", startedAt: now)
+        }
+        await app.flush()
+        let sent = await sink.reports
+        let report = try JSONDecoder().decode(StudioUsageSharing.Snapshot.self, from: XCTUnwrap(sent.first))
+        XCTAssertEqual(report.counts, ["printStarted": 500, "printFailed": 500, "printPreflightFailed": 500,
+                                      "printUnconfirmed": 1, "printAttempt": 23, "printUploaded": 1])
+        XCTAssertEqual(report.routes, ["local": 500])
+    }
+
     func testIndependentConsentRetryDedupeRevocationAndRotation() async throws {
         let dir = temporary()
         defer { try? FileManager.default.removeItem(at: dir) }

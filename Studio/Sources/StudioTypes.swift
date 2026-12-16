@@ -41,6 +41,7 @@ struct SlicePreview: Sendable {
     let extrusionTools: [Int]
     let extrusionRoles: [Int]
     let firstGcodeLines: [Int: Int]
+    let moveInfo: StudioPreviewMoveInfo?
 
     // Resident-only projections are optional: a disk preview never pretends
     // that an empty array is its complete geometry.
@@ -60,6 +61,7 @@ struct SlicePreview: Sendable {
         return preparedDraw?.printedBounds
     }
     init(stream: StudioPreviewStreamSource) {
+        moveInfo = stream.index.moveInfo
         storage = .chunks(stream); layerHeights = stream.index.layerHeights; sampled = false
         detailArchive = stream.artifact.sourceArchive; detailRevision = stream.index.revision
         ranges = Dictionary(uniqueKeysWithValues: stream.index.metadata.ranges.compactMap {
@@ -74,11 +76,12 @@ struct SlicePreview: Sendable {
         self.init(layerHeights: layerHeights, segments: StudioPreviewRows(segments), sampled: sampled,
                   markers: StudioPreviewRows(markers), detailArchive: detailArchive, detailRevision: detailRevision, rangesOverride: rangesOverride)
     }
-    init(layerHeights: [Double], segments: StudioPreviewRows, sampled: Bool, markers: StudioPreviewRows = StudioPreviewRows([]), detailArchive: URL? = nil, detailRevision: UInt64? = nil, rangesOverride: [StudioPreviewColorMode: ClosedRange<Float>]? = nil) {
+    init(layerHeights: [Double], segments: StudioPreviewRows, sampled: Bool, markers: StudioPreviewRows = StudioPreviewRows([]), detailArchive: URL? = nil, detailRevision: UInt64? = nil, rangesOverride: [StudioPreviewColorMode: ClosedRange<Float>]? = nil, moveInfo: StudioPreviewMoveInfo? = nil) {
+        self.moveInfo = moveInfo
         self.layerHeights = layerHeights; self.sampled = sampled
         self.detailArchive = detailArchive; self.detailRevision = detailRevision
         let draw = StudioPreparedPreviewDraw.prepare(segments: segments, markers: markers,
-            metadataMode: rangesOverride == nil ? .complete : .exceptRanges)
+            metadataMode: rangesOverride == nil ? .complete : .exceptRanges, moveInfo: moveInfo)
         storage = .resident(Resident(segments: segments, markers: markers, draw: Task.isCancelled ? nil : draw))
         ranges = rangesOverride ?? draw?.previewMetadata?.ranges ?? [:]
         optionTypes = draw?.previewMetadata?.optionTypes ?? []; extrusionTools = draw?.previewMetadata?.extrusionTools ?? []
@@ -154,6 +157,9 @@ struct StudioCompletedRouting {
     let materials: [Material]
     /// Exact processor sequence, independent of display sampling and path order.
     let filamentSequence: [Int]?
+    /// Actual inter-material changes on a shared logical nozzle only.
+    let peakFlushMM3: Double?
+    let flushReview: StudioFlushReview?
     init(_ value: [String: Any]) throws {
         guard let mode = (value["mode"] as? String).flatMap(StudioFilamentMappingMode.init(rawValue:)),
               let rows = value["completed"] as? [[String: Any]], !rows.isEmpty,
@@ -161,6 +167,19 @@ struct StudioCompletedRouting {
             throw StudioProblem.message("The slice came back without its nozzle choices. Slice again.")
         }
         self.mode = mode; dynamic = value["dynamic"] as? Bool ?? false
+        if let raw = value["peak_flush_mm3"], !(raw is NSNull) {
+            guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite, number.doubleValue >= 0 else {
+                throw StudioProblem.message("The slice has an invalid flushing volume. Slice again.")
+            }
+            peakFlushMM3 = number.doubleValue
+        } else { peakFlushMM3 = nil }
+        if let raw = value["flush_review"], !(raw is NSNull) {
+            guard let fields = raw as? [String: Any], let review = StudioFlushReview(fields) else {
+                throw StudioProblem.message("The slice has incomplete flushing settings. Slice again.")
+            }
+            flushReview = review
+        } else { flushReview = nil }
         manualVerified = value["manual_assignments_verified"] as? Bool ?? false
         differsFromSeeds = value["differs_from_authoring_seeds"] as? Bool ?? false
         if let rawSequence = value["filament_sequence"] {

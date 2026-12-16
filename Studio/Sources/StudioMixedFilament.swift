@@ -239,13 +239,40 @@ struct StudioMixedFilamentSheet: View {
     let request: StudioMixedFilamentRequest
     let close: () -> Void
     @State private var mix: StudioMixedFilament
-    @State private var blended: String?
+    // The engine can finish a previous slider or palette request after a
+    // newer one. Show and save only the color derived from the current inputs.
+    private struct BlendInput: Equatable {
+        let recipe: StudioMixedFilament
+        let palette: [String]
+    }
+    private var blendInput: BlendInput { .init(recipe: mix, palette: colors) }
+    @State private var previewResult: (input: BlendInput, hex: String)?
+    private var blended: String? {
+        guard let previewResult, previewResult.input == blendInput else { return nil }
+        return previewResult.hex
+    }
     @State private var saving = false
     @State private var failure: String?
     /// Desktop's "Color Matching": pick one of the project's colors and the closest mix of the others is found.
     @State private var matching = false
     @State private var target: Int?
-    @State private var matched: StudioModel.ColorMatch?
+    struct MatchInput: Equatable {
+        let target: Int
+        let palette: [String]
+        let materials: [String]
+        let virtualSlots: Set<Int>
+        let nozzleSizes: [String]
+    }
+    private var matchInput: MatchInput? {
+        guard matching, let target else { return nil }
+        return MatchInput(target: target, palette: colors, materials: types, virtualSlots: mixedSlots,
+                          nozzleSizes: model.selection.severalSizes ? model.selection.alignedNozzleSizes : [])
+    }
+    @State private var matchResult: (input: MatchInput, value: StudioModel.ColorMatch)?
+    private var matched: StudioModel.ColorMatch? {
+        guard let matchResult, matchResult.input == matchInput else { return nil }
+        return matchResult.value
+    }
     @State private var searching = false
     @State private var replaceOnModel = false
 
@@ -333,13 +360,13 @@ struct StudioMixedFilamentSheet: View {
                 Button("OK", role: .cancel) {}
             } message: { Text(failure ?? "") }
         }
-        .task(id: mix) { await refreshColor() }
+        .task(id: blendInput) { await refreshColor() }
         .onChange(of: matching) { _, on in
             guard on, target == nil else { return }
             // The last listed color: most often the one there is no spool for.
             target = physical.last
         }
-        .task(id: matching ? target : nil) { await runMatch() }
+        .task(id: matchInput) { await runMatch() }
         .onChange(of: mix.components) { _, components in
             if components.count != 2 && mix.gradient { mix.gradient = false }
         }
@@ -347,29 +374,7 @@ struct StudioMixedFilamentSheet: View {
 
     @ViewBuilder private var matchSection: some View {
         Section {
-            Menu {
-                ForEach(physical, id: \.self) { candidate in
-                    Button {
-                        target = candidate
-                    } label: {
-                        Text("Filament \(candidate) · " + name(of: candidate))
-                        if candidate == target { Image(systemName: "checkmark") }
-                    }
-                }
-            } label: {
-                HStack(spacing: StudioSpace.x8) {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(target.map { color(of: $0) } ?? StudioColor.raised)
-                        .frame(width: 24, height: 24)
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(StudioColor.panelBorder, lineWidth: 1))
-                    Text(target.map { "Filament \($0) · " + name(of: $0) } ?? "Choose a color").foregroundStyle(StudioColor.textPrimary).lineLimit(1)
-                    Spacer(minLength: StudioSpace.x8)
-                    if searching { ProgressView().controlSize(.small) }
-                    StudioSymbol("chevron.up.chevron.down", size: 11, color: StudioColor.textTertiary)
-                }
-                .frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Color to match").accessibilityValue(target.map { "Filament \($0), " + name(of: $0) } ?? "None")
-            .accessibilityIdentifier("mix.match.target")
+            filamentPicker()
             if let target, matched != nil {
                 Toggle("Print filament \(target)'s parts with this mix", isOn: $replaceOnModel)
                     .accessibilityIdentifier("mix.match.replace")
@@ -384,10 +389,16 @@ struct StudioMixedFilamentSheet: View {
     }
 
     private func runMatch() async {
-        guard matching, let target else { return }
-        searching = true; defer { searching = false }
-        matched = await model.colorMatch(target: target)
-        guard let matched else { return }
+        guard !Task.isCancelled else { return }
+        matchResult = nil
+        searching = false
+        guard let input = matchInput else { return }
+        searching = true
+        let result = await model.colorMatch(target: input.target)
+        guard !Task.isCancelled, matchInput == input else { return }
+        searching = false
+        guard let matched = result else { return }
+        matchResult = (input, matched)
         mix.gradient = false
         mix.components = matched.components
         mix.shares = matched.shares
@@ -435,9 +446,14 @@ struct StudioMixedFilamentSheet: View {
         colors.indices.contains(filament - 1) ? (Self.color(colors[filament - 1]) ?? StudioColor.raised) : StudioColor.raised
     }
 
+    /// The mixing sheet displays the opaque RGB channels, including for RGBA project colors.
+    private static func displayHex(_ hex: String) -> String? {
+        let expanded = hex.hasPrefix("#") && hex.count == 4 ? hex.dropFirst().map { "\($0)\($0)" }.joined() : hex
+        return StudioPrinterSync.normalizedColor(expanded).map { String($0.prefix(7)) }
+    }
+
     static func color(_ hex: String) -> Color? {
-        guard let normalized = StudioPrinterSync.normalizedColor(hex), let value = UInt32(normalized.dropFirst().prefix(6), radix: 16) else { return nil }
-        return Color(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
+        displayHex(hex).flatMap { StudioMaterialColors.Value(hex: $0)?.color }
     }
 
     private func name(of filament: Int) -> String {
@@ -446,32 +462,56 @@ struct StudioMixedFilamentSheet: View {
         return model.catalog.filaments.first { $0.name == preset }?.displayName ?? preset
     }
 
+    /// A nil component picks the match target, which may be any physical filament.
+    private func filamentPicker(component index: Int? = nil) -> some View {
+        let selected = index.map { mix.components[$0] } ?? target
+        let identifier = index.map { "mix.component.\($0 + 1)" } ?? "mix.match.target"
+        let title = index.map { "Filament \($0 + 1) of the mix" } ?? "Color to match"
+        let palette = colors
+        var actions: [String: () -> Void] = [:]
+        let entries = physical.map { candidate -> StudioNativeMenuButton.Entry in
+            let id = "\(identifier).filament.\(candidate)"
+            let hex = palette.indices.contains(candidate - 1) ? Self.displayHex(palette[candidate - 1]) : nil
+            actions[id] = {
+                if let index {
+                    guard mix.components.indices.contains(index) else { return }
+                    mix.components[index] = candidate
+                } else {
+                    if target != candidate {
+                        replaceOnModel = false
+                        target = candidate
+                    }
+                }
+            }
+            return .action(.init(id: id, title: "Filament \(candidate) · " + name(of: candidate),
+                                 selected: candidate == selected,
+                                 enabled: index == nil || candidate == selected || !mix.components.contains(candidate),
+                                 swatchHex: hex ?? "#808080"))
+        }
+        return StudioNativeMenuLabel(entries: entries, actions: actions, title: title,
+                                     value: selected.map { "Filament \($0), " + name(of: $0) } ?? "None",
+                                     identifier: identifier) {
+            HStack(spacing: StudioSpace.x8) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(selected.map { color(of: $0) } ?? StudioColor.raised)
+                    .frame(width: 24, height: 24)
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(StudioColor.panelBorder, lineWidth: 1))
+                Text(selected.map { "Filament \($0) · " + name(of: $0) } ?? "Choose a color")
+                    .foregroundStyle(StudioColor.textPrimary).lineLimit(1)
+                if index == nil {
+                    Spacer(minLength: StudioSpace.x8)
+                    if searching { ProgressView().controlSize(.small) }
+                }
+                StudioSymbol("chevron.up.chevron.down", size: 11, color: StudioColor.textTertiary)
+            }
+            .frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
+        }
+    }
+
     @ViewBuilder private func component(_ index: Int) -> some View {
         let filament = mix.components[index]
         VStack(alignment: .leading, spacing: StudioSpace.x8) {
             HStack(spacing: StudioSpace.x12) {
-                Menu {
-                    ForEach(physical, id: \.self) { candidate in
-                        Button {
-                            mix.components[index] = candidate
-                        } label: {
-                            Text("Filament \(candidate) · " + name(of: candidate))
-                            if candidate == filament { Image(systemName: "checkmark") }
-                        }
-                        .disabled(candidate != filament && mix.components.contains(candidate))
-                    }
-                } label: {
-                    HStack(spacing: StudioSpace.x8) {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(color(of: filament))
-                            .frame(width: 24, height: 24)
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(StudioColor.panelBorder, lineWidth: 1))
-                        Text("Filament \(filament) · " + name(of: filament)).foregroundStyle(StudioColor.textPrimary).lineLimit(1)
-                        StudioSymbol("chevron.up.chevron.down", size: 11, color: StudioColor.textTertiary)
-                    }
-                    .frame(minHeight: StudioSize.minimumTarget).contentShape(Rectangle())
-                }
-                .accessibilityLabel("Filament \(index + 1) of the mix").accessibilityValue("Filament \(filament), " + name(of: filament))
-                .accessibilityIdentifier("mix.component.\(index + 1)")
+                filamentPicker(component: index)
                 Spacer(minLength: StudioSpace.x8)
                 if !mix.gradient {
                     Text("\(mix.shares.indices.contains(index) ? mix.shares[index] : 0)%").monospacedDigit()
@@ -514,19 +554,26 @@ struct StudioMixedFilamentSheet: View {
     }
 
     private func refreshColor() async {
-        guard issue == nil else { blended = nil; return }
-        let hex = mix.components.compactMap { colors.indices.contains($0 - 1) ? colors[$0 - 1] : nil }
-        guard hex.count == mix.components.count else { blended = nil; return }
-        blended = await model.blendedColor(hex, shares: mix.shares)
+        guard !Task.isCancelled else { return }
+        let input = blendInput
+        previewResult = nil
+        guard issue == nil else { return }
+        let hex = input.recipe.components.compactMap { input.palette.indices.contains($0 - 1) ? input.palette[$0 - 1] : nil }
+        guard hex.count == input.recipe.components.count,
+              let result = await model.blendedColor(hex, shares: input.recipe.shares),
+              !Task.isCancelled, input == blendInput else { return }
+        previewResult = (input, result)
     }
 
     private func save() {
-        guard issue == nil, let blended, !saving else { return }
+        guard issue == nil, let blended, !saving, !matching || (matched != nil && !searching) else { return }
+        let recipe = mix
+        let replacing = matching && replaceOnModel ? target : nil
         saving = true
         Task {
             defer { saving = false }
-            if await model.saveMixedFilament(mix, color: blended, at: request.slot,
-                                             replacing: matching && replaceOnModel ? target : nil) { close() }
+            if await model.saveMixedFilament(recipe, color: blended, at: request.slot,
+                                             replacing: replacing) { close() }
             else { failure = model.error ?? "Try again." }
         }
     }

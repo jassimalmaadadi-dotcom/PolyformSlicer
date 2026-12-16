@@ -29,7 +29,7 @@ extension View {
 enum StudioPreviewScheme: String, CaseIterable, Identifiable {
     case summary = "Summary", lineType = "Line Type", layerHeight = "Layer Height", lineWidth = "Line Width", speed = "Speed"
     case fanSpeed = "Fan Speed", auxFanSpeed = "AUX Fan Speed", temperature = "Temperature", flow = "Flow", filament = "Filament"
-    case layerTime = "Layer Time"
+    case layerTime = "Layer Time", object = "Object"
     static func defaultForUsedTools(_ tools: [Int]) -> StudioPreviewScheme {
         Set(tools.filter { $0 >= 0 }).count > 1 ? .filament : .lineType
     }
@@ -38,6 +38,7 @@ enum StudioPreviewScheme: String, CaseIterable, Identifiable {
         switch self {
         case .summary, .filament: return .material
         case .lineType: return .feature
+        case .object: return .object
         case .layerHeight: return .height
         case .lineWidth: return .width
         case .speed: return .speed
@@ -53,6 +54,7 @@ enum StudioPreviewScheme: String, CaseIterable, Identifiable {
         switch self {
         case .summary: return "Summary"
         case .lineType: return "Line type"
+        case .object: return "Object"
         case .layerHeight: return "Layer height"
         case .lineWidth: return "Line width"
         case .speed: return "Speed"
@@ -95,7 +97,7 @@ enum StudioPreviewScheme: String, CaseIterable, Identifiable {
         func column(_ index: Int) -> Double? { index < row.count ? row[index] : nil }
         let value: String?
         switch self {
-        case .summary, .lineType, .filament: value = nil
+        case .summary, .lineType, .filament, .object: value = nil
         case .layerHeight: value = extrusion ? "Height \(number(row[11], 2))" : nil
         case .lineWidth: value = extrusion ? "Width \(number(row[10], 2))" : nil
         case .speed: value = column(12).map { "Speed \(number($0, 0))" }
@@ -114,7 +116,10 @@ enum StudioPreviewScheme: String, CaseIterable, Identifiable {
     static func available(in preview: SlicePreview?, printerModel: String?) -> [StudioPreviewScheme] {
         let sideFan = !["Bambu Lab P1P", "Bambu Lab A1", "Bambu Lab A1 mini"].contains(printerModel ?? "")
         let carried = preview?.ranges[.auxFan] != nil
-        return allCases.filter { $0 != .auxFanSpeed || (sideFan && carried) }
+        return allCases.filter {
+            if $0 == .object { return (preview?.moveInfo?.labels.count ?? 0) > 1 }
+            return $0 != .auxFanSpeed || (sideFan && carried)
+        }
     }
 }
 
@@ -747,7 +752,8 @@ struct StudioPreviewOverlay: View {
         return StudioPreviewViewportReader(selection: layerSelection, state: stateStore) { AnyView(
         VStack(spacing: StudioSpace.x8) {
             if preview != nil, store.state.moveFraction != nil, let move = store.state.currentMoveData {
-                StudioToolPosition(text: scheme.toolPosition(move.row))
+                StudioToolPosition(text: scheme.toolPosition(move.row),
+                                   tool: StudioPreviewMoveInfo.toolLabel(move.row, info: preview?.moveInfo))
             }
             if model.plateLayout.count > 1 {
                 StudioPlatePreviewBar(model: model)
@@ -782,7 +788,7 @@ struct StudioPreviewOverlay: View {
                             left: showsResults ? width + Self.edge + Self.gap : Self.edge,
                             // Keep room for the position row even while the whole layer
                             // is shown; stepping moves must not change the camera fit.
-                            bottom: max(Self.bottomReserve + (model.plateLayout.count > 1 ? 60 : 0) + 52,
+                            bottom: max(Self.bottomReserve + (model.plateLayout.count > 1 ? 60 : 0) + 64,
                                         warningFrame.isNull ? 0 : size.height - warningFrame.minY + Self.gap),
                             right: Self.edge + Self.sliderColumn + Self.gap)
     }
@@ -1082,6 +1088,10 @@ struct StudioPreviewLegend: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if scheme == .object, let info = visiblePreview?.moveInfo {
+                objectRows(info)
+                divider
+            }
             if let title = scheme.rangeTitle {
                 rangeRows(title: title)
                 divider
@@ -1334,6 +1344,27 @@ struct StudioPreviewLegend: View {
             .accessibilityHidden(true)
     }
 
+    private func objectRows(_ info: StudioPreviewMoveInfo) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(info.labels, id: \.self) { label in
+                objectRow(info, label: label)
+            }
+            objectRow(info, label: nil)
+        }
+        .padding(.horizontal, StudioSpace.x12)
+        .padding(.vertical, StudioSpace.x8)
+    }
+
+    private func objectRow(_ info: StudioPreviewMoveInfo, label: Int?) -> some View {
+        let color = info.rgb(label: label)
+        return HStack(spacing: StudioSpace.x12) {
+            swatch(Color(red: Double(color.x), green: Double(color.y), blue: Double(color.z)), size: 16)
+            Text(label.map { "Object ID \($0)" } ?? "Unlabelled paths")
+                .studioFont(.rowLabel).foregroundStyle(StudioColor.textPrimary)
+        }
+        .frame(minHeight: rowHeight)
+    }
+
     // MARK: Filaments
 
     private struct ToolRow: Identifiable {
@@ -1343,6 +1374,12 @@ struct StudioPreviewLegend: View {
         let usage: String
         let value: StudioMaterialColors.Value
         var id: Int { number }
+    }
+
+    private func extrusionTime(_ slot: Int) -> String? {
+        guard let row = visiblePreview?.moveInfo?.filament(slot) else { return nil }
+        let seconds = activeMode == .silent ? row.silent_extrusion_s : row.extrusion_s
+        return StudioSliceStatistics.extrusionTimeText(seconds)
     }
 
     private var toolRows: [ToolRow] {
@@ -1360,16 +1397,18 @@ struct StudioPreviewLegend: View {
     private func filamentRows(toggles: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(toolRows) { row in
+                let time = extrusionTime(row.slot)
+                let details = [row.usage, time ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
                 Group {
                     if toggles {
                         let hidden = state.hiddenTools.contains(row.slot)
                         Button { state.toggleTool(row.slot) } label: {
                             legendRowFace(swatch: filamentMark(row)
                                               .opacity(hidden ? 0.25 : 1),
-                                          name: row.name, time: row.usage, percent: "", hidden: hidden, multilineDetails: true)
+                                          name: row.name, time: details, percent: "", hidden: hidden, multilineDetails: true)
                         }
                         .buttonStyle(StudioPressStyle(fill: .clear, radius: 0))
-                        .accessibilityLabel("Filament \(row.number), \(row.name)" + (row.usage.isEmpty ? "" : ", \(row.usage)"))
+                        .accessibilityLabel("Filament \(row.number), \(row.name)" + (details.isEmpty ? "" : ", " + details))
                         .accessibilityValue(hidden ? "hidden" : "shown")
                         .accessibilityHint(hidden ? "Shows this filament's lines" : "Hides this filament's lines")
                         .accessibilityIdentifier("preview.legend.tool.\(row.number)")
@@ -1379,6 +1418,9 @@ struct StudioPreviewLegend: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.name).studioFont(.rowLabel).foregroundStyle(StudioColor.textPrimary)
                                     .lineLimit(stacked ? nil : 1)
+                                if let time {
+                                    Text(time).studioFont(.footnote).monospacedDigit().foregroundStyle(StudioColor.textSecondary)
+                                }
                                 if stacked && !row.usage.isEmpty {
                                     Text(row.usage).studioFont(.footnote).foregroundStyle(StudioColor.textSecondary)
                                 }
@@ -1393,7 +1435,7 @@ struct StudioPreviewLegend: View {
                         .frame(minHeight: rowHeight)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Filament \(row.number), \(row.name)")
-                        .accessibilityValue(row.usage)
+                        .accessibilityValue(details)
                     }
                 }
                 .accessibilityIdentifier("stats.filament.\(row.number)")
@@ -2591,11 +2633,15 @@ struct StudioGcodeWindow: View {
 /// Desktop's tool position box over the move slider.
 struct StudioToolPosition: View {
     let text: (position: String, value: String?)
+    let tool: String
 
     var body: some View {
-        HStack(spacing: StudioSpace.x16) {
-            Text(text.position)
-            if let value = text.value { Text(value).foregroundStyle(StudioColor.textSecondary) }
+        VStack(spacing: 2) {
+            Text(tool)
+            HStack(spacing: StudioSpace.x8) {
+                Text(text.position)
+                if let value = text.value { Text(value).foregroundStyle(StudioColor.textSecondary) }
+            }
         }
         .studioFont(.footnote, monospacedDigits: true)
         .foregroundStyle(StudioColor.textValue)
@@ -2605,7 +2651,7 @@ struct StudioToolPosition: View {
         .frame(minHeight: StudioSize.minimumTarget)
         .studioChrome()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Tool position, " + text.position + (text.value.map { ", " + $0 } ?? ""))
+        .accessibilityLabel("Tool position, " + tool + ", " + text.position + (text.value.map { ", " + $0 } ?? ""))
         .accessibilityIdentifier("preview.toolPosition")
     }
 }

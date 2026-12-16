@@ -20,7 +20,7 @@
     "resources/profiles/BBL/machine/Bambu Lab X2D.json": "e46099883cffab3adb4d221da380d3ae2da070ffbf18efd9dea67e5a9db68b38",
     "resources/printers/N6.json": "e76bbb45fd0546b8366daad568b865a674613f355bfde04f8bce09bc17368555"
   },
-  "settings_schema_sha256": "6a00c38a16da910445c222306b0a6aa21e7d7e4840a65a81f40e0c644c8669b6",
+  "settings_schema_sha256": "4126c0b0cf3ff8612dc441ff58ed1ed5fa93f1577f4a271bb9135c65a3f16478",
   "language": "English source labels; translated desktop strings are not captured",
   "extruder_titles_by_printer_model": {
     "Bambu Lab H2C": [
@@ -393,6 +393,29 @@
               "conditions": [],
               "conditions_status": "runtime_not_evaluated",
               "fallback": false
+            },
+            {
+              "id": "process.quality.seam_embedded_headroom",
+              "label": "Embedded seam headroom",
+              "options": [
+                {
+                  "key": "seam_embedded_headroom",
+                  "index": null,
+                  "label": "",
+                  "unit": "mm",
+                  "mode": "advanced",
+                  "label_source": "schema.label",
+                  "unit_source": "schema.unit"
+                }
+              ],
+              "mode": "advanced",
+              "subline": false,
+              "kind": "option",
+              "source_line": 3125,
+              "conditions": [],
+              "conditions_status": "runtime_not_evaluated",
+              "fallback": false,
+              "source_commit": "7aff212e8ab491fb29065973e65de5e5fe0918b8"
             },
             {
               "id": "process.quality.seam_gap",
@@ -2022,6 +2045,29 @@
               "conditions_status": "runtime_not_evaluated",
               "fallback": false,
               "multi_nozzle_auto": true
+            },
+            {
+              "id": "process.strength.cross_part_color_penetration",
+              "label": "Cross-part color penetration",
+              "options": [
+                {
+                  "key": "cross_part_color_penetration",
+                  "index": null,
+                  "label": "",
+                  "unit": "",
+                  "mode": "advanced",
+                  "label_source": "schema.label",
+                  "unit_source": "schema.unit"
+                }
+              ],
+              "mode": "advanced",
+              "subline": false,
+              "kind": "option",
+              "source_line": 3211,
+              "conditions": [],
+              "conditions_status": "runtime_not_evaluated",
+              "fallback": false,
+              "source_commit": "7aff212e8ab491fb29065973e65de5e5fe0918b8"
             },
             {
               "id": "process.strength.infill_instead_top_bottom_surfaces",
@@ -16572,6 +16618,20 @@
       "fallback_reason": null
     },
     {
+      "key": "cross_part_color_penetration",
+      "desktop_placements": [
+        {
+          "scope": "process",
+          "page": "process.strength",
+          "group": "process.strength.top-bottom-shells",
+          "row": "process.strength.cross_part_color_penetration"
+        }
+      ],
+      "fallback_scopes": [],
+      "status": "desktop",
+      "fallback_reason": null
+    },
+    {
       "key": "curr_bed_type",
       "desktop_placements": [],
       "fallback_scopes": [
@@ -22120,6 +22180,20 @@
       "fallback_reason": null
     },
     {
+      "key": "seam_embedded_headroom",
+      "desktop_placements": [
+        {
+          "scope": "process",
+          "page": "process.quality",
+          "group": "process.quality.seam",
+          "row": "process.quality.seam_embedded_headroom"
+        }
+      ],
+      "fallback_scopes": [],
+      "status": "desktop",
+      "fallback_reason": null
+    },
+    {
       "key": "seam_gap",
       "desktop_placements": [
         {
@@ -24201,10 +24275,10 @@
     }
   ],
   "summary": {
-    "schema_keys": 657,
-    "desktop_keys": 494,
+    "schema_keys": 659,
+    "desktop_keys": 496,
     "fallback_only_keys": 163,
-    "rows": 636,
+    "rows": 638,
     "desktop_pages": 16
   },
   "source_methods": {

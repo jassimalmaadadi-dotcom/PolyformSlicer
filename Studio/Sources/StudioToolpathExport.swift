@@ -14,7 +14,7 @@ struct StudioToolpathExportRequest: Equatable {
     var lastLine: Int
     var hiddenRoles: [Int]
     var hiddenTools: [Int]
-    /// "material", "feature" or "range".
+    /// "material", "feature", "object" or "range".
     var mode: String
     /// A range scheme's value (engine names), nil otherwise.
     var value: String?
@@ -22,10 +22,12 @@ struct StudioToolpathExportRequest: Equatable {
     /// RGB 0–1. Filament: one per slot then the unknown-slot colour; line
     /// type: by role; a range: desktop's ten range colours, lowest first.
     var palette: [[Double]]
+    var objectLabels: [Int] = []
 
     var options: [String: Any] {
         var color: [String: Any] = ["mode": mode, "palette": palette, "range": range]
         if let value { color["value"] = value }
+        if mode == "object" { color["object_labels"] = objectLabels }
         return ["first_layer": firstLayer, "last_layer": lastLayer, "last_line": lastLine,
                 "hidden_roles": hiddenRoles, "hidden_tools": hiddenTools, "color": color]
     }
@@ -33,7 +35,7 @@ struct StudioToolpathExportRequest: Equatable {
     /// The engine's name for a range scheme's value.
     static func valueName(_ mode: StudioPreviewColorMode) -> String? {
         switch mode {
-        case .material, .feature: return nil
+        case .material, .feature, .object: return nil
         case .height: return "height"
         case .width: return "width"
         case .speed: return "speed"
@@ -82,6 +84,15 @@ struct StudioToolpathExportRequest: Equatable {
         case .material:
             mode = "material"; value = nil; range = [0, 0]
             palette = (materialPalette.isEmpty ? [StudioMaterialColors.unavailable.renderRGBA] : materialPalette).map(rgb)
+        case .object:
+            mode = "object"; value = nil; range = [0, 0]
+            objectLabels = preview.moveInfo?.labels ?? []
+            if let info = preview.moveInfo {
+                let colors = objectLabels.map { info.rgb(label: $0) } + [info.rgb(label: nil)]
+                palette = colors.map { [Double($0.x), Double($0.y), Double($0.z)] }
+            } else {
+                palette = [rgb(StudioMaterialColors.unavailable.renderRGBA)]
+            }
         case .feature:
             mode = "feature"; value = nil; range = [0, 0]
             palette = StudioViewportPalette.featurePalette.map(rgb)

@@ -10,12 +10,28 @@ import XCTest
     var events: [StudioUsageSharing.Event] = []
     var routes: [StudioUsageSharing.Route] = []
     var keys: [String] = []
+    var milestones: [StudioUsageSharing.PrintMetric] = []
+    var reasons: [StudioUsageSharing.PrintMetric] = []
+    var recovered: [String] = []
+    func printMilestone(_ metric: StudioUsageSharing.PrintMetric, jobKey: String, startedAt: Date) {
+        milestones.append(metric)
+        capture?.printMilestone(metric, jobKey: jobKey, startedAt: startedAt)
+    }
+    func recoverPrintStart(jobKey: String, startedAt: Date) {
+        recovered.append(jobKey)
+        capture?.recoverPrintStart(jobKey: jobKey, startedAt: startedAt)
+    }
     func printOutcome(_ event: StudioUsageSharing.Event, route: StudioUsageSharing.Route, jobKey: String, startedAt: Date) {
+        printOutcome(event, route: route, jobKey: jobKey, startedAt: startedAt, reason: nil)
+    }
+    func printOutcome(_ event: StudioUsageSharing.Event, route: StudioUsageSharing.Route, jobKey: String,
+                      startedAt: Date, reason: StudioUsageSharing.PrintMetric?) {
+        if let reason { reasons.append(reason) }
         XCTAssertTrue(enabled)
         events.append(event)
         routes.append(route)
         keys.append(jobKey)
-        capture?.printOutcome(event, route: route, jobKey: jobKey, startedAt: startedAt)
+        capture?.printOutcome(event, route: route, jobKey: jobKey, startedAt: startedAt, reason: reason)
     }
 }
 
@@ -781,6 +797,38 @@ private final class LimitedPrintTransport: StudioLANTransport {
         XCTAssertEqual(printer.jobs.count, 1)
     }
 
+    func testExpiredLargeFlushReviewAfterHashingStopsBeforeDirectUpload() async throws {
+        let (root, package) = try makePackage()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let printer = StudioLANPrinter(storageRoot: root, testUpload: { _, _, _ in
+            XCTFail("An expired large-flush review reached the upload")
+            return "unexpected.gcode.3mf"
+        })
+        let transport = AuthorityGraceTransport()
+        let device = StudioDeviceStore(credentials: StudioPrinterMemoryCredentials(), endpoints: StudioPrinterMemoryEndpoint(),
+                                       makeTransport: { transport }, modelHistory: .fixture(session: UUID()))
+        defer { device.disconnect() }
+        XCTAssertTrue(device.connect(name: "Fixture", host: "192.168.1.10", serial: serial, accessCode: "fixture", remember: false))
+        transport.fullReport(model: "C12")
+        let deadline = Date().addingTimeInterval(3)
+        while device.phase != .connected && Date() < deadline { await Task.yield() }
+        await settleDeviceIdentityFixture(device)
+        let request = StudioLANPrinter.Request(package: package, taskName: "Fixture", plateIndex: 1,
+            amsMapping: [], amsMapping2: [], nozzleMapping: nil, useAMS: false,
+            bedLeveling: 0, flowCalibration: 0, nozzleOffsetCalibration: 0, timelapse: false,
+            printerSerialSHA256: StudioRemotePrintPolicy.printerSerialSHA256(serial), printerModel: "Bambu Lab P1S")
+        var checks = 0
+        try await printer.start(request, device: device, flushReviewBeforeUpload: {
+            checks += 1
+            return StudioFlushCapability.needsRefresh
+        })
+        XCTAssertEqual(checks, 1)
+        XCTAssertEqual(transport.commands, 0)
+        XCTAssertEqual(printer.jobs.count, 1)
+        XCTAssertEqual(printer.jobs.first?.state, .failed)
+        XCTAssertTrue(printer.jobs.first?.reason?.contains(StudioFlushCapability.needsRefresh) == true)
+    }
+
     func testExactProjectPrinterCanStartDirectlyWithoutHardwareQualification() async throws {
         let (root, package) = try makePackage()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -947,14 +995,15 @@ private final class LimitedPrintTransport: StudioLANTransport {
     }
 
     func testA1MiniProjectPairCanStartOnlyTheMatchingTaskOnDirect() async throws {
-        try await verifyA1Starts(["miniProjects", "miniOtherTask"], capture: nil)
+        try await verifyA1Starts(["miniProjects", "miniOtherTask", "rapidResume"], capture: nil)
     }
 
     private func verifyA1Starts(_ scenarios: [String], capture: StudioUsageSharing?) async throws {
         for scenario in scenarios {
             let versionOnly = scenario == "versionOnlyA1"
             let projectPair = scenario == "miniProjects" || scenario == "miniOtherTask"
-            let expectingPrint = scenario == "running" || versionOnly || scenario == "miniProjects"
+            let resumed = scenario == "rapidResume"
+            let expectingPrint = scenario == "running" || versionOnly || scenario == "miniProjects" || resumed
             let (root, package) = try makePackage()
             let transport = AuthorityGraceTransport()
             transport.acknowledges = true
@@ -966,6 +1015,9 @@ private final class LimitedPrintTransport: StudioLANTransport {
                 XCTAssertTrue(taskID.flatMap(Int32.init).map { $0 > 0 } == true)
                 XCTAssertEqual(fields["task_id"] as? String, taskID)
                 XCTAssertEqual(fields["project_id"] as? String, taskID)
+                if resumed {
+                    transport.fullReport(state: "PAUSE", file: "a1-mini-start.gcode.3mf", model: "N1", subtaskID: taskID)
+                }
                 if scenario == "preparedThenDifferent" {
                     transport.fullReport(state: "PREPARE", file: "a1-mini-start.gcode.3mf", model: "N1", subtaskID: taskID)
                 }
@@ -1007,8 +1059,10 @@ private final class LimitedPrintTransport: StudioLANTransport {
             try await printer.start(request, device: device)
             if expectingPrint {
                 let runningBy = Date().addingTimeInterval(4)
-                while printer.jobs.last?.state != .printing && Date() < runningBy { await Task.yield() }
-                XCTAssertEqual(printer.jobs.last?.state, .printing)
+                let expected: StudioLANPrintJob.State = resumed ? .attention : .printing
+                while printer.jobs.last?.state != expected && Date() < runningBy { await Task.yield() }
+                XCTAssertEqual(usage.milestones, [.printAttempt, .printUploaded, .printAccepted])
+                XCTAssertEqual(printer.jobs.last?.state, expected)
                 XCTAssertEqual(printer.jobs.last?.commandAccepted, true)
             } else if scenario == "preparedThenDifferent" {
                 try await Task.sleep(for: .seconds(2.2))
@@ -1031,13 +1085,13 @@ private final class LimitedPrintTransport: StudioLANTransport {
     }
 
     func testDirectStartRequiresMatchingUnambiguousAcknowledgementAndNeverResends() async throws {
-        for scenario in ["accepted", "refusal", "malformedCode", "absent", "wrongSequence", "commandless"] {
+        for scenario in ["accepted", "resumed", "refusal", "malformedCode", "absent", "wrongSequence", "commandless"] {
             let (root, package) = try makePackage()
             let transport = AuthorityGraceTransport()
             transport.acknowledges = true
             transport.projectReply = { sequence in
                 switch scenario {
-                case "accepted": return ["command": "project_file", "sequence_id": sequence, "result": "success"]
+                case "accepted", "resumed": return ["command": "project_file", "sequence_id": sequence, "result": "success"]
                 case "refusal": return ["command": "project_file", "sequence_id": sequence, "result": "fail", "err_code": 175]
                 case "malformedCode": return ["command": "project_file", "sequence_id": sequence, "result": "success", "err_code": false]
                 case "wrongSequence": return ["command": "project_file", "sequence_id": "999", "result": "success"]
@@ -1068,6 +1122,24 @@ private final class LimitedPrintTransport: StudioLANTransport {
                 device.disconnect()
             }
             try await start.value
+            if scenario == "resumed" {
+                let id = try XCTUnwrap(printer.jobs.last?.id)
+                XCTAssertEqual(usage.milestones, [.printAttempt, .printUploaded, .printAccepted])
+                transport.fullReport(state: "PAUSE", file: "native-ack-fixture.gcode.3mf", model: "O1C2")
+                let limit = Date().addingTimeInterval(4)
+                while printer.watchingJob != nil && Date() < limit { await Task.yield() }
+                XCTAssertEqual(usage.events, [.printUnconfirmed])
+                XCTAssertEqual(usage.reasons, [.printPaused])
+                transport.fullReport(state: "RUNNING", file: "native-ack-fixture.gcode.3mf", model: "O1C2")
+                while usage.recovered.isEmpty && Date() < limit { await Task.yield() }
+                transport.fullReport(state: "RUNNING", file: "native-ack-fixture.gcode.3mf", model: "O1C2")
+                for _ in 0..<20 { await Task.yield() }
+                XCTAssertEqual(usage.recovered, [id.uuidString])
+                XCTAssertEqual(printer.latest?.state, .attention, "Analytics must not change the operational ledger")
+                XCTAssertEqual(transport.commands, 1)
+                continue
+            }
+            if scenario == "refusal" { XCTAssertEqual(usage.reasons, [.printCommandFailed]) }
             if scenario == "accepted" {
                 XCTAssertEqual(printer.jobs.last?.commandAccepted, true)
                 XCTAssertNotNil(printer.watchingJob)

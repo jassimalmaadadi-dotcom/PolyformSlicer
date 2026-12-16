@@ -336,8 +336,7 @@ extension StudioDeviceView {
 
     private var boardError: String? {
         guard device.statusIsFresh, let snapshot = device.snapshot else { return nil }
-        return StudioPrinterErrorPresentation(printError: snapshot.printError, dictionary: StudioHMSDictionary.forPrinter(
-            serial: device.endpoint?.serial, model: snapshot.printerModel, product: snapshot.productName))?.message
+        return StudioPrinterErrorPresentation(printError: snapshot.printError, dictionary: device.alertDictionary)?.message
     }
 
     /// One job on one printer, for the steps it was seen going through.

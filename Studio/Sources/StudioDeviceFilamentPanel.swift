@@ -812,7 +812,7 @@ struct StudioDeviceFilamentPanel: View {
         let name = present ? (StudioDeviceFilamentPresentation.slotCellName(tray, names: filamentNames) ?? StudioDevicePresentation.materialName(tray))
             : (look == .unset ? "Not set" : "Empty")
         let amount = present ? StudioDeviceFilamentPresentation.slotCompactRemaining(tray, spool: spool) : nil
-        let inUse = present && isCurrent && !feeding.isEmpty
+        let printing = present ? StudioDeviceFilamentPresentation.printingBadge(snapshot: snapshot, isCurrent: isCurrent, feeding: feeding) : nil
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(HStackLayout(alignment: .center, spacing: StudioSpace.x12))
             : AnyLayout(VStackLayout(spacing: 5))
@@ -823,7 +823,7 @@ struct StudioDeviceFilamentPanel: View {
             openSheet(.slot(slot))
         } label: {
             layout {
-                StudioPhoneMaterialSwatch(colors: colors, present: present, active: inUse)
+                StudioPhoneMaterialSwatch(colors: colors, present: present, active: printing != nil)
                     .frame(maxWidth: 78).frame(height: 35)
                     .accessibilityHidden(true)
                 VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .center, spacing: 5) {
@@ -831,6 +831,11 @@ struct StudioDeviceFilamentPanel: View {
                         .foregroundStyle(present ? StudioColor.textPrimary : StudioColor.textSecondary)
                     Text(amount.map { title + " · " + $0 } ?? title).studioPhoneFont(11.5, relativeTo: .caption2)
                         .monospacedDigit().foregroundStyle(StudioColor.textSecondary)
+                    if let printing {
+                        Text(printing).studioPhoneFont(11.5, relativeTo: .caption2, weight: .semibold)
+                            .foregroundStyle(StudioColor.accent)
+                            .accessibilityIdentifier("device.filaments.inUse")
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }

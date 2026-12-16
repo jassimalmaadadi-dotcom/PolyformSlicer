@@ -22,6 +22,7 @@
 #include "SliceStatistics.hpp"
 #include "PlateLayout.hpp"
 #include <libslic3r/QuadricEdgeCollapse.hpp>
+#include <libslic3r/FilamentMixer.hpp>
 #include <libslic3r/FlushVolCalc.hpp>
 #include "SliceArtifactTransaction.hpp"
 
@@ -758,6 +759,49 @@ json completed_routing(Print& print, const GCodeProcessorResult& processed,
             ++extrusion_moves;
         }
     if (!extrusion_moves) throw std::runtime_error("Completed routing has no verified extrusion moves");
+    // Match Print::wipe_tower's final config, per-side Fast multiplier and
+    // float arithmetic. Bind the effective table to this plate for H2C's
+    // physical hotend reassignment, which can change which pairs purge.
+    const auto& applied = print.config();
+    const auto count = applied.filament_colour.values.size();
+    const auto sides = applied.nozzle_diameter.values.size();
+    const auto& matrix = applied.flush_volumes_matrix.values;
+    const auto& multipliers = applied.prime_volume_mode == pvmFast ? applied.flush_multiplier_fast : applied.flush_multiplier;
+    std::vector<float> effective;
+    if (count > 0 && count <= 32 && sides > 0 && sides <= 2 && matrix.size() == count * count * sides &&
+        multipliers.size() == sides) {
+        effective.reserve(matrix.size());
+        for (std::size_t i = 0; i < matrix.size(); ++i) {
+            const float volume = float(matrix[i]) * float(multipliers.get_at(i / (count * count)));
+            if (!std::isfinite(volume) || volume < 0.f) { effective.clear(); break; }
+            effective.push_back(volume);
+        }
+    }
+    json flush_review = nullptr;
+    if (!effective.empty()) {
+        flush_review = {{"filaments", count}, {"sides", sides}, {"effective_mm3", effective}};
+        if (group->is_support_dynamic_nozzle_map())
+            flush_review["groups"] = processed.nozzle_change_sequence;
+    }
+    const auto peak_flush = [&]() -> json {
+        const auto& materials = processed.filament_change_sequence;
+        const auto& nozzles = processed.nozzle_change_sequence;
+        if (materials.size() != nozzles.size() || materials.empty() || effective.empty()) return nullptr;
+        float peak = 0.f;
+        std::map<unsigned int, unsigned int> last;
+        for (std::size_t i = 0; i < materials.size(); ++i) {
+            const auto material = materials[i], nozzle = nozzles[i];
+            if (material >= count || nozzle > unsigned(std::numeric_limits<int>::max())) return nullptr;
+            auto [entry, first] = last.emplace(nozzle, material);
+            if (first || entry->second == material) continue;
+            const auto route = group->get_nozzle_from_id(int(nozzle));
+            if (!route || route->extruder_id < 0 || std::size_t(route->extruder_id) >= sides) return nullptr;
+            const auto cell = (std::size_t(route->extruder_id) * count + entry->second) * count + material;
+            peak = std::max(peak, effective[cell]);
+            entry->second = material;
+        }
+        return peak;
+    }();
     json routes = json::array();
     bool differs = false;
     for (const auto& [material, nozzles] : actual) {
@@ -774,6 +818,7 @@ json completed_routing(Print& print, const GCodeProcessorResult& processed,
             {"working_filament_volume_map", working.option<ConfigOptionInts>("filament_volume_map")->values},
             {"completed", routes}, {"dynamic", group->is_support_dynamic_nozzle_map()},
             {"filament_sequence", processed.filament_change_sequence},
+            {"peak_flush_mm3", peak_flush}, {"flush_review", std::move(flush_review)},
             {"layer_count", group->get_layer_count()}, {"checked_layer_assignments", checked},
             {"checked_extrusion_moves", extrusion_moves}, {"manual_assignments_verified", manual},
             {"differs_from_authoring_seeds", differs}, {"variant_scope", expanded_variants ? "verified authored material variants" : "retained material variants; full automatic variant authoring not yet available"}};
@@ -1119,7 +1164,10 @@ RawProjectRows read_project_rows(const std::string& path) {
         if(settings||stat.m_uncomp_size>64*1024*1024)throw std::runtime_error("Project has duplicate or oversized settings entries");
         settings=std::string(std::size_t(stat.m_uncomp_size),'\0');if(!mz_zip_reader_extract_to_mem(&reader,i,settings->data(),settings->size(),0))throw std::runtime_error("Cannot read project settings");
     }
-    return settings?unique_project_rows(*settings):RawProjectRows{};
+    if (!settings) return {};
+    try { return unique_project_rows(*settings); }
+    catch (const json::exception&) { throw ImportSettingsError("The 3MF project settings contain invalid JSON."); }
+    catch (const std::runtime_error& error) { throw ImportSettingsError(error.what()); }
 }
 void preserve_project_metadata(const Document& document,const fs::path& path) {
     const auto opaque=document.provenance.value("opaque_project_rows",json::object());
@@ -1202,22 +1250,17 @@ std::optional<std::string> preflight_supported_speed_alias(RawProjectRows& rows,
 // Older Bambu archives store one prime volume for the project. The desktop
 // parser aliases that row to today's per-material option. Canonicalize its
 // single value before conformance or export can replace the authored volume.
-void migrate_legacy_prime_volume(RawProjectRows& rows, DynamicPrintConfig& config,
-                                 ConfigSubstitutionContext& substitutions) {
+std::vector<double> legacy_prime_volume(const RawProjectRows& rows, const ConfigDef& definitions) {
     const auto prime = rows.find("prime_volume"), wiping = rows.find("wiping_volume");
-    if (prime == rows.end() && wiping == rows.end()) return;
-    const char* target = "filament_prime_volume";
+    if (prime == rows.end() && wiping == rows.end()) return {};
     if (prime != rows.end() && wiping != rows.end())
-        throw std::runtime_error("Project contains conflicting legacy prime volume settings; previous project preserved.");
+        throw ImportSettingsError("Project contains conflicting legacy prime volume settings; previous project preserved.");
     const auto alias = prime != rows.end() ? prime : wiping;
-    const auto* materials = config.option<ConfigOptionStrings>("filament_type");
-    auto* values = config.option<ConfigOptionFloats>(target);
+    const char* target = "filament_prime_volume";
+    const auto* definition = definitions.get(target);
     const auto invalid = [] {
-        return std::runtime_error("Project contains an invalid saved prime volume; previous project preserved.");
+        return ImportSettingsError("Project contains an invalid saved prime volume; previous project preserved.");
     };
-    if (!materials || materials->size() == 0 ||
-        materials->size() > std::size_t(EnforcerBlockerType::ExtruderMax) || !values) throw invalid();
-
     // Old automatic saves could retain the alias alongside an edited modern
     // row. Use the modern row verbatim when both are present.
     const auto explicit_row = rows.find(target);
@@ -1229,7 +1272,8 @@ void migrate_legacy_prime_volume(RawProjectRows& rows, DynamicPrintConfig& confi
         double value;
         if (!(input >> value)) throw invalid();
         input >> std::ws;
-        if (!input.eof() || !std::isfinite(value) || value < 0 || parsed.size() >= materials->size()) throw invalid();
+        if (!input.eof() || !std::isfinite(value) || !definition || value < definition->min || value > definition->max ||
+            parsed.size() >= std::size_t(EnforcerBlockerType::ExtruderMax)) throw invalid();
         parsed.push_back(value);
     };
     if (authored.is_array()) {
@@ -1246,8 +1290,21 @@ void migrate_legacy_prime_volume(RawProjectRows& rows, DynamicPrintConfig& confi
             start = end + 1;
         }
     } else throw invalid();
-    if (parsed.size() == 1 && explicit_row == rows.end()) parsed.resize(materials->size(), parsed.front());
-    if (parsed.size() != materials->size()) throw invalid();
+    if (parsed.empty()) throw invalid();
+    return parsed;
+}
+
+void migrate_legacy_prime_volume(RawProjectRows& rows, DynamicPrintConfig& config,
+                                 ConfigSubstitutionContext& substitutions, std::vector<double> parsed) {
+    if (parsed.empty()) return;
+    const auto alias = rows.find(rows.count("prime_volume") ? "prime_volume" : "wiping_volume");
+    const auto* materials = config.option<ConfigOptionStrings>("filament_type");
+    auto* values = config.option<ConfigOptionFloats>("filament_prime_volume");
+    if (!materials || materials->size() == 0 || materials->size() > std::size_t(EnforcerBlockerType::ExtruderMax) || !values)
+        throw ImportSettingsError("Project contains an invalid saved prime volume; previous project preserved.");
+    if (parsed.size() == 1 && !rows.count("filament_prime_volume")) parsed.resize(materials->size(), parsed.front());
+    if (parsed.size() != materials->size())
+        throw ImportSettingsError("Project prime volumes do not match its filaments; previous project preserved.");
     values->values = std::move(parsed);
     auto& unknown = substitutions.unrecogized_keys;
     unknown.erase(std::remove(unknown.begin(), unknown.end(), alias->first), unknown.end());
@@ -1334,7 +1391,10 @@ void restore_singleton_filaments(Document& document) {
 std::unique_ptr<Document> read_project(const std::string& path) {
     auto producer_rows = read_project_rows(path);
     auto d = std::make_unique<Document>();
-    const auto alias_value = preflight_supported_speed_alias(producer_rows, *d->config.def());
+    auto prime_values = legacy_prime_volume(producer_rows, *d->config.def());
+    std::optional<std::string> alias_value;
+    try { alias_value = preflight_supported_speed_alias(producer_rows, *d->config.def()); }
+    catch (const std::runtime_error& error) { throw ImportSettingsError(error.what()); }
     // The upstream loader ignores object-valued config entries. Reject an
     // object under a known option (or alias) before it can become a default.
     for (const auto& [key, raw] : producer_rows) {
@@ -1344,7 +1404,7 @@ std::unique_ptr<Document> read_project(const std::string& path) {
         if (!known) for (const auto& entry : definitions->options) {
             if (std::find(entry.second.aliases.begin(), entry.second.aliases.end(), key) != entry.second.aliases.end()) { known = true; break; }
         }
-        if (known) throw std::runtime_error("Project setting "+key+" has an unsupported object value; previous project preserved");
+        if (known) throw ImportSettingsError("Project setting "+key+" has an unsupported object value; previous project preserved");
     }
     const auto package = inspect_package(path, true, &d->saved_ams_slots);
     const auto& derived = package.at("derived");
@@ -1374,7 +1434,7 @@ std::unique_ptr<Document> read_project(const std::string& path) {
         auto& unrecognized=substitutions.unrecogized_keys;
         unrecognized.erase(std::remove(unrecognized.begin(),unrecognized.end(),"perimeter_feed_rate"),unrecognized.end());
     }
-    migrate_legacy_prime_volume(producer_rows, d->config, substitutions);
+    migrate_legacy_prime_volume(producer_rows, d->config, substitutions, std::move(prime_values));
     // These widths were introduced for interlocking infill. Older profiles only
     // supplied the ordinary extrusion width. A new 0.4 mm default can invalidate
     // a thick-layer project before the unrelated feature is even used.
@@ -1386,7 +1446,7 @@ std::unique_ptr<Document> read_project(const std::string& path) {
                 d->config.set_key_value(key, new ConfigOptionFloat(width->value));
     }
     const bool nonopaque_known_changes = !substitutions.empty();
-    if (nonopaque_known_changes) throw std::runtime_error("This project contains a known setting this engine cannot preserve; the source and previous document were preserved");
+    if (nonopaque_known_changes) throw ImportSettingsError("This project contains a known setting this engine cannot preserve; the source and previous document were preserved");
     json unknown_settings = json::array();
     if (!substitutions.empty() || !substitutions.unrecogized_keys.empty()) {
         json& keys = unknown_settings;
@@ -1445,6 +1505,23 @@ std::unique_ptr<Document> read_project(const std::string& path) {
                 if (values && values->size() == 1) values->resize(saved_materials->size());
             }
         }
+    }
+    // Bambu's check_project_config checks variant coverage on the merged
+    // defaults, but the extruder count against the actual producer options.
+    // Preserve the explicit early single-extruder migration above.
+    if (complete.has("extruder_variant_list")) {
+        const auto* colours = complete.option<ConfigOptionStrings>("filament_colour");
+        const auto* self = complete.option<ConfigOptionInts>("filament_self_index");
+        const auto* variants = complete.option<ConfigOptionStrings>("filament_extruder_variant");
+        const auto count = colours ? colours->size() : 0;
+        const auto rows = variants ? variants->size() : 0;
+        if (rows < count || rows != (self ? self->size() : count))
+            throw ImportSettingsError("The project’s filament settings do not cover all of its colors.");
+    }
+    if (const auto* diameters = d->config.option<ConfigOptionFloatsNullable>("nozzle_diameter"); diameters && diameters->size() > 1) {
+        const auto* types = dynamic_cast<const ConfigOptionVectorBase*>(d->config.option("extruder_type"));
+        if (!types || types->size() != diameters->size())
+            throw ImportSettingsError("The project does not specify an extruder type for each nozzle.");
     }
     const auto expand_omitted_default = [&](const std::string& key, std::size_t expected) {
         if (expected <= 1 || producer_rows.count(key)) return;
@@ -1604,7 +1681,7 @@ std::unique_ptr<Document> read_project(const std::string& path) {
         if (key!="name" && key!="from" && key!="version" && !d->config.def()->get(key)) unrecognized.insert(key);
     for (const auto& key : unrecognized) {
         const auto found=producer_rows.find(key);
-        if (found==producer_rows.end()) throw std::runtime_error("Unrecognized producer setting has no exact global source row; import refused");
+        if (found==producer_rows.end()) throw ImportSettingsError("Unrecognized producer setting has no exact global source row; import refused");
         d->provenance["opaque_project_rows"][key]=found->second;
     }
     d->provenance["unrecognized_setting_keys"]=unrecognized;
@@ -2339,7 +2416,7 @@ Transform3d core_transform(const std::string& text,double unit=1) {
 }
 constexpr char core_3mf_namespace[] = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 
-XmlTree core_xml(const XmlTree& input,const std::string& tag,const std::string& prefix,double unit) {
+XmlTree core_xml(const XmlTree& input,const std::string& tag,const std::string& prefix,double unit, bool recovery = false) {
     static const std::map<std::string,std::set<std::string>> children={
         {"model",{"resources","build","metadata"}},{"resources",{"object","basematerials"}},{"object",{"mesh","components","metadata"}},
         {"basematerials",{"base"}},{"base",{}},
@@ -2361,6 +2438,10 @@ XmlTree core_xml(const XmlTree& input,const std::string& tag,const std::string& 
             continue;
         }
         if(!attributes.at(tag).count(attr.first)) {
+            if (attr.first.size() >= 5 && attr.first.compare(attr.first.size()-5, 5, ":path") == 0)
+                throw std::runtime_error("This 3MF contains an unresolved linked model reference.");
+            if (recovery && tag == "triangle" && (attr.first == "paint_color" || attr.first == "paint_seam" ||
+                attr.first == "paint_supports" || attr.first == "paint_fuzzy_skin")) continue;
             // Other apps (Shapr3D, CAD exporters) tag objects with production
             // UUIDs and triangles with material/colour references. Desktop
             // ignores both; the geometry stays exactly as the core spec says.
@@ -2387,7 +2468,7 @@ XmlTree core_xml(const XmlTree& input,const std::string& tag,const std::string& 
         if(node.first.rfind(prefix,0)!=0||node.first.substr(prefix.size()).find(':')!=std::string::npos)continue;
         const auto name=node.first.substr(prefix.size());
         if(!children.at(tag).count(name))throw std::runtime_error("This 3MF contains unsupported model data: "+name+". Export a plain mesh 3MF or STL.");
-        if(name!="metadata")output.add_child(name,core_xml(node.second,name,prefix,unit));
+        if(name!="metadata")output.add_child(name,core_xml(node.second,name,prefix,unit,recovery));
     }
     return output;
 }
@@ -3071,13 +3152,107 @@ void preflight_large_linked_mesh(ModelPackage& package, const XmlTree& root,
         throw std::runtime_error("This project exceeds the 4 million triangle limit for full-resolution editing. Your current project and original file were preserved.");
 }
 
+// Only Bambu's local, one-level production links are recoverable. Flatten
+// them into the core reader's object table without loading any vendor config.
+// Object IDs are scoped to a part, so never resolve a missing ID in another file.
+void resolve_recovery_meshes(ModelPackage& package, XmlTree& root, const std::string& part,
+                             std::size_t model_count, const std::function<void()>& check_cancel) {
+    constexpr auto production = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
+    const auto check_model = [&](XmlTree& model) {
+        if (xml_attribute(model, "xmlns") != core_3mf_namespace ||
+            xml_attribute(model, "xmlns:p") != production ||
+            xml_attribute(model, "unit", "millimeter") != xml_attribute(root, "unit", "millimeter") ||
+            model.count("resources") != 1 || model.count("build") != 1)
+            throw std::runtime_error("This linked 3MF has incompatible model files.");
+        auto& attrs = model.get_child("<xmlattr>");
+        if (xml_attribute(model, "requiredextensions") == "p") attrs.erase("requiredextensions");
+    };
+    if (model_count == 1 && xml_attribute(root, "requiredextensions") != "p") return;
+    check_model(root);
+    if (model_count == 1) return;
+    if (part != LinkedPlateProject::main_part || model_count > 257)
+        throw std::runtime_error("This 3MF has too many or unsupported linked models for geometry recovery.");
+    const auto rels = package.resolve(LinkedPlateProject::model_rels);
+    if (package.entry(rels).m_uncomp_size > LinkedPlateProject::metadata_limit)
+        throw std::runtime_error("3MF model relationships exceed the allowed size.");
+    const auto relationships = parse_model_xml(package.read(rels));
+    if (relationships.size() != 1 || relationships.begin()->first != "Relationships" ||
+        xml_attribute(relationships.begin()->second, "xmlns") != "http://schemas.openxmlformats.org/package/2006/relationships")
+        throw std::runtime_error("3MF has invalid model relationships.");
+    std::map<std::string, std::map<int, int>> links;
+    for (const auto& [tag, rel] : relationships.begin()->second) {
+        if (tag == "<xmlattr>") continue;
+        const auto target = xml_attribute(rel, "Target");
+        if (tag != "Relationship" || xml_attribute(rel, "TargetMode", "Internal") != "Internal" ||
+            xml_attribute(rel, "Type") != "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" ||
+            target.rfind("/3D/Objects/", 0) != 0 || fs::path(target).extension() != ".model" ||
+            package.resolve(target) != target.substr(1) || !links.try_emplace(target).second)
+            throw std::runtime_error("3MF has an unsafe or ambiguous linked model.");
+    }
+    if (links.size() + 1 != model_count) throw std::runtime_error("3MF model links are incomplete.");
+    auto& resources = root.get_child("resources");
+    std::set<int> reserved;
+    for (const auto& [tag, object] : resources)
+        if (tag == "object") reserved.insert(model_index(xml_attribute(object, "id"), true));
+    for (const auto& [tag, item] : root.get_child("build"))
+        if (tag == "item" && !reserved.count(model_index(xml_attribute(item, "objectid"), true)))
+            throw std::runtime_error("3MF build references a missing object.");
+    int next = 1;
+    for (auto& [tag, object] : resources) {
+        if (tag != "object") continue;
+        if (object.count("components") != 1) throw std::runtime_error("Unsupported linked 3MF assembly.");
+        for (auto& [name, component] : object.get_child("components")) {
+            if (name != "component") continue;
+            auto link = links.find(xml_attribute(component, "p:path"));
+            if (link == links.end() || xml_attribute(object, "xmlns:p", production) != production ||
+                xml_attribute(object.get_child("components"), "xmlns:p", production) != production ||
+                xml_attribute(component, "xmlns:p", production) != production)
+                throw std::runtime_error("3MF component has an undeclared model link.");
+            const int id = model_index(xml_attribute(component, "objectid"), true);
+            while (reserved.count(next)) ++next;
+            const auto [entry, inserted] = link->second.emplace(id, next);
+            if (inserted) ++next;
+            auto& attrs = component.get_child("<xmlattr>");
+            attrs.erase("p:path");
+            attrs.put("objectid", entry->second);
+        }
+    }
+    auto bytes = package.entry(part).m_uncomp_size;
+    for (const auto& [target, ids] : links) {
+        if (check_cancel) check_cancel();
+        const auto path = target.substr(1);
+        bytes += package.entry(path).m_uncomp_size;
+        if (bytes > ModelPackage::max_tree_xml_bytes)
+            throw std::runtime_error("3MF geometry recovery exceeds the 128 MiB XML limit.");
+        package.validate_content_type(path);
+        auto xml = parse_model_xml(package.read(path));
+        if (xml.size() != 1 || xml.begin()->first != "model" || ids.empty())
+            throw std::runtime_error("3MF contains an invalid or unused linked model.");
+        auto& model = xml.begin()->second;
+        check_model(model);
+        if (!xml_attribute(model, "requiredextensions").empty() || model.get_child("build").count("item"))
+            throw std::runtime_error("3MF contains an unsupported nested build.");
+        std::set<int> seen;
+        for (auto& [tag, object] : model.get_child("resources")) {
+            if (tag != "object") throw std::runtime_error("3MF contains unsupported linked resources.");
+            const auto id = model_index(xml_attribute(object, "id"), true);
+            if (!ids.count(id) || !seen.insert(id).second || object.count("mesh") != 1 || object.count("components"))
+                throw std::runtime_error("3MF contains ambiguous or nested linked meshes.");
+            object.put("<xmlattr>.id", ids.at(id));
+            resources.add_child("object", object);
+        }
+        if (seen.size() != ids.size()) throw std::runtime_error("3MF component references a missing mesh.");
+    }
+}
+
 std::unique_ptr<Document> read_3mf(const std::string& path,const Document& current,
-                                   const std::function<void()>& check_cancel = {}, bool check_display_budget = false) {
+                                   const std::function<void()>& check_cancel = {}, bool check_display_budget = false,
+                                   bool geometry_only = false) {
     ModelPackage package(path);
     const auto part = package.model_part();
     const auto main = package.entry(part);
     if (main.m_uncomp_size > ModelPackage::max_tree_xml_bytes) {
-        if (part != "3D/3dmodel.model" || !package.declares_large_bambu_project(main, check_cancel))
+        if (geometry_only || part != "3D/3dmodel.model" || !package.declares_large_bambu_project(main, check_cancel))
             throw std::runtime_error("3MF model XML exceeds the 128 MiB limit for mesh import");
         package.validate_content_type(part);
         package.resolve("Metadata/project_settings.config");
@@ -3086,9 +3261,9 @@ std::unique_ptr<Document> read_3mf(const std::string& path,const Document& curre
     }
     auto xml = parse_model_xml(package.read(part));
     if(xml.size()!=1)throw std::runtime_error("3MF contains an invalid model document");
-    const auto& named=*xml.begin();const auto colon=named.first.find(':');const std::string prefix=colon==std::string::npos?"":named.first.substr(0,colon+1);
+    auto& named=*xml.begin();const auto colon=named.first.find(':');const std::string prefix=colon==std::string::npos?"":named.first.substr(0,colon+1);
     if(named.first!=prefix+"model")throw std::runtime_error("3MF contains no model element");
-    const auto& root=named.second;
+    auto& root=named.second;
     const auto ns = root.get_optional<std::string>(
         prefix.empty() ? "<xmlattr>.xmlns" : "<xmlattr>.xmlns:" + prefix.substr(0, prefix.size() - 1));
     // Some mesh exporters, including JSCAD, omit the default namespace. Read
@@ -3105,7 +3280,7 @@ std::unique_ptr<Document> read_3mf(const std::string& path,const Document& curre
             }
         }
     }
-    if(is_bambu_project) {
+    if(is_bambu_project && !geometry_only) {
         if (prefix.empty()) preflight_large_linked_mesh(package, root, check_cancel);
         // The upstream Bambu loader constructs its own model. Release the
         // classification tree before it starts to avoid retaining both.
@@ -3113,11 +3288,14 @@ std::unique_ptr<Document> read_3mf(const std::string& path,const Document& curre
         return read_project(path);
     }
     std::size_t models=0;for(const auto& name:package.inventory.at("parts"))if(lower_ascii(fs::path(name.get<std::string>()).extension().string())==".model")++models;
-    if(models!=1)throw std::runtime_error("This 3MF contains linked model files. Export a single-model mesh 3MF or STL to preserve all geometry.");
+    if (geometry_only && is_bambu_project && prefix.empty())
+        resolve_recovery_meshes(package, root, part, models, check_cancel);
+    else if(models!=1)throw std::runtime_error("This 3MF contains linked model files. Export a single-model mesh 3MF or STL to preserve all geometry.");
     package.validate_content_type(part);
     const std::map<std::string,double> units={{"micron",0.001},{"millimeter",1},{"centimeter",10},{"inch",25.4},{"foot",304.8},{"meter",1000}};
     const auto unit=xml_attribute(root,"unit","millimeter");if(!units.count(unit))throw std::runtime_error("3MF contains an unsupported measurement unit");
-    auto normalized=core_xml(root,"model",prefix,units.at(unit));normalized.put("<xmlattr>.unit","millimeter");normalized.put("<xmlattr>.xmlns",core_3mf_namespace);
+    auto normalized=core_xml(root,"model",prefix,units.at(unit),geometry_only);normalized.put("<xmlattr>.unit","millimeter");normalized.put("<xmlattr>.xmlns",core_3mf_namespace);
+    xml.clear();
     auto d=std::make_unique<Document>();
     const auto expected=import_core_geometry(normalized,*d->model,check_display_budget,check_cancel);
     canonicalize_new_single_volume_origins(*d->model);
@@ -3171,7 +3349,8 @@ std::unique_ptr<Document> read_3mf(const std::string& path,const Document& curre
             d->warnings.push_back({{"message","The model was off the plate, so it was centered on the plate."}});
         }
     }
-    for(auto* object:d->model->objects)object->input_file=path;
+    if (geometry_only) d->source.clear();
+    else for(auto* object:d->model->objects)object->input_file=path;
     d->warnings.push_back({{"message","Imported 3MF model geometry and placement. Settings from the source file were not imported; the current printer, process, and filament settings are retained. Save as a new Bambu Studio project."}});
     reset_single_plate(*d);return d;
 }
@@ -4218,12 +4397,66 @@ void remove_plate_material(OwnedPlates& staged, int removed, std::size_t new_cou
     }
 }
 
-// The plate's used filaments and tallest part, as the arrange step and the
-// tower estimate see them (get_instance_arrange_poly).
-std::pair<int, double> plate_tower_inputs(const Model& model, const DynamicPrintConfig& c,
-        const std::set<std::pair<int, int>>* members = nullptr, std::set<int>* used = nullptr,
-        std::size_t* printable_count = nullptr, double* top = nullptr) {
-    std::set<int> filaments;
+bool mixed_tower_slot(const ConfigOptionBools* mixed, int id) {
+    return mixed && id > 0 && std::size_t(id) <= mixed->size() && mixed->values[id - 1];
+}
+
+// Like PartPlate::get_extruders, reserve tower space for distinct physical
+// spools. Only the mixer takes zero-based IDs. Keep authored slots and the
+// arrangement polygons intact for nozzle grouping and actual slicing.
+bool expand_tower_filaments(const DynamicPrintConfig& config, std::set<int>& used) {
+    const auto* mixed = config.option<ConfigOptionBools>("filament_is_mixed");
+    const auto count = filament_count(config);
+    bool uses_mix = false;
+    for (int id : used) {
+        if (id < 1 || !PrintPackage::detail::filament_mix_error(config, id - 1, count).empty()) return false;
+        uses_mix |= mixed_tower_slot(mixed, id);
+    }
+    if (!uses_mix) return true;
+    const auto* components = config.option<ConfigOptionStrings>("filament_mixed_components");
+    if (!components || std::size_t(*used.rbegin()) > count) return false;
+    std::vector<unsigned int> slots;
+    for (int id : used) slots.push_back(id - 1);
+    const auto physical = expand_mixed_filaments(slots, mixed->values, components->values);
+    used.clear();
+    for (auto index : physical) used.insert(int(index) + 1);
+    return true;
+}
+
+void include_layer_filaments(const Model& model, std::size_t plate, std::set<int>& used) {
+    const auto found = model.plates_custom_gcodes.find(int(plate));
+    if (found == model.plates_custom_gcodes.end()) return;
+    for (const auto& code : found->second.gcodes)
+        if (code.type == CustomGCode::ToolChange && code.extruder > 0) used.insert(code.extruder);
+}
+
+// PartPlate::get_extruders(true) and Print::object_extruders also see
+// height-range, feature and raft assignments outside the arrangement polygon.
+void include_tower_assignments(const ModelObject* object, const DynamicPrintConfig& c, std::set<int>& filaments) {
+    for (const auto& range : object->layer_config_ranges)
+        for (const auto* key : {"extruder", "wall_filament", "sparse_infill_filament", "solid_infill_filament"})
+            if (const auto* value = range.second.option(key); value && value->getInt() > 0) filaments.insert(value->getInt());
+    // Match Print::object_extruders for modifiers as well as model parts.
+    // An explicit Default (0) keeps the part filament for that feature.
+    const auto global_features = GlobalFeatureFilaments::from_full_config(c);
+    for (const auto* volume : object->volumes)
+        for (int id : volume->get_extruders(global_features)) filaments.insert(id);
+    const auto inherited = [&](const char* key) {
+        const auto* value = object->config.option(key); return value ? value : c.option(key);
+    };
+    const auto* support = inherited("enable_support");
+    const auto* raft = inherited("raft_layers");
+    if ((support && support->getBool()) || (raft && raft->getInt() > 0))
+        for (const auto* key : {"support_filament", "support_interface_filament"})
+            if (const auto* value = inherited(key); value && value->getInt() > 0) filaments.insert(value->getInt());
+}
+
+// Gather authored IDs first. A plate-local layer change may be the only use
+// of a virtual slot, or may share a physical spool with the object.
+double plate_tower_inputs(const Model& model, const DynamicPrintConfig& c, std::size_t plate, std::set<int>& filaments,
+        const std::set<std::pair<int, int>>* members = nullptr, std::size_t* printable_count = nullptr, double* top = nullptr) {
+    const auto* mixed = c.option<ConfigOptionBools>("filament_is_mixed");
+    const bool include_assignments = members || (mixed && has_any_mixed_filament(mixed->values));
     double tallest = 0;
     for (std::size_t oi = 0; oi < model.objects.size(); ++oi) {
         const auto* object = model.objects[oi];
@@ -4236,40 +4469,11 @@ std::pair<int, double> plate_tower_inputs(const Model& model, const DynamicPrint
             tallest = std::max(tallest, object->instance_convex_hull_bounding_box(i).size().z());
             if (printable_count) ++*printable_count;
             if (top) *top = std::max(*top, object->instance_bounding_box(i).max.z());
-            // Prepare only: desktop PartPlate::get_extruders(true) also includes
-            // feature and height-range assignments, and raft support. Do not
-            // change the existing slice-placement inputs when used is null.
-            if (used) {
-                for (const auto& range : object->layer_config_ranges)
-                    if (const auto* value = range.second.option("extruder"); value && value->getInt() > 0) filaments.insert(value->getInt());
-                for (const auto* volume : object->volumes) {
-                    for (const auto* key : {"wall_filament", "sparse_infill_filament", "solid_infill_filament"}) {
-                        const auto* value = volume->config.option(key);
-                        if (!value || value->getInt() == 0) value = object->config.option(key);
-                        if (!value || value->getInt() == 0) value = c.option(key);
-                        if (value && value->getInt() > 0) filaments.insert(value->getInt());
-                    }
-                }
-                const auto inherited = [&](const char* key) {
-                    const auto* value = object->config.option(key); return value ? value : c.option(key);
-                };
-                const auto* support = inherited("enable_support");
-                const auto* raft = inherited("raft_layers");
-                if ((support && support->getBool()) || (raft && raft->getInt() > 0))
-                    for (const auto* key : {"support_filament", "support_interface_filament"})
-                        if (const auto* value = inherited(key); value && value->getInt() > 0) filaments.insert(value->getInt());
-            }
+            if (include_assignments) include_tower_assignments(object, c, filaments);
         }
     }
-    if (used) *used = filaments;
-    return {int(filaments.size()), tallest};
-}
-
-void include_layer_filaments(const Model& model, std::size_t plate, std::set<int>& used) {
-    const auto found = model.plates_custom_gcodes.find(int(plate));
-    if (found == model.plates_custom_gcodes.end()) return;
-    for (const auto& code : found->second.gcodes)
-        if (code.type == CustomGCode::ToolChange && code.extruder > 0) used.insert(code.extruder);
+    include_layer_filaments(model, plate, filaments);
+    return tallest;
 }
 
 // A Prepare estimate, never an authored object or a slice. Reuses the native
@@ -4304,18 +4508,16 @@ json prepare_prime_towers(const Document& d, ProfileCatalog& catalog, const std:
             else for (std::size_t o = 0; o < d.model->objects.size(); ++o)
                 for (std::size_t i = 0; i < d.model->objects[o]->instances.size(); ++i) members.emplace(int(o), int(i));
             std::set<int> used; std::size_t printable_count = 0; double top = 0;
-            const auto inputs = plate_tower_inputs(*d.model, config, &members, &used, &printable_count, &top);
+            const double tallest = plate_tower_inputs(*d.model, config, slot, used, &members, &printable_count, &top);
             item["printable_instances"] = printable_count;
             if (!printable_count) { item["state"] = "empty"; result.push_back(item); continue; }
-            include_layer_filaments(*d.model, slot, used);
             const auto* materials = config.option<ConfigOptionStrings>("filament_type");
             if (!materials || used.empty() || *used.begin() < 1 || std::size_t(*used.rbegin()) > materials->values.size())
                 throw std::runtime_error("Invalid tower filament references");
-            item["filaments"] = std::vector<int>(used.begin(), used.end());
-            const auto* mixed = config.option<ConfigOptionBools>("filament_is_mixed");
-            if (mixed && std::any_of(used.begin(), used.end(), [&](int id) { return std::size_t(id - 1) < mixed->values.size() && mixed->values[id - 1]; })) {
+            if (!expand_tower_filaments(config, used)) {
                 item["state"] = "mixed_filament_unavailable"; result.push_back(item); continue;
             }
+            item["filaments"] = std::vector<int>(used.begin(), used.end());
             const bool smooth = config.has("timelapse_type") && config.option("timelapse_type")->getInt() == int(tlSmooth);
             const bool need = smooth || flag("enable_wrapping_detection");
             if (flag("spiral_mode") && !need) { item["state"] = "spiral"; result.push_back(item); continue; }
@@ -4324,18 +4526,18 @@ json prepare_prime_towers(const Document& d, ProfileCatalog& catalog, const std:
             }
             if (!need && used.size() < 2) { item["state"] = "single_filament"; result.push_back(item); continue; }
             if (number("layer_height", 0.2) <= 0 || number("prime_tower_width", 35) <= 0 ||
-                    number("prime_tower_infill_gap", 100) < 0 || !std::isfinite(inputs.second) || !std::isfinite(top))
+                    number("prime_tower_infill_gap", 100) < 0 || !std::isfinite(tallest) || !std::isfinite(top))
                 throw std::runtime_error("Invalid tower dimensions");
-            const auto size = estimate_wipe_tower_size(config, int(used.size()), inputs.second);
+            const auto size = estimate_wipe_tower_size(config, int(used.size()), tallest);
             if (!size.allFinite() || size.x() <= EPSILON || size.y() <= EPSILON) {
                 item["state"] = "not_needed"; result.push_back(item); continue;
             }
             const auto area = shared_nozzle_area(config);
             if (!area.defined || !area.min.allFinite() || !area.max.allFinite()) throw std::runtime_error("Invalid tower area");
-            const auto tower = place_prime_tower(config, slot, size, inputs.second, catalog.printer_model_id(config));
+            const auto tower = place_prime_tower(config, slot, size, tallest, catalog.printer_model_id(config));
             if (!tower.position.allFinite()) throw std::runtime_error("Invalid tower position");
             double brim = number("prime_tower_brim_width", 0);
-            if (brim < 0) brim = WipeTower::get_auto_brim_by_height(float(inputs.second));
+            if (brim < 0) brim = WipeTower::get_auto_brim_by_height(float(tallest));
             const double checked_clearance = std::max(double(WIPE_TOWER_MARGIN), 2 * std::max(0., brim));
             json checked_polygon = json::array();
             for (const auto& polygon : prime_tower_footprint(tower.position, size, number("wipe_tower_rotation_angle", 0), checked_clearance)) {
@@ -4449,6 +4651,13 @@ std::map<std::string,std::string> slice_artifact_hashes(const fs::path& director
     for(const char* required:{"slice.gcode","preview.json","preview-layers.zip","effective-config.json","report.json"})if(!files.count(required))throw std::runtime_error("Incomplete retained slice artifacts");
     return files;
 }
+
+struct DocumentImportOptions::Palette {
+    std::uint64_t revision;
+    DynamicPrintConfig config;
+    OwnedPlates plates;
+    json provenance;
+};
 
 struct DocumentSession::State {
     std::unique_ptr<Document> document;
@@ -5154,6 +5363,16 @@ std::string DocumentSession::import_file(const std::string& path, bool replace, 
         };
         if (options.source_plate && (!replace || !ends_with(name, ".3mf")))
             throw std::invalid_argument("Open a Bambu project to choose one of its plates");
+        if ((options.geometry_only || options.validate_append) &&
+            (!ends_with(name, ".3mf") || options.source_plate || (options.validate_append && (replace || options.geometry_only))))
+            throw std::invalid_argument("Choose an entire 3MF model to import geometry.");
+        const auto* palette = options.append_palette.get();
+        if (palette) {
+            if (replace || options.validate_append || options.geometry_only || !ends_with(name, ".3mf") || palette->revision != revision())
+                throw std::invalid_argument("A filament expansion needs the unchanged destination and a complete 3MF append.");
+            report(5, "Preparing the added filaments…");
+            check_cancel();
+        }
         std::unique_ptr<Document> incoming;
         // Adds `incoming`'s objects to the active plate of the current project
         // as one ordinary undoable edit, never a project open.
@@ -5162,7 +5381,7 @@ std::string DocumentSession::import_file(const std::string& path, bool replace, 
             validate_combined_triangle_budget(*document.model, *incoming->model);
             fs::path staged_auxiliary;
             auto staged_model = copy_document_model(document, &staged_auxiliary);
-            OwnedPlates staged_plates(document.plates);
+            OwnedPlates staged_plates(palette ? palette->plates : document.plates);
             if (staged_plates.empty()) {
                 auto plate = std::make_unique<PlateData>();
                 plate->plate_index = 0; plate->plate_name = "Plate 1";
@@ -5191,6 +5410,11 @@ std::string DocumentSession::import_file(const std::string& path, bool replace, 
             document.model.swap(staged_model);
             document.auxiliary_directory.swap(staged_auxiliary);
             document.plates.swap(staged_plates);
+            if (palette) {
+                document.config.swap(incoming->config);
+                document.provenance.swap(incoming->provenance);
+                document.imported_working.reset();
+            }
             state_->changed();
             incoming.reset();
         };
@@ -5208,9 +5432,14 @@ std::string DocumentSession::import_file(const std::string& path, bool replace, 
         if (ends_with(name, ".gcode")) throw std::runtime_error("Open G-code files with Open G-code…");
         if (ends_with(name, ".3mf")) {
             if (state_->work.empty()) throw std::runtime_error("Configure sandbox paths before opening 3MF");
+            if (options.geometry_only) {
+                check_cancel();
+                imported["geometry_only"] = true;
+                imported["warnings"].push_back("Recovered geometry only. Review all solid parts and the current print settings, then slice again.");
+            }
             if (replace) {
                 if (options.source_plate == 0)
-                    incoming=read_3mf(path,*state_->document,check_cancel,presentation && presentation->include_mesh);
+                    incoming=read_3mf(path,*state_->document,check_cancel,presentation && presentation->include_mesh,options.geometry_only);
                 else {
                     report(5, "Preparing the selected plate…");
                     LinkedPlateProject archive(path);
@@ -5268,7 +5497,7 @@ std::string DocumentSession::import_file(const std::string& path, bool replace, 
                     try {
                         (void)imported_working_view(*incoming,state_->resources);
                     } catch (const std::exception& error) {
-                        throw std::runtime_error(std::string("3MF print setup: ") + error.what());
+                        throw ImportSettingsError(std::string("3MF print setup: ") + error.what());
                     }
                 }
                 // Any other project from another Bambu Studio build keeps the
@@ -5293,7 +5522,12 @@ std::string DocumentSession::import_file(const std::string& path, bool replace, 
                 // Desktop "Import geometry only" (LoadType::LoadGeometry): the
                 // file's models join this project; its settings are not loaded.
                 validate_append_destination(*state_->document);
-                auto source=read_3mf(path,*state_->document,check_cancel);
+                auto source=read_3mf(path,*state_->document,check_cancel,false,options.geometry_only);
+                if (options.validate_append) {
+                    validate_combined_triangle_budget(*state_->document->model, *source->model);
+                    check_cancel();
+                    return json{{"import", {{"validated_project", source->project_loaded}}}}.dump();
+                }
                 // A multi-plate project's objects sit in its plate grid: bring
                 // each plate's objects to plate-local positions first.
                 if (source->plates.size() > 1) {
@@ -5308,19 +5542,26 @@ std::string DocumentSession::import_file(const std::string& path, bool replace, 
                         }
                     }
                 }
-                incoming=std::make_unique<Document>(); incoming->config=state_->document->config; incoming->provenance=state_->document->provenance;
+                if (palette && !source->project_loaded)
+                    throw std::invalid_argument("The added project no longer contains filament settings.");
+                incoming = std::make_unique<Document>();
+                incoming->config = palette ? palette->config : state_->document->config;
+                incoming->provenance = palette ? palette->provenance : state_->document->provenance;
                 incoming->model.swap(source->model);
                 source.reset();
                 // Filaments this project doesn't have print with filament 1
                 // (as after desktop deletes them); the app says so.
-                const auto available = filament_count(state_->document->config);
+                const auto available = filament_count(incoming->config);
                 const int used = remap_model_filaments(*incoming->model, 0, available);
                 if (used > int(available)) filament_remap = {{"used", used}, {"available", available}};
                 for (auto* object : incoming->model->objects) { object->ensure_on_bed(); object->invalidate_bounding_box(); }
                 // Desktop centers a 3MF's instances as one group (Plater
                 // load_files: center_instances_around_point(bed centre)).
                 incoming->model->center_instances_around_point(plate_center(incoming->config));
-                for (auto* object : incoming->model->objects) { object->input_file = path; object->invalidate_bounding_box(); }
+                for (auto* object : incoming->model->objects) {
+                    if (!options.geometry_only) object->input_file = path;
+                    object->invalidate_bounding_box();
+                }
                 incoming->source=path;
                 imported["objects"] = incoming->model->objects.size();
                 append_incoming();
@@ -5380,6 +5621,7 @@ std::string DocumentSession::import_file(const std::string& path, bool replace, 
             else reset_single_plate(*incoming);
         } else throw std::runtime_error(unsupported_model_file);
         if (incoming) {
+            check_cancel();
             // Geometry-only replacement retains the selected plate's setup.
             // A Bambu project supplies its own authored plate configuration.
             if (!incoming->project_loaded && incoming->plates.size() == 1 && !state_->document->plates.empty())
@@ -5477,7 +5719,8 @@ void DocumentSession::apply_config(const DynamicPrintConfig& config,const std::s
 void DocumentSession::apply_profile_edit(const DynamicPrintConfig& config, const std::string& provenance,
                                         const DynamicPrintConfig* routing, bool repair_invalid_routing, std::uint64_t expected_revision,
                                         bool apply_filament_colors, int removed_filament, int replace_filament, int edit_single_color,
-                                        const std::vector<int>& synced_color_indices, std::pair<int, int> replace_on_model) {
+                                        const std::vector<int>& synced_color_indices, std::pair<int, int> replace_on_model,
+                                        DocumentImportOptions* stage_append) {
     std::lock_guard<std::mutex> lock(core_mutex);
     if (expected_revision != UINT64_MAX && expected_revision != revision()) throw std::runtime_error("The project changed before this print setup could apply; reopen it to review current assignments");
     if (repair_invalid_routing) {
@@ -5694,6 +5937,17 @@ void DocumentSession::apply_profile_edit(const DynamicPrintConfig& config, const
             replace_model_filament(*staged_model, from, to);
             validate_model(*staged_model);
         }
+    }
+    if (stage_append) {
+        // Stage the exact same validated profile/routing edit as the sidebar.
+        // No history, cache or revision change until append_incoming succeeds.
+        if (staged_model || removed_filament || edit_single_color || replace_on_model.first || !synced_color_indices.empty() ||
+            new_count <= old_count || new_count > 32 || expected_revision != revision() ||
+            candidate.opt_string("printer_settings_id") != state_->document->config.opt_string("printer_settings_id"))
+            throw std::invalid_argument("Adding filaments cannot replace the current printer or change the model.");
+        stage_append->append_palette = std::make_shared<DocumentImportOptions::Palette>(
+            DocumentImportOptions::Palette{revision(), std::move(candidate), std::move(staged), std::move(metadata)});
+        return;
     }
     // Only explicit single-slot colour edits may use a config-only undo.
     // All other profile edits retain a full model/auxiliary checkpoint.
@@ -6409,7 +6663,12 @@ nlohmann::json DocumentSession::snapshot_value(State& state, bool include_mesh, 
         object["brim_ears"]=json::array();
         if(!o->instances.empty())
             for(const auto& ear:o->brim_points){
-                const Vec3d at=o->instances[0]->get_matrix()*ear.pos.cast<double>();
+                Vec3d local = ear.pos.cast<double>();
+                if (ear.volume_idx >= 0) {
+                    if (std::size_t(ear.volume_idx) >= o->volumes.size()) continue;
+                    local = o->volumes[ear.volume_idx]->get_matrix() * local;
+                }
+                const Vec3d at=o->instances[0]->get_matrix()*local;
                 object["brim_ears"].push_back({{"position",{at.x(),at.y()}},{"radius",ear.head_front_radius}});
             }
         for(const auto* i:o->instances) {
@@ -7090,7 +7349,10 @@ std::vector<int> suggested_flush_volumes(const DynamicPrintConfig& config, std::
 // colours and IDs (libslic3r FlushVolCalculator with Bambu's data files).
 std::string DocumentSession::flush_matrix_json() const {
     std::lock_guard<std::mutex> lock(core_mutex);
-    const auto& config = state_->document->config;
+    const auto& document = *state_->document;
+    const auto config = expanded_variant_authoring(document.config)
+        ? imported_working_view(document, state_->resources).config
+        : active_config(document.config, document.plates.empty() ? nullptr : &document.plates[active_index(document)]->config);
     const auto* colours = config.option<ConfigOptionStrings>("filament_colour");
     const std::size_t filaments = colours ? colours->values.size() : 0;
     const auto* diameters = config.option<ConfigOptionFloats>("nozzle_diameter");
@@ -7107,7 +7369,9 @@ std::string DocumentSession::flush_matrix_json() const {
         for (std::size_t i = 0; i < filaments && i < option->values.size(); ++i) support[i] = option->values[i];
     std::vector<double> stored, multipliers;
     if (const auto* option = config.option<ConfigOptionFloats>("flush_volumes_matrix")) stored = option->values;
-    if (const auto* option = config.option<ConfigOptionFloats>("flush_multiplier")) multipliers = option->values;
+    const auto* mode = config.option<ConfigOptionEnum<PrimeVolumeMode>>("prime_volume_mode");
+    const auto multiplier_key = mode && mode->value == pvmFast ? "flush_multiplier_fast" : "flush_multiplier";
+    if (const auto* option = config.option<ConfigOptionFloats>(multiplier_key)) multipliers = option->values;
     multipliers.resize(nozzles, multipliers.empty() ? 1.0 : multipliers.back());
     const std::size_t plane = filaments * filaments;
     json matrices = json::array(), automatic = json::array(), minimums = json::array();
@@ -7126,7 +7390,10 @@ std::string DocumentSession::flush_matrix_json() const {
     return json{{"nozzles", nozzles}, {"nozzle_labels", labels}, {"filaments", filaments},
                 {"colors", colours ? colours->values : std::vector<std::string>{}}, {"types", types}, {"support", support},
                 {"matrices", matrices}, {"multipliers", multipliers}, {"auto", automatic}, {"min_volumes", minimums},
-                {"max_volume", g_max_flush_volume}}.dump();
+                {"multiplier_key", multiplier_key},
+                // The larger manual ceiling also requires a live firmware
+                // capability check in the editor. Auto remains at 900.
+                {"max_volume", g_max_flush_volume}, {"manual_max_volume", 2000}}.dump();
 }
 
 std::string DocumentSession::duplicate(const std::string& oid, const std::string& iid,
@@ -7517,14 +7784,18 @@ std::string DocumentSession::arrange(double spacing, int plate, bool rotate, boo
         // ArrangeJob::prepare_wipe_tower: each target bed's prime tower (at the
         // slot the slicer will use) is a fixed obstacle, unless printing by object.
         arrangement::ArrangePolygons towers;
+        const auto* mixed = settings.option<ConfigOptionBools>("filament_is_mixed");
+        const bool has_mixes = mixed && has_any_mixed_filament(mixed->values);
         if (settings.has("enable_prime_tower") && settings.option("enable_prime_tower")->getBool() && !params.is_seq_print) {
             std::set<int> filaments;
             double tallest = 0;
             for (std::size_t i = 0; i < items.size(); ++i) {
                 for (const auto& entry : items[i].extrude_id_filament_types) filaments.insert(entry.first);
+                if (has_mixes) include_tower_assignments(staged_model->objects[members[i].object], settings, filaments);
                 tallest = std::max(tallest, items[i].height);
             }
             for (const auto slot : targets) include_layer_filaments(*staged_model, slot, filaments);
+            if (!expand_tower_filaments(settings, filaments)) throw std::runtime_error("Invalid mixed filament for prime tower");
             const auto size = estimate_wipe_tower_size(settings, int(filaments.size()), tallest);
             const auto model_id = state_->catalog().printer_model_id(settings);
             if (size.x() > EPSILON && size.y() > EPSILON) {
@@ -7609,8 +7880,16 @@ std::string DocumentSession::arrange(double spacing, int plate, bool rotate, boo
             std::map<int, std::vector<std::size_t>> by_filament;
             for (std::size_t i = 0; i < items.size(); ++i) {
                 const auto& item = items[i];
-                if (item.bed_idx < 0 && item.extrude_id_filament_types.size() == 1)
-                    by_filament[item.extrude_id_filament_types.begin()->first].push_back(i);
+                if (item.bed_idx < 0 && item.extrude_id_filament_types.size() == 1) {
+                    const int id = item.extrude_id_filament_types.begin()->first;
+                    if (has_mixes) {
+                        std::set<int> used{id};
+                        include_tower_assignments(staged_model->objects[members[i].object], settings, used);
+                        include_layer_filaments(*staged_model, members[i].plate, used);
+                        if (used.size() != 1 || mixed_tower_slot(mixed, id)) continue;
+                    }
+                    by_filament[id].push_back(i);
+                }
             }
             int first_free_bin = tower_bins;
             for (const auto& entry : by_filament) {
@@ -8528,7 +8807,15 @@ struct PreviewBuild { json preview; std::set<int> tools; json roles; json tool_r
 // `arena`: the slice's workers, when there are any; the detailed layer archive is then prepared on them.
 PreviewBuild build_preview(const GCodeProcessorResult& processed, std::size_t max_segments, std::uint64_t revision,
                            const std::function<void()>& check_cancel, const fs::path& detail_path, bool binary_overview = false, std::size_t binary_segment_limit = 2000000,
-                           tbb::task_arena* arena = nullptr) {
+                           tbb::task_arena* arena = nullptr, const json* routing = nullptr) {
+        // Keep the existing segment/marker ABIs. Object spans are indexed by
+        // the original processor move, before sorting, sampling or arc expansion.
+        // Cap auxiliary data independently so unusual input can still be viewed.
+        slice_statistics_detail::PreviewExtrusionTimes extrusion_times;
+        struct ObjectSpan { std::size_t first, last; int label; };
+        std::vector<ObjectSpan> objects;
+        bool object_limit = false;
+        int previous_object = -1;
         std::set<float> layer_z;
         std::size_t extrusion_segments = 0, travel_segments = 0, marker_count = 0;
         std::optional<float> previous_extrusion_z;
@@ -8536,7 +8823,14 @@ PreviewBuild build_preview(const GCodeProcessorResult& processed, std::size_t ma
             if ((i & 1023) == 0) check_cancel();
             const auto& move = processed.moves[i];
             if (!move.position.allFinite()) throw std::runtime_error("Non-finite preview move");
+            extrusion_times.include(move);
             if (move.type == EMoveType::Extrude) {
+                if (move.object_label_id >= 0 && !object_limit) {
+                    if (move.object_label_id == previous_object) objects.back().last = i;
+                    else if (objects.size() < 65536) objects.push_back({i, i, move.object_label_id});
+                    else object_limit = true;
+                }
+                previous_object = move.object_label_id;
                 const float z = move.print_z > 0 ? move.print_z : move.position.z();
                 if (z != previous_extrusion_z) {
                     layer_z.insert(z);
@@ -8614,6 +8908,28 @@ PreviewBuild build_preview(const GCodeProcessorResult& processed, std::size_t ma
         for (std::size_t role = 0; role < role_totals.size(); ++role)
             if (role_totals[role] != 0) roles[std::to_string(role)] = role_totals[role];
 
+        json move_info = {{"schema_version", 1}, {"filaments", json::array()}, {"objects", json::array()}};
+        for (int slot : tools) {
+            json row = {{"slot", slot}};
+            extrusion_times.append(row, slot, processed.print_statistics);
+            // The move's extruder_id is a *filament* index. Only the verified
+            // completed routing can identify a nozzle. A material that changes
+            // groups has no unique answer on this processor. Standalone G-code
+            // also has no verified routing (its viewer constructs defaults).
+            if (routing) {
+                for (const auto& route : routing->at("completed")) {
+                    if (route.at("material") != slot + 1 || route.at("nozzles").size() != 1) continue;
+                    const auto& nozzle = route.at("nozzles").front();
+                    row["extruder"] = nozzle.at("logical_extruder");
+                    row["group"] = nozzle.at("nozzle_group");
+                }
+            }
+            move_info["filaments"].push_back(std::move(row));
+        }
+        if (!object_limit) {
+            for (const auto& span : objects)
+                move_info["objects"].push_back({span.first, span.last, span.label});
+        }
         // Keep lossless layer data on disk. The iPad loads only the chosen
         // layer/section; the overview remains capped at 200k display segments.
         // ZIP compression avoids inflating a small G-code into hundreds of MB
@@ -8713,7 +9029,15 @@ PreviewBuild build_preview(const GCodeProcessorResult& processed, std::size_t ma
                 } else {
                     for (std::size_t layer = 0; layer < heights.size(); ++layer) { auto sections = prepare(layer); store(sections); }
                 }
-                const auto text=manifest.dump();
+                manifest["move_info"] = move_info;
+                auto text = manifest.dump();
+                if (text.size() > 4 * 1024 * 1024) {
+                    // Preserve the existing manifest bound and geometry even
+                    // when optional display data would exceed that limit.
+                    manifest.erase("move_info");
+                    move_info = nullptr;
+                    text = manifest.dump();
+                }
                 if(text.size()>4*1024*1024 || !mz_zip_writer_add_mem(&zip,"manifest.json",text.data(),text.size(),MZ_BEST_SPEED) || !mz_zip_writer_finalize_archive(&zip))
                     throw std::runtime_error("Cannot finish detailed preview");
                 const bool ended=mz_zip_writer_end(&zip);zip_open=false;
@@ -8790,6 +9114,7 @@ PreviewBuild build_preview(const GCodeProcessorResult& processed, std::size_t ma
                 {"source_segment_count",source_segments},{"extrusion_segment_count",extrusion.size()}, {"display_only_sampling",false},{"sampling_stride",1},{"travel_sampled",false},
                 {"binary_overview",{{"schema_version",1},{"file","preview-overview.bin"},{"sha256",hash},{"segments",source_segments},{"markers",markers.size()},{"bytes",byte_count},{"complete",true}}}};
             cleanup.keep = true;
+            if (!move_info.is_null()) preview["move_info"] = std::move(move_info);
             return {std::move(preview),std::move(tools),std::move(roles),std::move(tool_roles),source_segments};
         }
         // Joins runs whose every interior point lies within `tolerance` mm of
@@ -8803,7 +9128,8 @@ PreviewBuild build_preview(const GCodeProcessorResult& processed, std::size_t ma
                     // Never merge across an intervening travel, retract or marker.
                     // Arc pieces can share a move index; consecutive moves may join.
                     const bool continuous=p.source_move==run.source_move||p.source_move==run.source_move+1;
-                    const bool joins=continuous&&run.b.isApprox(p.a,1e-5f)&&run.layer==p.layer&&run.tool==p.tool&&run.role==p.role&&
+                    const bool joins=continuous&&processed.moves[p.source_move].object_label_id==processed.moves[run.source_move].object_label_id&&
+                        run.b.isApprox(p.a,1e-5f)&&run.layer==p.layer&&run.tool==p.tool&&run.role==p.role&&
                         std::abs(run.width-p.width)<=0.005f&&std::abs(run.height-p.height)<=0.0005f&&close(run.speed,p.speed)&&
                         close(run.flow,p.flow)&&std::abs(run.fan-p.fan)<0.5f&&std::abs(run.aux_fan-p.aux_fan)<0.5f&&std::abs(run.temperature-p.temperature)<0.5f&&interior.size()<64;
                     if(joins){const Vec3f chord=p.b-run.a;const float length=chord.norm();bool straight=length>1e-6f;
@@ -8916,6 +9242,7 @@ PreviewBuild build_preview(const GCodeProcessorResult& processed, std::size_t ma
                 }
                 if(attached) preview["markers"].push_back({m.at.x(),m.at.y(),m.at.z(),m.layer,m.type,m.source_move,m.gcode_line});
             }
+            if (!move_info.is_null()) preview["move_info"] = std::move(move_info);
             return {std::move(preview),std::move(tools),std::move(roles),std::move(tool_roles),source_segments};
         }
         std::vector<PreviewPiece> shown=simplify(extrusion,0.002f);bool reduced=false;
@@ -8943,6 +9270,7 @@ PreviewBuild build_preview(const GCodeProcessorResult& processed, std::size_t ma
             preview["markers"].push_back({k.at.x(),k.at.y(),k.at.z(),k.layer,k.type,k.source_move,k.gcode_line});}
         for(const auto& p:shown)rows.push_back({p.a.x(),p.a.y(),p.a.z(),p.b.x(),p.b.y(),p.b.z(),p.layer,p.tool,p.role,p.type,p.width,p.height,
                                                  p.speed,p.fan,p.temperature,p.flow,p.layer_time,p.aux_fan,p.gcode_line,p.source_move});
+        if (!move_info.is_null()) preview["move_info"] = std::move(move_info);
         return {std::move(preview), std::move(tools), std::move(roles), std::move(tool_roles), source_segments};
 }
 } // namespace
@@ -9061,13 +9389,19 @@ std::string DocumentSession::export_toolpaths_obj(const std::string& gcode_path,
     for (const auto& tool : options.value("hidden_tools", json::array())) hidden_tools.insert(tool.get<int>());
     const json color = options.value("color", json::object());
     const std::string mode = color.value("mode", std::string("material")), value = color.value("value", std::string());
-    if (mode != "material" && mode != "feature" && mode != "range") throw std::invalid_argument("Unknown toolpath color scheme");
+    if (mode != "material" && mode != "feature" && mode != "object" && mode != "range") throw std::invalid_argument("Unknown toolpath color scheme");
     std::vector<Vec3f> palette;
     for (const auto& rgb : color.value("palette", json::array())) {
         if (!rgb.is_array() || rgb.size() < 3) throw std::invalid_argument("A palette color needs red, green and blue");
         palette.emplace_back(std::clamp(rgb[0].get<float>(), 0.f, 1.f), std::clamp(rgb[1].get<float>(), 0.f, 1.f), std::clamp(rgb[2].get<float>(), 0.f, 1.f));
     }
     if (palette.empty()) palette.emplace_back(0.6f, 0.6f, 0.6f);
+    std::map<int, std::size_t> object_colors;
+    if (mode == "object") {
+        const auto labels = color.value("object_labels", std::vector<int>{});
+        if (labels.size() + 1 != palette.size() || labels.size() > 64) throw std::invalid_argument("Invalid object color palette");
+        for (std::size_t i = 0; i < labels.size(); ++i) object_colors.emplace(labels[i], i);
+    }
     const json range = color.value("range", json::array({0.0, 0.0}));
     const float low = range.size() == 2 ? range[0].get<float>() : 0.f, high = range.size() == 2 ? range[1].get<float>() : 0.f;
     static const std::map<std::string, int> range_values{{"height",0},{"width",1},{"speed",2},{"fan",3},{"temperature",4},{"flow",5},{"layer_time",6},{"aux_fan",7}};
@@ -9112,6 +9446,10 @@ std::string DocumentSession::export_toolpaths_obj(const std::string& gcode_path,
         Vec3f rgb;
         if (mode == "material") rgb = palette[tool >= 0 && std::size_t(tool) < palette.size() - 1 ? std::size_t(tool) : palette.size() - 1];
         else if (mode == "feature") rgb = palette[std::size_t(std::abs(role)) % palette.size()];
+        else if (mode == "object") {
+            const auto it = object_colors.find(m.object_label_id);
+            rgb = it == object_colors.end() ? palette.back() : palette[it->second];
+        }
         else {
             const float values[] = {m.height, m.width, m.feedrate, m.fan_speed, m.temperature, m.feedrate * m.mm3_per_mm, m.layer_duration, std::max(m.additional_fan_speed, 0.f)};
             const float span = high - low;
@@ -9396,6 +9734,18 @@ std::string DocumentSession::split(const std::string& oid, const std::string& vi
         const Transform3d world = owner.instances[0]->get_matrix() * volume.get_matrix();
         return float(std::abs(world.matrix().block(0, 0, 3, 3).determinant()));
     };
+    // A split can both recenter and renumber parts. Resolve part-local ears
+    // before either change. Keep the live object intact until validation.
+    fs::path staged_auxiliary;
+    auto staged_model = copy_document_model(d, &staged_auxiliary);
+    auto* staged = staged_model->objects[object_index];
+    for (auto& ear : staged->brim_points) {
+        if (ear.volume_idx < 0) continue;
+        if (std::size_t(ear.volume_idx) >= staged->volumes.size())
+            throw std::runtime_error("A brim ear refers to a missing part. Remove it before splitting.");
+        ear.set_transform(staged->volumes[ear.volume_idx]->get_matrix());
+        ear.volume_idx = -1;
+    }
     if (to == "parts") {
         std::size_t index = object->volumes.size();
         if (!vid.empty()) index = find_volume(*object, vid);
@@ -9406,29 +9756,55 @@ std::string DocumentSession::split(const std::string& oid, const std::string& vi
                     index = v;
                 }
         if (index >= object->volumes.size()) throw std::invalid_argument("Choose the part to split");
-        auto* volume = object->volumes[index];
+        auto* volume = staged->volumes[index];
         if (!volume->is_splittable()) throw std::runtime_error("This part is one piece, so it can't be split.");
+        const auto pieces = volume->split(filaments, scale_det(*staged, *volume));
+        if (pieces < 2) throw std::runtime_error("This part could not be split into printable pieces.");
+        staged->input_file.clear();
+        for (auto* each : staged->volumes) if (each->is_model_part()) each->ensure_part_guid();
+        staged->sort_volumes(true);
+        staged->invalidate_bounding_box();
+        validate_model(*staged_model);
         state_->checkpoint();
-        const auto pieces = volume->split(filaments, scale_det(*object, *volume));
-        object->input_file.clear();
-        for (auto* each : object->volumes) if (each->is_model_part()) each->ensure_part_guid();
-        object->sort_volumes(true);
-        object->invalidate_bounding_box();
+        d.model.swap(staged_model);
+        d.auxiliary_directory.swap(staged_auxiliary);
         for (auto* plate : d.plates) invalidate_plate_artifacts(*plate);
         state_->changed();
         return json{{"parts", pieces}}.dump();
     }
 
-    fs::path staged_auxiliary;
-    auto staged_model = copy_document_model(d, &staged_auxiliary);
     OwnedPlates staged_plates(d.plates);
-    auto* staged = staged_model->objects[object_index];
     // Desktop splits a one-part object into parts first, keeping colours.
     if (staged->volumes.size() == 1 && staged->volumes[0]->is_splittable())
         staged->volumes[0]->split(filaments, scale_det(*staged, *staged->volumes[0]));
     ModelObjectPtrs pieces;
     staged->split(&pieces);
     if (pieces.size() < 2) throw std::runtime_error("This object is one piece, so it can't be split.");
+    // As in desktop, object-space ears go to the closest solid's footprint.
+    // For an explicitly tagged part keep its owner even on overlapping bounds.
+    std::vector<int> original_parts;
+    if (object->volumes.size() > 1) {
+        for (std::size_t v = 0; v < object->volumes.size(); ++v)
+            if (object->volumes[v]->is_model_part() && object->volumes[v]->mesh().facets_count() >= 3)
+                original_parts.push_back(int(v));
+    }
+    for (std::size_t i = 0; i < staged->brim_points.size(); ++i) {
+        auto ear = staged->brim_points[i];
+        const Vec3d at = staged->instances.front()->get_matrix() * ear.pos.cast<double>();
+        const auto owner = object->brim_points[i].volume_idx;
+        ModelObject* nearest = nullptr;
+        double best = std::numeric_limits<double>::infinity();
+        for (std::size_t p = 0; p < pieces.size(); ++p) {
+            if (owner >= 0 && original_parts.size() == pieces.size() && original_parts[p] != owner) continue;
+            const auto box = pieces[p]->instance_bounding_box(0);
+            const double dx = std::max({box.min.x() - at.x(), 0., at.x() - box.max.x()});
+            const double dy = std::max({box.min.y() - at.y(), 0., at.y() - box.max.y()});
+            if (dx*dx + dy*dy < best) { best = dx*dx + dy*dy; nearest = pieces[p]; }
+        }
+        if (!nearest) throw std::runtime_error("A brim ear could not be matched to a solid part.");
+        ear.pos = (nearest->instances.front()->get_matrix().inverse() * at).cast<float>();
+        nearest->brim_points.push_back(ear);
+    }
     std::vector<std::size_t> instance_plates(staged->instances.size(), staged_plates.size());
     for (std::size_t p = 0; p < staged_plates.size(); ++p)
         for (const auto& member : staged_plates[p]->objects_and_instances)
@@ -9605,6 +9981,55 @@ std::string DocumentSession::merge_parts(const std::string& oid, bool discard_pa
                 {"settings_policy", "last_part"}, {"discarded_part_assembly_poses", has_part_assembly_poses}}.dump();
 }
 
+namespace {
+// OpenMeshCraft reports a backend failure and a mathematically empty result
+// through different channels. Never drop one failed operand of a group.
+bool is_boolean_solid(const TriangleMesh& mesh) {
+    return !mesh.empty() && !mesh.stats().has_open_edges() && mesh.stats().manifold();
+}
+
+void require_boolean_solid(const TriangleMesh& mesh) {
+    if (!is_boolean_solid(mesh))
+        throw std::runtime_error("Mesh Boolean needs closed, manifold parts. Repair the open or non-manifold mesh first.");
+}
+
+TriangleMesh combine_solids(const TriangleMesh& x, const TriangleMesh& y, const std::string& op,
+                            const std::function<bool()>& canceled) {
+    if (canceled()) throw CanceledException();
+    require_boolean_solid(x);
+    require_boolean_solid(y);
+    // An exactly planar intersection of the bounds rules out any shared
+    // volume. Do not round a thin overlap or a small gap into face contact.
+    const Vec3f overlap = x.stats().max.cwiseMin(y.stats().max) - x.stats().min.cwiseMax(y.stats().min);
+    const bool face_contact = (overlap.array() == 0.f).count() == 1 && (overlap.array() > 0.f).count() == 2;
+    if (face_contact && op == "INTERSECTION") return {};
+    if (face_contact && op == "A_NOT_B") return x;
+    std::vector<TriangleMesh> pieces;
+    bool failed = false;
+    MeshBoolean::make_boolean(x, y, pieces, op, canceled, nullptr, [&] { failed = true; });
+    if (canceled()) throw CanceledException();
+    if (failed || (pieces.empty() && op == "UNION"))
+        throw std::runtime_error("Mesh Boolean failed. Check for overlapping or coplanar faces and repair the parts before trying again.");
+    // With a smaller part flush against a larger face, OpenMeshCraft can
+    // drop the smaller shell and return an open surface. Recompute the
+    // union from the two validated originals, never by filling that hole.
+    if (face_contact && op == "UNION" &&
+        std::any_of(pieces.begin(), pieces.end(), [](const TriangleMesh& piece) { return !is_boolean_solid(piece); })) {
+        TriangleMesh joined(x);
+        MeshBoolean::cgal::plus(joined, y);
+        if (canceled()) throw CanceledException();
+        require_boolean_solid(joined);
+        return joined;
+    }
+    TriangleMesh result;
+    for (const auto& piece : pieces) {
+        require_boolean_solid(piece);
+        result.merge(piece);
+    }
+    return result;
+}
+} // namespace
+
 std::string DocumentSession::mesh_boolean_objects(const std::vector<std::string>& a_ids, const std::vector<std::string>& b_ids,
                                                   const std::string& operation, bool keep_originals) {
     std::lock_guard<std::mutex> lock(core_mutex);
@@ -9648,12 +10073,7 @@ std::string DocumentSession::mesh_boolean_objects(const std::vector<std::string>
 
     auto canceled = [this] { return state_->cancel_requested.load(); };
     auto combine = [&](const TriangleMesh& x, const TriangleMesh& y, const char* op) {
-        std::vector<TriangleMesh> pieces;
-        MeshBoolean::mcut::make_boolean(x, y, pieces, op, canceled);
-        if (canceled()) throw CanceledException();
-        TriangleMesh result;
-        for (auto& piece : pieces) result.merge(piece);
-        return result;
+        return combine_solids(x, y, op, canceled);
     };
     // Desktop's group_and_union_by_object: an object's solid parts, united, where they are.
     auto world = [&](std::size_t index) {
@@ -9665,7 +10085,7 @@ std::string DocumentSession::mesh_boolean_objects(const std::vector<std::string>
             if (!volume->is_model_part()) continue;
             TriangleMesh part(volume->mesh());
             part.transform(placement * volume->get_matrix(), true);
-            if (first) { united = std::move(part); first = false; }
+            if (first) { require_boolean_solid(part); united = std::move(part); first = false; }
             else united = combine(united, part, "UNION");
         }
         return united;
@@ -9681,7 +10101,7 @@ std::string DocumentSession::mesh_boolean_objects(const std::vector<std::string>
         }
     } else {
         TriangleMesh total = world(a.front());
-        for (std::size_t i = 1; i < a.size(); ++i) total = combine(total, world(a[i]), operation == "union" ? "UNION" : "INTERSECTION");
+        for (std::size_t i = 1; i < a.size() && !total.empty(); ++i) total = combine(total, world(a[i]), operation == "union" ? "UNION" : "INTERSECTION");
         if (total.facets_count() > 0) results.emplace_back(a.front(), std::move(total));
     }
     if (results.empty()) throw std::runtime_error("Nothing is left after that. The objects may not overlap.");
@@ -9768,12 +10188,7 @@ std::string DocumentSession::mesh_boolean_parts(const std::string& oid, const st
 
     auto canceled = [this] { return state_->cancel_requested.load(); };
     auto combine = [&](const TriangleMesh& x, const TriangleMesh& y, const std::string& how) {
-        std::vector<TriangleMesh> pieces;
-        MeshBoolean::mcut::make_boolean(x, y, pieces, how, canceled);
-        if (canceled()) throw CanceledException();
-        TriangleMesh result;
-        for (auto& piece : pieces) result.merge(piece);
-        return result;
+        return combine_solids(x, y, how, canceled);
     };
     // Every part in the object's coordinates, as the gizmo combines them.
     auto placed = [&](std::size_t index) {
@@ -9794,7 +10209,7 @@ std::string DocumentSession::mesh_boolean_parts(const std::string& oid, const st
         }
     } else {
         TriangleMesh total = placed(a.front());
-        for (std::size_t i = 1; i < a.size(); ++i) total = combine(total, placed(a[i]), op);
+        for (std::size_t i = 1; i < a.size() && !total.empty(); ++i) total = combine(total, placed(a[i]), op);
         if (total.facets_count() > 0) results.emplace_back(a.front(), std::move(total));
     }
     if (results.empty()) throw std::runtime_error("Nothing is left after that. The parts may not overlap.");
@@ -11249,12 +11664,7 @@ std::string DocumentSession::export_stl_all(const std::string& path, bool separa
         throw std::invalid_argument("The export folder is missing");
     auto canceled = [this] { return state_->cancel_requested.load(); };
     auto combine = [&](const TriangleMesh& x, const TriangleMesh& y, const char* op) {
-        std::vector<TriangleMesh> pieces;
-        MeshBoolean::mcut::make_boolean(x, y, pieces, op, canceled);
-        if (canceled()) throw CanceledException();
-        TriangleMesh result;
-        for (auto& piece : pieces) result.merge(piece);
-        return result;
+        return combine_solids(x, y, op, canceled);
     };
     json fallbacks = json::array();
     // One object's parts in its own frame (desktop's mesh_to_export_fff_no_boolean
@@ -11904,11 +12314,7 @@ std::string DocumentSession::mesh_boolean(const std::string& oid, const std::str
     TriangleMesh mesh_a(first->mesh()), mesh_b(second->mesh());
     mesh_a.transform(first->get_matrix(), true);
     mesh_b.transform(second->get_matrix(), true);
-    std::vector<TriangleMesh> pieces;
-    MeshBoolean::mcut::make_boolean(mesh_a, mesh_b, pieces, op, [this] { return state_->cancel_requested.load(); });
-    if (state_->cancel_requested.load()) throw CanceledException();
-    TriangleMesh result;
-    for (auto& piece : pieces) result.merge(piece);
+    auto result = combine_solids(mesh_a, mesh_b, op, [this] { return state_->cancel_requested.load(); });
     if (result.facets_count() == 0) throw std::runtime_error("Nothing is left after that. The parts may not overlap.");
     state_->checkpoint();
     auto* made = object->add_volume(std::move(result), first->type());
@@ -13386,8 +13792,10 @@ DocumentSliceResult DocumentSession::slice(const std::string& output,unsigned wo
         // The desktop keeps every plate's prime tower where all nozzles reach
         // it; export_gcode's nozzle-range check refuses a tower they can't.
         if(config.has("enable_prime_tower")&&config.option("enable_prime_tower")->getBool()){
-            const auto [used,tallest]=plate_tower_inputs(model,config);
-            const auto size=estimate_wipe_tower_size(config,used,tallest);
+            std::set<int> used;
+            const auto tallest=plate_tower_inputs(model,config,plate_index,used);
+            if(!expand_tower_filaments(config,used))throw std::runtime_error("Invalid mixed filament for prime tower");
+            const auto size=estimate_wipe_tower_size(config,int(used.size()),tallest);
             if(size.x()>EPSILON&&size.y()>EPSILON){
                 const auto tower=place_prime_tower(config,plate_index,size,tallest,state_->catalog().printer_model_id(config));
                 for(const auto& [key,value]:{std::pair{"wipe_tower_x",tower.position.x()},std::pair{"wipe_tower_y",tower.position.y()}}){
@@ -13501,7 +13909,7 @@ DocumentSliceResult DocumentSession::slice(const std::string& output,unsigned wo
         }
         mark_phase("export_gcode_and_checks");
         if (progress) try { progress({package ? 81 : 90, "Building preview…", result.revision}); } catch (...) {}
-        auto built=build_preview(processed,max_segments,result.revision,[&]{check_cancel();}, directory / "preview-layers.zip", binary_overview, 2000000, &arena);
+        auto built=build_preview(processed,max_segments,result.revision,[&]{check_cancel();}, directory / "preview-layers.zip", binary_overview, 2000000, &arena, &report.at("routing"));
         if (binary_overview && built.preview["binary_overview"].value("complete", false)) owned_outputs.push_back(directory / "preview-overview.bin");
         auto& preview=built.preview;const auto& tools=built.tools;const auto& roles=built.roles;const auto& tool_roles=built.tool_roles;
         const std::size_t source_segments=built.source_segments;

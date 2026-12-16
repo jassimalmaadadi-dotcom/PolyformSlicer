@@ -2,6 +2,7 @@
 #include "DocumentTriangleBudget.hpp"
 #include "Engine.hpp"
 #include "SnapshotResponse.hpp"
+#include "SliceStatistics.hpp"
 #include "PackageInternal.hpp"
 #include "ProfileCatalog.hpp"
 #include "PaintSection.hpp"
@@ -52,7 +53,8 @@ void verify_slice_phase_times(const json& report) {
 void write(const document_fs::path& p,const std::string& text){std::ofstream f(p);f<<text;if(!f)throw std::runtime_error("Cannot write test evidence");}
 template<class F> void reject(F fn,const std::string& name){bool failed=false;try{fn();}catch(const std::exception&){failed=true;}require(failed,"Expected rejection: "+name);}
 
-void write_model_package(const document_fs::path& path,const std::string& xml,const std::string& part="3D/3dmodel.model",const std::string& target="/3D/3dmodel.model") {
+void write_model_package(const document_fs::path& path,const std::string& xml,const std::string& part="3D/3dmodel.model",const std::string& target="/3D/3dmodel.model",
+                         const std::string& settings=R"({"layer_height":"9"})",const std::map<std::string,std::string>& extra={}) {
     mz_zip_archive zip{};require(Slic3r::open_zip_writer(&zip,path.string()),"Cannot write 3MF fixture");
     const std::string rels="<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"model\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\" Target=\""+target+"\"/></Relationships>";
     const std::string types="<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>";
@@ -62,8 +64,10 @@ void write_model_package(const document_fs::path& path,const std::string& xml,co
     // active print settings.
     for(const auto& entry:std::vector<std::pair<std::string,std::string>>{{part,xml},{"_rels/.rels",rels},{"[Content_Types].xml",types},
         {"Metadata/model_settings.config","<config><object id=\"1\"><metadata key=\"extruder\" value=\"99\"/></object></config>"},
-        {"Metadata/project_settings.config","{\"layer_height\":\"9\"}"},{"Metadata/foreign-slicer.settings","printer=foreign;layer_height=9"}})
+        {"Metadata/project_settings.config",settings},{"Metadata/foreign-slicer.settings","printer=foreign;layer_height=9"}})
         ok=mz_zip_writer_add_mem(&zip,entry.first.c_str(),entry.second.data(),entry.second.size(),MZ_DEFAULT_COMPRESSION)&&ok;
+    for (const auto& [name, data] : extra)
+        ok=mz_zip_writer_add_mem(&zip,name.c_str(),data.data(),data.size(),MZ_DEFAULT_COMPRESSION)&&ok;
     const bool finalized=mz_zip_writer_finalize_archive(&zip),closed=Slic3r::close_zip_writer(&zip);
     require(ok&&finalized&&closed,"Cannot finish 3MF fixture");
 }
@@ -93,6 +97,71 @@ std::string generic_cube_xml(const std::string& application="Other CAD",const st
 }
 void verify_generic_3mf(const document_fs::path& resources,const document_fs::path& output,const Slic3r::DynamicPrintConfig& config,
                         const json& provenance,const std::function<void(const std::string&)>& passed,bool slice) {
+    {
+        Studio::Engine engine(resources.string(), (output/"recovery-work").string());
+        auto run = [&](const json& request) { return json::parse(engine.execute(request.dump())); };
+        const auto base = run({{"command","add_primitive"},{"kind","cube"},{"size_mm",20},{"mesh",false}}).at("document");
+        const auto before = run({{"command","config"}}).at("config");
+        const auto path = (output/"invalid-settings.3mf").string();
+        auto xml = generic_cube_xml("BambuStudio-02.09.01.70");
+        xml.insert(xml.find("<triangle ") + 10, R"(paint_color="8" )");
+        write_model_package(path, xml, "3D/3dmodel.model", "/3D/3dmodel.model", "{",
+                            {{"Metadata/plate_1.gcode","untrusted"},{"Metadata/plate_1.png","untrusted"}});
+        for (const auto* command : {"open","append","validate_3mf_append"}) {
+            const auto refused = run({{"command",command},{"path",path},{"offer_geometry_recovery",true},{"mesh",false}});
+            require(!refused.at("success").get<bool>() && refused.at("geometry_recovery_available") == true &&
+                    !refused.contains("open_token"), "Invalid settings did not require explicit recovery");
+        }
+        auto snapshot = [&] { return run({{"command","snapshot"},{"mesh",false}}).at("document"); };
+        require(snapshot().at("revision") == base.at("revision") && snapshot().at("objects") == base.at("objects"),
+                "Offering recovery changed the existing project");
+        json request = {{"command","open"},{"path",path},{"options",{{"geometry_only",true}}},{"defer_commit",true},{"mesh",false}};
+        const auto staged = run(request);
+        require(staged.at("import").at("geometry_only") == true && staged.at("document").at("source_triangle_count") == 48 &&
+                staged.at("document").at("dirty") == true && staged.at("document").at("project_loaded") == false &&
+                snapshot().at("revision") == base.at("revision"), "Recovery did not stage just the geometry");
+        run({{"command","open_discard"}});
+        require(snapshot().at("objects") == base.at("objects"), "Discarding a recovered open changed the original project");
+        request["command"] = "append"; request.erase("defer_commit");
+        require(run(request).at("document").at("objects").size() == 2 && run({{"command","config"}}).at("config") == before,
+                "Recovery changed active settings or did not append the assembly");
+        require(run({{"command","undo"},{"mesh",false}}).at("document").at("objects") == base.at("objects"),
+                "Recovery append did not undo in a single step");
+
+        const auto after_undo = snapshot();
+        for (const auto* bad : {R"({"prime_volume":"12","wiping_volume":"18"})", R"({"prime_volume":"not-a-number"})",
+                                R"({"wiping_volume":"-1"})", R"({"prime_volume":"0"})", R"({"wiping_volume":["1e999"]})"}) {
+            write_model_package(path, xml, "3D/3dmodel.model", "/3D/3dmodel.model", bad);
+            for (const auto* command : {"open", "append", "validate_3mf_append"}) {
+                const auto refused = run({{"command",command},{"path",path},{"offer_geometry_recovery",true},{"mesh",false}});
+                require(refused.at("success") == false && refused.at("geometry_recovery_available") == true &&
+                        !refused.contains("open_token") && snapshot() == after_undo && run({{"command","config"}}).at("config") == before,
+                        "Legacy prime-volume error bypassed recovery or changed the project");
+            }
+        }
+        const std::string header = R"(<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p" unit="centimeter">)";
+        const auto mesh = xml.substr(xml.find("<object "), xml.find("</object>") + 9 - xml.find("<object "));
+        const auto linked = header + "<resources>" + mesh + "</resources><build/></model>";
+        const std::string rels = R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/Objects/a.model"/></Relationships>)";
+        auto linked_project = [&](const std::string& target, int id) {
+            const auto main = header + R"(<metadata name="Application">BambuStudio-02.09.01.70</metadata><resources><object id="1"><components><component p:path=")" +
+                target + "\" objectid=\"" + std::to_string(id) + R"("/></components></object></resources><build><item objectid="1"/></build></model>)";
+            write_model_package(path, main, "3D/3dmodel.model", "/3D/3dmodel.model", R"({"layer_height":{}})",
+                                {{"3D/Objects/a.model",linked},{"3D/_rels/3dmodel.model.rels",rels}});
+        };
+        request["command"] = "open";
+        const auto previous = snapshot();
+        for (const auto* target : {"https://invalid.test/a.model","/3D/Objects/../a.model","/3D/Objects/missing.model","/3D/Objects/a.model"}) {
+            linked_project(target, 2);
+            reject([&] { run(request); }, "unsafe or missing linked mesh");
+            require(snapshot().at("revision") == previous.at("revision"), "Failed recovery changed the document");
+        }
+        linked_project("/3D/Objects/a.model", 1);
+        const auto recovered = run(request).at("document");
+        require(recovered.at("source_triangle_count") == 12 && recovered.at("objects").size() == 1 &&
+                run({{"command","config"}}).at("config") == before, "A linked object ID collided with the build object's ID");
+        passed("3MF explicit recovery: invalid settings, deferred discard, append and undo, local scoped mesh links, stale preview discarded");
+    }
     Studio::DocumentSession model;model.configure_paths(resources.string(),(output/"generic-work").string());model.apply_config(config,provenance.dump());
     const auto original_config=model.config_json();
     auto xml=generic_cube_xml("PrusaSlicer-2.9.0","core");
@@ -1663,7 +1732,9 @@ void verify_cut(const document_fs::path& resources,const document_fs::path& outp
         require(back["volumes"][0]["units"]==""&&std::abs(height(back)-10)<0.01,"Restore to inch brings it back to 10 mm");
         const auto from_meter=execute({{"command","convert_units"},{"object_id",back["id"]},{"type","from_meter"},{"mesh",false}}).at("document")["objects"].back();
         require(from_meter["volumes"][0]["units"]=="meter"&&std::abs(height(from_meter)-10000)<0.5,"From meter scales by 1000");
-        for(int i=0;i<4;++i)execute({{"command","undo"},{"mesh",false}});
+        const auto restored=execute({{"command","convert_units"},{"object_id",from_meter["id"]},{"type","to_meter"},{"mesh",false}}).at("document")["objects"].back();
+        require(restored["volumes"][0]["units"]==""&&std::abs(height(restored)-10)<0.01&&resting(restored),"Restore to meter returns the original cube");
+        for(int i=0;i<5;++i)execute({{"command","undo"},{"mesh",false}});
         require(execute({{"command","snapshot"},{"mesh",false}}).at("document")["objects"].size()==1,"Undo takes every step back");
         passed("units: Convert from inch / meter and Restore, each one undo step");
     }
@@ -1833,6 +1904,43 @@ void verify_object_booleans(const document_fs::path& resources,const document_fs
     reject([&]{execute({{"command","mesh_boolean_objects"},{"a",{a}},{"operation","intersection"}});},"an intersection of one object");
     reject([&]{execute({{"command","mesh_boolean_objects"},{"a",{a}},{"b",{a}},{"operation","difference"}});},"an object on both sides");
     reject([&]{execute({{"command","mesh_boolean_objects"},{"a",{a,b}},{"operation","shake"}});},"an unknown operation");
+    offset[0]=first["instances"][0]["offset_mm"][0].get<double>()+20;
+    const auto touching=execute({{"command","transform"},{"object_id",b},{"instance_id",second["instances"][0]["id"]},{"offset_mm",offset},
+             {"rotation_degrees",second["instances"][0]["rotation_degrees"]},{"scale",second["instances"][0]["scale"]},{"mesh",false}}).at("document");
+    for (const auto* operation : {"union","difference"}) {
+        const bool subtract=std::string(operation)=="difference";
+        const auto result=execute({{"command","mesh_boolean_objects"},{"a",subtract?json::array({a}):json::array({a,b})},
+                                   {"b",subtract?json::array({b}):json::array()},{"operation",operation},{"mesh",false}});
+        const auto extent=size_of(result.at("document"),result.at("boolean").at("object_id").get<std::string>());
+        require(std::abs(extent[0]-(subtract?20:40))<1e-3,"Wrong result on a shared coplanar face");
+        require(execute({{"command","undo"},{"mesh",false}}).at("document").at("objects")==touching.at("objects"),
+                "Undo did not restore both touching objects");
+    }
+    const auto prior=execute({{"command","snapshot"},{"mesh",false}}).at("document");
+    reject([&]{execute({{"command","mesh_boolean_objects"},{"a",{a,b}},{"operation","intersection"}});},"zero-volume contact");
+    require(execute({{"command","snapshot"},{"mesh",false}}).at("document").at("revision")==prior.at("revision"),
+            "An empty intersection changed history");
+    for (bool open : {true,false}) {
+        auto xml=generic_cube_xml();
+        xml.replace(xml.find("<build>"),std::string::npos,R"(<build><item objectid="1"/></build></model>)");
+        const auto first_face=xml.find("<triangle "), length=xml.find("/>",first_face)+2-first_face;
+        if (open) xml.erase(first_face,length);
+        else xml.insert(first_face,xml.substr(first_face,length));
+        const auto fixture=output/(open?"open-operand.3mf":"nonmanifold-operand.3mf");
+        write_model_package(fixture,xml);
+        const auto added=execute({{"command","append"},{"path",fixture.string()},{"mesh",false}}).at("document");
+        const auto invalid=added.at("objects").back().at("id");
+        for (const auto* op : {"union","intersection","difference"}) {
+            const bool diff=std::string(op)=="difference";
+            bool refused=false;
+            try { execute({{"command","mesh_boolean_objects"},{"a",diff?json::array({a}):json::array({a,invalid})},
+                           {"b",diff?json::array({invalid}):json::array()},{"operation",op},{"mesh",false}}); }
+            catch (const std::exception& e) { refused=std::string(e.what()).find("manifold")!=std::string::npos; }
+            require(refused && execute({{"command","snapshot"},{"mesh",false}}).at("document").at("revision")==added.at("revision"),
+                    "Open or non-manifold operand reached a Boolean edit");
+        }
+        execute({{"command","undo"},{"mesh",false}});
+    }
     passed("mesh boolean: objects unite, intersect and subtract into one new object (desktop's object mode), one undo step");
 }
 
@@ -1959,6 +2067,26 @@ void verify_parts(const document_fs::path& resources,const document_fs::path& ou
     const auto opened=run({{"command","open"},{"path",pair_stl.string()},{"mesh",false}}).at("document");
     const auto pair=opened["objects"][0]["id"].get<std::string>();
     require(opened["objects"].size()==1&&opened["objects"][0]["volumes"].size()==1,"The STL opens as one object of one part");
+    {
+        run({{"command","model_settings"},{"targets",json::array({{{"object_id",pair}}})},{"set",{{"wall_loops","4"}}},{"mesh",false}});
+        const auto box=opened["objects"][0]["bounds"];
+        const double x=box["min"][0].get<double>(),y=box["min"][1].get<double>();
+        for (double dx : {0.,30.})
+            run({{"command","brim_ears"},{"object_id",pair},{"action","add"},{"position",{x+dx,y}},{"diameter_mm",6.},{"mesh",false}});
+        const auto eared=run({{"command","snapshot"},{"mesh",false}}).at("document").at("objects");
+        for (const auto* mode : {"parts","objects"}) {
+            const auto result=run({{"command","split"},{"object_id",pair},{"to",mode},{"mesh",false}}).at("document").at("objects");
+            require(result.size()==(std::string(mode)=="parts"?1:2),"Split lost a piece");
+            for (const auto& item : result) {
+                require(item.at("config").at("wall_loops")=="4" && item.at("brim_ears").size()==2/result.size(),
+                        "Split lost object settings or duplicated brim ears");
+                require(std::abs(item.at("brim_ears")[0].at("position")[0].get<double>()-item.at("bounds").at("min")[0].get<double>())<0.001,
+                        "Brim ear shifted away from its part");
+            }
+            require(run({{"command","undo"},{"mesh",false}}).at("document").at("objects")==eared,"Split undo changed brim ears or settings");
+        }
+        for (int i=0;i<3;++i) run({{"command","undo"},{"mesh",false}});
+    }
     const auto parts=run({{"command","split"},{"object_id",pair},{"to","parts"},{"mesh",false}});
     require(parts.at("split").at("parts")==2&&parts.at("document")["objects"][0]["volumes"].size()==2,"Split to parts makes a part per piece");
     run({{"command","undo"},{"mesh",false}});
@@ -2639,17 +2767,28 @@ void verify_parts(const document_fs::path& resources,const document_fs::path& ou
                 return std::stod(line.substr(at+2));};
             require(flow({{"command","profiles"},{"selection",h2c}}).at("success")==true,"The H2C project for the hotend slices failed");
             auto_pa(json::array({spool(pla,"#FF0000",1),spool(petg,"#00FF00",1)}));
+            flow({{"command","settings"},{"values",{{"prime_volume_mode","Fast"},{"flush_multiplier","1,1"},
+                {"flush_multiplier_fast","1,1.5"},{"flush_volumes_matrix","0,100,100,0,0,900,900,0"}}},{"mesh",false}});
+            const auto fast_table = flow({{"command","flush_matrix"}}).at("flush_matrix");
+            require(fast_table.at("multiplier_key")=="flush_multiplier_fast" && fast_table.at("multipliers")[1]==1.5,
+                    "Fast purge editor is showing the normal multiplier");
             const auto shared_sliced=slice_to("flow-dynamics-right-shared");
             routed(shared_sliced,{2,2},"Two filaments on the right nozzle's hotend");
             const auto shared_groups=hotend_groups(shared_sliced);
             require(shared_groups[0]==shared_groups[1]&&second_purge(shared_sliced)>0,
                     "Two right-nozzle filaments share its hotend and purge between them: "+shared_sliced.at("report").at("routing").at("completed").dump());
+            require(shared_sliced.at("report").at("routing").at("peak_flush_mm3")==1350. &&
+                    shared_sliced.at("report").at("routing").at("flush_review").at("effective_mm3")[5]==1350.,
+                    "Fast purge must use the active right-hand multiplier on the actual 900 mm3 change");
+            flow({{"command","undo"},{"mesh",false}});
             auto_pa(json::array({spool(pla,"#FF0000",1),spool(petg,"#00FF00",1,"Standard",0x11)}));
             const auto split_sliced=slice_to("flow-dynamics-right-two-hotends");
             routed(split_sliced,{2,2},"Two filaments on two right hotends");
             const auto split_groups=hotend_groups(split_sliced);
             require(split_groups[0]!=split_groups[1]&&second_purge(split_sliced)==0,
                     "A chosen rack hotend is a hotend change, not a purge: "+split_sliced.at("report").at("routing").at("completed").dump());
+            require(split_sliced.at("report").at("routing").at("peak_flush_mm3")==0.,
+                    "Unused matrix cells must not block a change between separate hotends");
             require(flow({{"command","profiles"},{"selection",h3c}}).at("success")==true,"The H3C project for the hotend slices failed");
             flow({{"command","calibrate"},{"mode","auto_pa_line"},{"nozzle_diameter",0.4},{"plate_type","Textured PEI Plate"},
                   {"filaments",json::array({spool("Bambu PLA Basic @BBL H3C","#FF0000",0,"Standard",0x13),spool("Bambu PLA Basic @BBL H3C","#0000FF",0,"Standard",0x13)})}});
@@ -3264,6 +3403,9 @@ void verify_batch_edits(const document_fs::path& resources,const document_fs::pa
     const auto& suggested=flush["auto"][0];
     require(suggested.size()==filaments*filaments&&suggested[0]==0&&suggested[1].get<int>()>0,"Auto flush volumes are not filled");
     require(flush.at("max_volume")==900,"Flush maximum changed");
+    require(flush.at("manual_max_volume")==2000,"Manual flush limit is missing");
+    for (const auto& plane : flush.at("auto")) for (const auto& value : plane)
+        require(value.get<int>()>=0 && value.get<int>()<=900,"Automatic flush calculation exceeded 900 mm3");
     passed("flushing table: per-nozzle matrices with auto-calculated volumes");
 }
 
@@ -3271,6 +3413,39 @@ void verify_filament_removal_and_3mf_append(const document_fs::path& resources,c
                                             const std::function<void(const std::string&)>& passed) {
     const json two={{"printer","Bambu Lab X1 Carbon 0.4 nozzle"},{"process","0.20mm Standard @BBL X1C"},{"filaments",{"Generic PLA","Generic PETG"}}};
     json one=two;one["filaments"]={"Generic PLA"};
+    {
+        Studio::Engine engine(resources.string(), (output/"staged-append-work").string());
+        auto execute = [&](const json& request) {
+            engine.prepare_operation();
+            return json::parse(engine.execute(request.dump()));
+        };
+        execute({{"command","profiles"},{"selection",one},{"mesh",false}});
+        execute({{"command","add_primitive"},{"kind","cube"},{"size_mm",20},{"mesh",false}});
+        execute({{"command","add_primitive"},{"kind","cube"},{"size_mm",10},{"mesh",false}});
+        execute({{"command","undo"},{"mesh",false}});
+        auto snapshot = [&] { return execute({{"command","snapshot"},{"mesh",false}}).at("document"); };
+        auto config = [&] { return execute({{"command","config"}}).at("config"); };
+        const auto original = snapshot(), settings = config();
+        const auto validation = execute({{"command","validate_3mf_append"},{"path",painted.string()},{"mesh",false}});
+        require(validation.at("import").at("validated_project") == true, "Append fixture did not pass validation");
+        const json append = {{"command","append"},{"path",painted.string()},{"mesh",false},{"append_selection",two},
+                             {"expected_revision",original.at("revision")}};
+        bool prepared = false;
+        engine.prepare_operation();
+        auto canceled = json::parse(engine.execute(append.dump(), [&](int, const std::string& message) {
+            if (message == "Preparing the added filaments…") { prepared = true; engine.cancel(); }
+        }));
+        require(prepared && canceled.at("canceled") == true && snapshot() == original && config() == settings,
+                "Cancellation after palette preparation changed the model, revision, history or settings");
+        require(execute({{"command","redo"},{"mesh",false}}).at("document").at("objects").size() == 2, "Canceled append lost redo");
+        execute({{"command","undo"},{"mesh",false}});
+        auto retry = append;
+        retry["expected_revision"] = snapshot().at("revision");
+        require(execute(retry).at("document").at("objects").size() == 2 && config() != settings, "Append did not commit its palette");
+        require(execute({{"command","undo"},{"mesh",false}}).at("document").at("objects") == original.at("objects") &&
+                config() == settings, "Undo did not remove the appended model and its palette together");
+        passed("3MF palette expansion and append cancel, retain redo and commit as one undo step");
+    }
     {
         Studio::Engine engine(resources.string(),(output/"filament-color-metadata-work").string());
         auto execute=[&](json request){return json::parse(engine.execute(request.dump()));};
@@ -5161,6 +5336,32 @@ void verify_speed_paths(const document_fs::path& resources,const document_fs::pa
 
 void verify_binary_overview(const document_fs::path& resources,const document_fs::path& output,
                             const std::function<void(const std::string&)>& passed) {
+    {
+        using Slic3r::EMoveType;
+        Studio::slice_statistics_detail::PreviewExtrusionTimes times;
+        auto add = [&](EMoveType type, unsigned char slot, float normal, float silent) {
+            Slic3r::GCodeProcessorResult::MoveVertex move;
+            move.type = type; move.extruder_id = slot; move.time = {normal, silent};
+            times.include(move);
+        };
+        add(EMoveType::Travel, 2, 10, 18);
+        add(EMoveType::Extrude, 2, 14, 25);
+        add(EMoveType::Seam, 2, 0, 0);
+        add(EMoveType::Tool_change, 0, 22, 38);
+        add(EMoveType::Extrude, 0, 31, 54);
+        add(EMoveType::Wipe, 0, 41, 63);
+        add(EMoveType::Extrude, 2, 44, 68);
+        Slic3r::PrintEstimatedStatistics estimates{};
+        estimates.modes[0].time = 44; estimates.modes[1].time = 68;
+        json a = json::object(), b = json::object(), absent = json::object();
+        times.append(a, 0, estimates); times.append(b, 2, estimates); times.append(absent, 1, estimates);
+        require(a.at("extrusion_s") == 9 && a.at("silent_extrusion_s") == 16 &&
+                b.at("extrusion_s") == 7 && b.at("silent_extrusion_s") == 12 && absent.empty(),
+                "Extrusion time must follow the real slot, skip overhead and preserve unknown amounts");
+        add(EMoveType::Extrude, 2, 38, 68);
+        json invalid = json::object(); times.append(invalid, 2, estimates);
+        require(!invalid.contains("extrusion_s") && invalid.at("silent_extrusion_s") == 12, "Reversed timeline contaminated a valid mode");
+    }
     const auto gcode=output/"binary-overview-fixture.gcode";
     write(gcode,"G90\nM83\nG1 Z0.2 F1200\nG1 X10 Y10 F3000\n; FEATURE: Outer wall\n"
                 "G1 X20 Y10 E0.4 F1200\nG2 X20 Y20 I0 J5 E0.4 F1200\n"
@@ -5191,6 +5392,11 @@ void verify_binary_overview(const document_fs::path& resources,const document_fs
     require(tools.size()>=2 && roles.size()>=2 && std::any_of(move_pieces.begin(),move_pieces.end(),[](const auto& pair){return pair.second>1;}),
             "Overview fixture must exercise multiple tools, roles and arc subdivisions");
     InspectPackage zip(output/"overview-binary"/"preview-layers.zip"); const auto manifest=json::parse(zip.read("manifest.json"));
+    const auto& info = metadata.at("move_info");
+    require(info.at("schema_version") == 1 && info == manifest.at("move_info") && info.at("filaments").size() == 2 &&
+            std::none_of(info.at("filaments").begin(), info.at("filaments").end(), [](const json& row) {
+                return row.contains("extruder") || row.contains("group");
+            }), "Standalone preview lost move metadata or displayed a synthetic nozzle");
     std::string segment_rows,marker_rows;
     for(std::size_t layer=0;layer<manifest.at("layers").size();++layer) for(std::size_t part=0;part<manifest["layers"][layer].size();++part) {
         const auto piece=zip.read("layers/"+std::to_string(layer)+"/"+std::to_string(part)+".bin");
@@ -6032,6 +6238,16 @@ int main(int argc,char** argv){
             require(slicing.at("extrusion_tool_role_move_counts").at("1").at(std::to_string(int(Slic3r::erBridgeInfill))).get<int>()>0,"material 2 did not exercise actual bridge extrusion");
             std::ifstream preview_file(sliced.preview_path);const auto preview=json::parse(preview_file);
             require(!preview["segments"].empty()&&!preview["layer_z"].empty(),"No actual processed preview toolpaths");
+            const auto& preview_filaments = preview.at("move_info").at("filaments");
+            require(preview_filaments.size() == 2, "Missing preview filament rows");
+            double extrusion_seconds = 0;
+            for (const auto& row : preview_filaments) {
+                const auto& route = slicing.at("routing").at("completed").at(row.at("slot").get<std::size_t>());
+                require(route.at("nozzles").size() == 1 && row.at("extruder") == route.at("nozzles").front().at("logical_extruder") &&
+                        row.at("group") == route.at("nozzles").front().at("nozzle_group"), "Preview must use the completed nozzle route");
+                extrusion_seconds += row.value("extrusion_s", 0.0);
+            }
+            require(extrusion_seconds > 0 && extrusion_seconds <= slicing.at("estimated_seconds").get<double>(), "Invalid preview extrusion intervals");
             report["slice"]=slicing;passed("real two-material bridge/support slice, export and processed layer preview");
             {
                 // Desktop's G-code window: each row names the G-code line of the move it ends on.

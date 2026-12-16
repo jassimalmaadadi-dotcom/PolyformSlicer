@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
         m = model(); auto* modifier = m.objects[0]->add_volume(make_cube(2, 2, 2), ModelVolumeType::PARAMETER_MODIFIER); modifier->config.set_key_value("extruder", new ConfigOptionInt(2)); reject([&] { render(m, c); });
         
         m = model(); modifier = m.objects[0]->add_volume(make_cube(2, 2, 2), ModelVolumeType::PARAMETER_MODIFIER); modifier->config.set_key_value("wall_filament", new ConfigOptionInt(2)); reject([&] { render(m, c); });
-        pass("unsupported alpha, invalid hex, virtual material and material modifier reject");
+        pass("unsupported alpha, invalid hex, malformed virtual material and material modifier reject");
         m = model(); c = config();
         auto* cut = m.objects[0]->add_volume(make_cube(4, 22, 9), ModelVolumeType::NEGATIVE_VOLUME);
         cut->set_offset(Vec3d(3, -3, -1));
@@ -284,7 +284,7 @@ int main(int argc, char** argv) {
         c = config(); c.set_key_value("filament_colour", new ConfigOptionStrings({"#F00000"}));
         c.set_key_value("filament_type", new ConfigOptionStrings({"PLA"})); reject([&] { render(m, c); });
         // Only a syntactically valid multi-color sequence is an explicitly
-        // recoverable thumbnail gap; invalid fields and virtual metadata stay fatal.
+        // recoverable thumbnail gap; invalid fields and malformed virtual metadata stay fatal.
         auto typed = [&](const DynamicPrintConfig& candidate) {
             try { render(m, candidate); } catch (const P::UnsupportedThumbnail&) { return true; }
             catch (const std::exception&) { return false; }
@@ -308,7 +308,7 @@ int main(int argc, char** argv) {
         c = config(); c.set_key_value("filament_mixed_components", new ConfigOptionStrings({"", "invalid"}));
         require(!typed(c), "unvalidated virtual component was treated as unsupported");
         pass("typed unsupported thumbnail classification preserves malformed color and virtual integrity errors");
-        pass("every used paint slot independently rejects alpha/gradient/multicolor/virtual/missing material");
+        pass("every used paint slot independently rejects alpha/gradient/multicolor/malformed virtual/missing material");
         c = config();
         for (const auto& text : {"3", "43", "F", "FC", "04", "D", "F3"}) {
             m = model(); m.objects[0]->volumes[0]->mmu_segmentation_facets.set_triangle_from_string(top_facet, text);

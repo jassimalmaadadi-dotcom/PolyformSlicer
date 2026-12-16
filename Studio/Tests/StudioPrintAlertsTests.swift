@@ -74,6 +74,22 @@ final class StudioPrintAlertsTests: XCTestCase {
         XCTAssertEqual(detector.consume(report("RUNNING"), report("RUNNING", hms: [muted, other])), [.attention(other)])
     }
 
+    func testOnlyVerifiedH2CCancellationAndInternalNoticesChangeLocalNotifications() {
+        let cancelled = report("FAILED", error: 0x0300_400C)
+        let result = StudioPrintEvent.failed(error: "0300-400C")
+        XCTAssertEqual(StudioPrintAlertContent.visible(result, snapshot: cancelled, job: nil, dictionary: .bundled),
+                       .init(title: "Print cancelled", body: "Your print was cancelled."))
+        XCTAssertEqual(StudioPrintAlertContent.visible(result, snapshot: cancelled, job: nil, dictionary: .unavailable)?.title, "Print failed")
+        for code: UInt32 in [0x0002_0005, 0x0002_0006] {
+            let internalNotice = StudioPrintEvent.attention(.init(attr: 0x0500_0600, code: code))
+            XCTAssertNil(StudioPrintAlertContent.visible(internalNotice, snapshot: cancelled, job: nil, dictionary: .bundled))
+            XCTAssertNotNil(StudioPrintAlertContent.visible(internalNotice, snapshot: cancelled, job: nil, dictionary: .unavailable))
+        }
+        for notice in [StudioPrinterHMS(attr: 0x0700_F400, code: 0x0002_0001), .init(attr: 0x0500_0600, code: 0x0002_FFFF)] {
+            XCTAssertNotNil(StudioPrintAlertContent.visible(.attention(notice), snapshot: cancelled, job: nil, dictionary: .bundled))
+        }
+    }
+
     func testAlertWordsNameThePrintOnlyWhenAllowedAndNeverClaimAnUnseenFinish() {
         let finished = StudioPrintAlertContent.make(.finished, job: "Benchy", printer: "JAJM H2C")
         XCTAssertEqual(finished, .init(title: "Print finished", body: "Benchy finished on JAJM H2C."))

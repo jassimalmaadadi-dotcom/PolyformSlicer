@@ -12,8 +12,7 @@ extension StudioDeviceView {
         VStack(spacing: 0) {
             phoneHeader(connection, alertCount: StudioPhonePrinterIssue.count(
                 noticeCount: noticeCodes.count, printError: device.snapshot?.printError,
-                dictionary: StudioHMSDictionary.forPrinter(serial: device.endpoint?.serial,
-                                                           model: device.snapshot?.printerModel, product: device.snapshot?.productName),
+                dictionary: device.alertDictionary,
                 isCurrent: device.statusIsFresh))
             if !nothingSetUp { phonePinnedCamera.padding(.bottom, StudioSpace.x4) }
             phonePrinterCards

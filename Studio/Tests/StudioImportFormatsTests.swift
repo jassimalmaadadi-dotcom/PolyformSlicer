@@ -155,12 +155,106 @@ final class StudioImportFormatsTests: XCTestCase {
 
     // MARK: - Formats
 
+    @MainActor func testDamaged3MFRequiresExplicitRecoveryWithoutApplyingSourceSettings() async throws {
+        let (model, root) = try await cubeProject("recover-3mf")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = Bundle.main.bundleURL.appendingPathComponent("Fixtures/painted-two-material-bridge.3mf")
+        let file = root.appendingPathComponent("Damaged.3mf")
+        var entries: [(name: String, data: Data, deflate: Bool)] = try ["3D/3dmodel.model", "_rels/.rels", "[Content_Types].xml", "Metadata/model_settings.config"].map {
+            ($0, try StudioImportFile.zipEntry($0, in: fixture), true)
+        }
+        let invalid = ##"{"layer_height":{},"filament_settings_id":["foreign 1","foreign 2"],"filament_colour":["#00FF00","#FF0000"]}"##
+        entries.append(("Metadata/project_settings.config", Data(invalid.utf8), true))
+        entries.append(("Metadata/plate_1.gcode", Data("Untrusted G-code".utf8), true))
+        let bytes = StudioStorageZip.archive(entries)
+        try bytes.write(to: file)
+        let original = model.objects.map(\.id), history = model.undoHistory, filaments = model.selection.filaments
+        let printer = model.effectiveSettings["printer_settings_id"]
+        var questions: [StudioImportQuestion.Kind] = []
+        model.importAnswerer = { questions.append($0.kind); return .cancel }
+        for append in [true, false] {
+            let result = await model.importFiles([file], append: append)
+            XCTAssertEqual(result, .cancelled)
+            XCTAssertEqual(model.objects.map(\.id), original)
+            XCTAssertEqual(model.undoHistory, history)
+            XCTAssertEqual(model.selection.filaments, filaments)
+        }
+        XCTAssertEqual(questions, [.recoverGeometry(append: true), .recoverGeometry(append: false)])
+        let originalSettings = try StudioImportFile.zipEntry("Metadata/project_settings.config", in: fixture)
+        for shortRow in ["filament_self_index", "filament_extruder_variant", "extruder_type"] {
+            var settings = try XCTUnwrap(JSONSerialization.jsonObject(with: originalSettings) as? [String: Any])
+            if shortRow == "extruder_type" { settings["nozzle_diameter"] = ["0.4", "0.4"] }
+            else { settings[shortRow] = [shortRow == "filament_self_index" ? "1" : "Direct Drive Standard"] }
+            var damaged = Array(entries.prefix(4))
+            damaged.append(("Metadata/project_settings.config", try JSONSerialization.data(withJSONObject: settings), true))
+            try StudioStorageZip.archive(damaged).write(to: file)
+            questions.removeAll()
+            let result = await model.importFiles([file], append: false)
+            XCTAssertEqual(result, .cancelled, shortRow)
+            XCTAssertEqual(questions, [.recoverGeometry(append: false)], shortRow)
+            XCTAssertEqual(model.objects.map(\.id), original)
+        }
+        try bytes.write(to: file)
+        model.importAnswerer = { _ in .geometryOnly }
+        // The original Bambu fixture includes a fifth mesh with type="other".
+        // It controls infill and must never become a solid or disappear silently.
+        let unsupported = await model.importFiles([file], append: false)
+        XCTAssertEqual(unsupported, .failed)
+        XCTAssertTrue(model.error?.contains("non-model objects") == true, model.error ?? "")
+        XCTAssertEqual(model.objects.map(\.id), original)
+        XCTAssertEqual(model.selection.filaments, filaments)
+        XCTAssertEqual(model.undoHistory, history)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+
+        // Build a separate model-only archive from the four real parts. Keep
+        // their original coordinates, paint, transforms and broken settings.
+        func remove(_ pattern: String, from index: Int) throws {
+            var xml = try XCTUnwrap(String(data: entries[index].data, encoding: .utf8))
+            let range = try XCTUnwrap(xml.range(of: pattern, options: .regularExpression))
+            xml.removeSubrange(range)
+            entries[index].data = Data(xml.utf8)
+        }
+        try remove(#"(?s)<object id="5" type="other">.*?</object>"#, from: 0)
+        try remove(#"<component objectid="5"[^>]*/>"#, from: 0)
+        try remove(#"(?s)<part id="5" subtype="modifier_part"[^>]*>.*?</part>"#, from: 3)
+        let modelFile = root.appendingPathComponent("Model parts.3mf")
+        let modelBytes = StudioStorageZip.archive(entries)
+        try modelBytes.write(to: modelFile)
+        let appended = await model.importFiles([modelFile], append: true)
+        XCTAssertEqual(appended, .success, model.error ?? "")
+        XCTAssertEqual(model.objects.count, 2)
+        XCTAssertEqual(model.selection.filaments, filaments)
+        await model.undo()
+        XCTAssertEqual(model.objects.map(\.id), original)
+        let recovered = await model.importFiles([modelFile], append: false)
+        XCTAssertEqual(recovered, .success, model.error ?? "")
+        let parts = try XCTUnwrap(model.objects.first?.volumes)
+        XCTAssertEqual(parts.count, 4)
+        XCTAssertEqual(parts.map(\.triangleCount), [12, 12, 12, 12])
+        XCTAssertTrue(parts.allSatisfy { $0.kind == .part && $0.ownSettings.isEmpty })
+        XCTAssertTrue(model.changedSinceExport)
+        XCTAssertNil(model.projectFile)
+        XCTAssertNil(model.slicedPlate)
+        XCTAssertNil(model.gcodeViewer)
+        XCTAssertEqual(model.selection.filaments, filaments)
+        XCTAssertEqual(model.effectiveSettings["printer_settings_id"], printer)
+        XCTAssertTrue(model.notice?.contains("slice again") == true)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(try Data(contentsOf: modelFile), modelBytes)
+    }
+
     @MainActor func testASTEPFileImportsWithTheChosenDetail() async throws {
         let (model, root) = try await cubeProject("step")
         let remembered = StudioSTEPOptions.remembered()
         defer { remembered.remember() }
         let step = root.appendingPathComponent("Box.step")
         try boxSTEP(20).write(to: step, atomically: true, encoding: .utf8)
+        let original = model.objects.map(\.id), history = model.undoHistory
+        model.importAnswerer = { _ in .cancel }
+        let canceled = await model.importFiles([step], append: false)
+        XCTAssertEqual(canceled, .cancelled)
+        XCTAssertEqual(model.objects.map(\.id), original)
+        XCTAssertEqual(model.undoHistory, history)
         var asked: [StudioImportQuestion.Kind] = []
         model.importAnswerer = { question in asked.append(question.kind); return .step(StudioSTEPOptions(detail: .draft, split: false)) }
         await model.importFiles([step], append: true)

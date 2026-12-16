@@ -138,7 +138,7 @@ import XCTest
         XCTAssertEqual(inventory.spools.first?.remainingGrams, 640)
         // Values read back from an older file are drawn without trapping.
         XCTAssertEqual(StudioSpoolAmount(grams: 1e19, exact: false, fraction: nil).text, "≈100000 g")
-        XCTAssertEqual(StudioSpoolAmount(grams: .infinity, exact: true, fraction: nil).text, "0 g")
+        XCTAssertEqual(StudioSpoolAmount(grams: .infinity, exact: true, fraction: nil).text, "Unknown")
         XCTAssertEqual(StudioGramsRow.format(-1e300), "0")
         XCTAssertEqual(StudioGramsRow.format(.nan), "0")
     }
@@ -335,6 +335,53 @@ import XCTest
         inventory.setRemaining(spool.id, grams: -5)
         inventory.setRemaining(spool.id, grams: .nan)
         XCTAssertEqual(inventory.spool(spool.id)?.remainingGrams, 640)
+    }
+
+    func testNotesFollowTheSpoolAcrossSlotsAndRelaunch() throws {
+        let url = try temporaryURL()
+        let inventory = StudioSpoolInventory(url: url)
+        let start = try Self.snapshot([Self.rfidTray()])
+        inventory.observe(start, printerSHA256: Self.printer)
+        let first = try XCTUnwrap(inventory.noteSpool(on: A1, printerSHA256: Self.printer, tray: start.ams[0].trays[0]))
+        XCTAssertNil(first.note)
+        XCTAssertTrue(inventory.update(first.id) { $0.note = "Dry before use" })
+        let swapped = try Self.snapshot([Self.rfidTray(uuid: "ABCDEF012345"), Self.rfidTray(id: "1")])
+        XCTAssertNil(inventory.noteSpool(on: A1, printerSHA256: Self.printer, tray: swapped.ams[0].trays[0]), "A held mount cannot leak the old note")
+        inventory.observe(swapped, printerSHA256: Self.printer)
+        let copy = StudioSpoolInventory(url: url)
+        XCTAssertNil(copy.noteSpool(on: A1, printerSHA256: Self.printer, tray: swapped.ams[0].trays[0])?.note)
+        XCTAssertEqual(copy.noteSpool(on: A2, printerSHA256: Self.printer, tray: swapped.ams[0].trays[1])?.note, "Dry before use")
+        XCTAssertNil(copy.noteSpool(on: A2, printerSHA256: Self.otherPrinter, tray: swapped.ams[0].trays[1]))
+        XCTAssertTrue(copy.update(first.id) { $0.note = nil })
+        XCTAssertNil(StudioSpoolInventory(url: url).spool(first.id)?.note)
+    }
+
+    func testLocalNoteRequiresTheTrackedSpoolAndMatchingTray() throws {
+        let inventory = StudioSpoolInventory(url: nil)
+        let tray = try Self.snapshot([Self.thirdPartyTray()]).ams[0].trays[0]
+        let spool = try XCTUnwrap(inventory.add(.init(tray: tray), mountOn: A3, printerSHA256: Self.printer, tray: tray))
+        inventory.update(spool.id) { $0.note = "Sample" }
+        XCTAssertEqual(inventory.noteSpool(on: A3, printerSHA256: Self.printer, tray: tray)?.note, "Sample")
+        let replacement = try Self.snapshot([Self.thirdPartyTray(color: "303030FF")]).ams[0].trays[0]
+        XCTAssertNil(inventory.noteSpool(on: A3, printerSHA256: Self.printer, tray: replacement))
+        var empty = tray
+        empty.isPresent = false
+        XCTAssertNil(inventory.noteSpool(on: A3, printerSHA256: Self.printer, tray: empty))
+    }
+
+    func testUnknownTaggedAmountNeverLooksFullOrEmptyAndQualifiedZeroStaysZero() throws {
+        let inventory = StudioSpoolInventory(url: nil)
+        let blank = try Self.snapshot([Self.rfidTray(remain: 0, grams: 0)], detection: false)
+        inventory.observe(blank, printerSHA256: Self.printer)
+        XCTAssertEqual(inventory.spools.first?.amount.text, "Unknown")
+        XCTAssertNil(inventory.amounts(printerSHA256: Self.printer)[A1])
+        inventory.observe(try Self.snapshot([Self.rfidTray(remain: 0)]), printerSHA256: Self.printer)
+        XCTAssertEqual(inventory.spools.first?.amount.text, "≈0 g")
+        inventory.observe(try Self.snapshot([Self.rfidTray(remain: 0, grams: 238)]), printerSHA256: Self.printer)
+        XCTAssertEqual(inventory.spools.first?.amount.text, "238 g")
+        inventory.observe(blank, printerSHA256: Self.printer)
+        XCTAssertEqual(inventory.spools.first?.remainingGrams, 238, "The last good measurement is retained")
+        XCTAssertEqual(inventory.spools.first?.amount.text, "Unknown")
     }
 
     // MARK: Device presentation

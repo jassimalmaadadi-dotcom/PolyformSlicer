@@ -389,6 +389,42 @@ final class StudioBinaryOverviewTests: XCTestCase {
         }
     }
 
+    func testPreviewMoveMetadataForBinarySampledAndLegacyRows() throws {
+        var b = a
+        b[7] = 2; b[19] = 40
+        let (url, _, metadata) = try fixture(rows: [a, b])
+        var body = metadata
+        let info: [String: Any] = ["schema_version": 1, "objects": [[1, 4, 19], [40, 42, 7]],
+            "filaments": [["slot": 0, "extruder": 2, "group": 0, "extrusion_s": 74], ["slot": 2]]]
+        body["move_info"] = info
+        try JSONSerialization.data(withJSONObject: body).write(to: url)
+        let binary = try StudioSliceOutput.load(url: url, expectedRevision: 7)
+        let details = try XCTUnwrap(binary.moveInfo)
+        XCTAssertEqual(StudioPreviewMoveInfo.toolLabel(binary.segments[0], info: details), "Nozzle 2 · Group 0 · Filament 1")
+        XCTAssertEqual(StudioPreviewMoveInfo.toolLabel(binary.segments[1], info: details), "Nozzle unknown · Filament 3")
+        XCTAssertEqual(StudioSliceStatistics.extrusionTimeText(details.filament(0)?.extrusion_s), "Extrusion ≈1m14s")
+        XCTAssertNil(details.filament(0)?.silent_extrusion_s)
+        for invalid in [Float(0), -1, .nan, .infinity] { XCTAssertNil(StudioSliceStatistics.extrusionTimeText(invalid)) }
+        XCTAssertNil(StudioSliceStatistics.extrusionTimeText(details.filament(2)?.extrusion_s))
+        body.removeValue(forKey: "binary_overview")
+        body["display_only_sampling"] = true
+        body["segments"] = [b]
+        let sampled = try StudioSliceOutput.decode(data: JSONSerialization.data(withJSONObject: body), expectedRevision: 7)
+        XCTAssertEqual(sampled.moveInfo?.objectLabel(sourceMove: Int(sampled.segments[0][19])), 7)
+        XCTAssertNil(sampled.moveInfo?.objectLabel(sourceMove: 39))
+        body.removeValue(forKey: "move_info")
+        let legacy = try StudioSliceOutput.decode(data: JSONSerialization.data(withJSONObject: body), expectedRevision: 7)
+        XCTAssertNil(legacy.moveInfo)
+        XCTAssertEqual(StudioPreviewMoveInfo.toolLabel(legacy.segments[0], info: legacy.moveInfo), "Nozzle unknown · Filament 3")
+        var unknown = a; unknown[7] = 255
+        XCTAssertEqual(StudioPreviewMoveInfo.toolLabel(unknown, info: details), "Nozzle unknown · Filament unknown")
+        body["move_info"] = ["schema_version": 1, "objects": [[1, 3, 4], [3, 8, 5]],
+                              "filaments": [["slot": 0, "extruder": 1, "group": 2], ["slot": 0, "extruder": 2, "group": 3]]] as [String: Any]
+        let ambiguous = try StudioSliceOutput.decode(data: JSONSerialization.data(withJSONObject: body), expectedRevision: 7)
+        XCTAssertTrue(ambiguous.moveInfo?.labels.isEmpty == true)
+        XCTAssertNil(ambiguous.moveInfo?.filament(0))
+    }
+
     func testLosslessBinaryPreservesEveryFieldMarkerAndTimeline() throws {
         var b = a; b[0] = 10; b[3] = 20; b[19] = 2; b[18] = 10
         let rows = [a, b], markers: [[Double]] = [[10,0,0.2,0,3,2,10]]

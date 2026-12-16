@@ -12,6 +12,19 @@ final class StudioDesktopSettingsTests: XCTestCase {
         XCTAssertEqual(pages.first?.groups.dropFirst().first?.rows.first?.label, "Default")
     }
 
+    func testPaintAndEmbeddedSeamAppearBesideTheirRelatedProcessOptions() throws {
+        let layout = try XCTUnwrap(StudioDesktopSettingsLayout.bundled)
+        let groups = layout.pages.filter { $0.scope == "process" && !$0.fallback }.flatMap(\.groups)
+        for (id, previous, key) in [
+            ("process.quality.seam", "seam_placement_away_from_overhangs", "seam_embedded_headroom"),
+            ("process.strength.top-bottom-shells", "bottom_color_penetration_layers", "cross_part_color_penetration")
+        ] {
+            let group = try XCTUnwrap(groups.first { $0.id == id })
+            let keys = group.rows.flatMap(\.options).map(\.key)
+            XCTAssertEqual(try XCTUnwrap(keys.firstIndex(of: key)), try XCTUnwrap(keys.firstIndex(of: previous)) + 1)
+        }
+    }
+
     func testTheSourceMisspellingOfBedAdhesionIsCorrectedForDisplayOnly() throws {
         let layout = try XCTUnwrap(StudioDesktopSettingsLayout.bundled)
         let group = try XCTUnwrap(layout.pages.flatMap(\.groups).first { $0.id == "process.others.bed-adhension" })
@@ -47,7 +60,7 @@ final class StudioDesktopSettingsTests: XCTestCase {
     func testManifestKeepsUnmappedKeysReachableWithoutCallingThemDesktopRows() throws {
         let layout = try XCTUnwrap(StudioDesktopSettingsLayout.bundled)
         let keys = Set(layout.pages.flatMap(\.groups).flatMap(\.rows).flatMap(\.options).map(\.key))
-        XCTAssertEqual(keys.count, 657)
+        XCTAssertEqual(keys.count, 659)
         XCTAssertTrue(layout.pages.filter(\.fallback).allSatisfy { $0.title == "Additional settings" })
         XCTAssertTrue(layout.pages.filter(\.fallback).flatMap(\.groups).flatMap(\.rows).allSatisfy(\.fallback))
         for page in layout.pages {

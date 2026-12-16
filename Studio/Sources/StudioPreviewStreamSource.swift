@@ -346,7 +346,7 @@ actor StudioPreviewStreamSource {
               let ordinal = index.parts.firstIndex(where: { $0.layer == layer && $0.part == part }) else { throw Failure.invalidCache }
         let rows = try page(ordinal)
         var preview = SlicePreview(layerHeights: index.layerHeights, segments: rows.segments, sampled: false,
-            markers: rows.markers, detailArchive: artifact.sourceArchive, detailRevision: index.revision, rangesOverride: ranges)
+            markers: rows.markers, detailArchive: artifact.sourceArchive, detailRevision: index.revision, rangesOverride: ranges, moveInfo: index.moveInfo)
         preview.sourceRowBase = index.parts[ordinal].segments.first
         try Task.checkCancellation()
         guard preview.isPrepared else { throw CancellationError() }

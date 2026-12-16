@@ -42,6 +42,7 @@ struct StudioPreviewChunkIndex: Codable, Sendable {
     let segmentChunks: [Chunk]; let markerChunks: [Chunk]
     let metadata: Metadata
     let printedBounds: Bounds?
+    var moveInfo: StudioPreviewMoveInfo? = nil
 }
 
 struct StudioPreparedPreviewChunks: Sendable {
@@ -213,7 +214,7 @@ enum StudioPreviewChunkPreparation {
             extrusionTools: values.extrusionTools, extrusionRoles: values.extrusionRoles, firstGcodeLines: firstLines)
         let index = Index(schemaVersion: 2, complete: true, revision: revision, sourceArchiveSHA256: sourceHash, layerHeights: heights,
             sourceSegments: sourceSegments, sourceMarkers: sourceMarkers, drawSegments: drawSegments, drawMarkers: sourceMarkers,
-            parts: parts, layers: layers, segmentChunks: segments, markerChunks: markers, metadata: displayMetadata, printedBounds: bounds)
+            parts: parts, layers: layers, segmentChunks: segments, markerChunks: markers, metadata: displayMetadata, printedBounds: bounds, moveInfo: manifest.move_info)
         let encoded = try JSONEncoder().encode(index)
         guard encoded.count <= 64 << 20 else { throw Failure.incomplete }
         try encoded.write(to: staging.appendingPathComponent("index.json"), options: .withoutOverwriting)
@@ -280,7 +281,7 @@ enum StudioPreviewChunkPreparation {
                         result.metadata.includeMarker(row); markerIdentities.append(SIMD2(UInt64(row[5]), UInt64(row[6])))
                     })
                 result.lastSegment = previousSegment; result.lastMarker = previousMarker
-                guard let draw = Draw.prepare(segments: rows.segments, markers: rows.markers,
+                guard let draw = Draw.prepare(segments: rows.segments, markers: rows.markers, moveInfo: manifest.move_info,
                     isCancelled: { isCancelled() || Task.isCancelled }) else { throw CancellationError() }
                 guard draw.markers.count == job.markers else { throw Failure.incomplete }
                 if !draw.segments.isEmpty {

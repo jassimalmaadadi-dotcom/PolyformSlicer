@@ -99,6 +99,17 @@ def validate_base(platform):
     require(data.get("qualified_link") is True and data.get("source_commit") == PIN and
             data.get("platform") == platform and data.get("architecture") == "arm64", "Qualified pinned arm64 base contract required")
     require(data["probe_macho"]["minimum_os"] == [26, 0, 0] and data["probe_macho"]["sdk"] == [27, 0, 0], "Base OS/SDK must be 26/27")
+    from native_inputs import PATCH_MANIFEST, reviewed_stack, verify_omc
+    reviewed_stack()
+    require(data.get("patch_manifest_sha256") == digest(PATCH_MANIFEST),
+            "Engine patches changed. Rebuild the native archives and export a new link contract.")
+    omc = data.get("openmeshcraft")
+    require(isinstance(omc, dict) and isinstance(omc.get("prefix"), str),
+            "Missing OpenMeshCraft provenance. Export a new native link contract.")
+    prefix = Path(omc["prefix"])
+    require(str(prefix / "include") in data["headers"] and
+            verify_omc(prefix, platform, [item["path"] for item in data["archives"]]) == omc,
+            "OpenMeshCraft qualification changed. Export a new native link contract.")
     for name, expected in data["native_sources"].items():
         require(digest(name) == expected, "Native source changed after base qualification: " + name)
     for archive in data["archives"]:

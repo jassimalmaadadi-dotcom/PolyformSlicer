@@ -1150,6 +1150,11 @@ private enum StudioRecoveryProject {
         // can interrupt presentation refresh after a real accepted core edit.
         let result = responseInterceptor?(value, response.value) ?? response.value
         if Self.jsonBoolean(result["canceled"]) == true { throw CancellationError() }
+        if Self.jsonBoolean(request["offer_geometry_recovery"]) == true,
+           Self.jsonBoolean(result["success"]) == false,
+           Self.jsonBoolean(result["geometry_recovery_available"]) == true {
+            throw StudioImportSettingsError()
+        }
         if Self.jsonBoolean(result["conflict_confirmation_required"]) == true {
             let report = result["report"] as? [String: Any]
             let plates = (report?["conflicts"] as? [[String: Any]] ?? []).compactMap { entry -> String? in
@@ -4219,59 +4224,111 @@ private enum StudioRecoveryProject {
                 return false
             }
         }
-        // Stage and check companions before changing the current filament list.
-        if append { await addFilaments(for: staged.url) }
-        var imported = false, committed = false
-        await perform(label, kind: append ? .importEdit : .document) {
-            if selectedPlate != nil, revision != sourceRevision {
-                throw StudioProblem.message("The current project changed while you were choosing a plate. Open the file again.")
-            }
-            if !append { replacingProject = true }
-            defer { replacingProject = false }
-            let existing = Set(objects.map(\.id))
-            var request: [String: Any] = ["command": append ? "append" : "open", "path": staged.url.path]
-            if !options.isEmpty { request["options"] = options }
-            importStopLabel = append ? "Adding" : "Opening"
-            let response: [String: Any]
+        var imported = false, committed = false, offerRecovery = false
+        // Only propose a palette here. Native append commits it with the
+        // imported model, never as a separate profile or history change.
+        var appendPalette: (selection: [String: Any], hasColors: Bool, added: Int)?
+        if append, hasObjects, let file = StudioImportFile.projectFilaments(staged.url),
+           min(file.names.count, 32) > selection.filaments.count {
             do {
-                defer { importStopLabel = nil }
-                // The replacement scene has been decoded before native
-                // commit. Bind its saved-file identity at that same boundary.
-                response = try await command(request, didSucceed: { [self] in
-                    committed = true; importStopLabel = nil
-                    if !append {
-                        title = selectedPlate.map { "\(name) – Plate \($0.id)" } ?? name
-                        historyProjectID = UUID()
-                        changedSinceExport = selectedPlate != nil
-                        projectFile = selectedPlate == nil ? staged.link : nil
-                        committedProjectReplacement()
+                let checked = try await lane.run(.output, label: label) {
+                    importStopLabel = "Checking"
+                    defer { importStopLabel = nil }
+                    return try await command(["command": "validate_3mf_append", "path": staged.url.path,
+                                              "offer_geometry_recovery": true, "mesh": false])
+                }
+                let summary = checked["import"] as? [String: Any]
+                if Self.jsonBoolean(summary?["validated_project"]) == true {
+                    appendPalette = proposedAppendPalette(file)
+                }
+            } catch is StudioImportSettingsError {
+                offerRecovery = true
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                if error is CancellationError || error is StudioActionStopped { return nil }
+                report(error)
+                return false
+            }
+        }
+        func attemptImport(geometryOnly: Bool) async {
+            await perform(label, kind: append ? .importEdit : .document) {
+                guard !importStopped, !Task.isCancelled else { throw CancellationError() }
+                if selectedPlate != nil || geometryOnly || appendPalette != nil, revision != sourceRevision {
+                    throw StudioProblem.message("The current project changed during import. Open the file again.")
+                }
+                if !append { replacingProject = true }
+                defer { replacingProject = false }
+                let existing = Set(objects.map(\.id))
+                var request: [String: Any] = ["command": append ? "append" : "open", "path": staged.url.path]
+                if geometryOnly {
+                    request["options"] = ["geometry_only": true]
+                } else {
+                    if !options.isEmpty { request["options"] = options }
+                    if let appendPalette {
+                        request["append_selection"] = appendPalette.selection
+                        request["expected_revision"] = sourceRevision
+                        request["apply_filament_colors"] = appendPalette.hasColors
+                        request["repair_invalid_routing"] = routingState.globalRequiresRepair
                     }
-                })
+                    if kind == .threeMF && selectedPlate == nil { request["offer_geometry_recovery"] = true }
+                }
+                importStopLabel = append ? "Adding" : "Opening"
+                let response: [String: Any]
+                do {
+                    defer { importStopLabel = nil }
+                    // The replacement scene has been decoded before native
+                    // commit. Bind its saved-file identity at that same boundary.
+                    response = try await command(request, didSucceed: { [self] in
+                        committed = true; importStopLabel = nil
+                        if !append {
+                            title = selectedPlate.map { "\(name) – Plate \($0.id)" } ?? name
+                            historyProjectID = UUID()
+                            changedSinceExport = selectedPlate != nil || geometryOnly
+                            projectFile = selectedPlate == nil && !geometryOnly ? staged.link : nil
+                            if geometryOnly { invalidateSliceArtifacts() }
+                            committedProjectReplacement()
+                        }
+                    })
+                } catch is StudioImportSettingsError {
+                    offerRecovery = true
+                    return
+                }
+                if !geometryOnly, let added = appendPalette?.added {
+                    notice = "Added \(added) \(added == 1 ? "filament" : "filaments") for \(url.lastPathComponent)."
+                    noticeStays = true
+                }
+                if !geometryOnly, selectedPlate == nil, let entry = staged.recent { recent.add(entry) }
+                // Select what was just opened or imported, never an old object.
+                if append {
+                    selectedObjectID = objects.first { !existing.contains($0.id) }?.id
+                } else {
+                    selectFirstMemberOnActivePlate()
+                }
+                prepareFramingRequest = StudioPrepareFramingRequest(objectIDs:
+                    Set((append ? objects.filter { !existing.contains($0.id) } : objects).map(\.id)))
+                let report = response["import"] as? [String: Any]
+                if announceImport, let note = Self.importNote(report, file: url.lastPathComponent, missing: staged.missing) {
+                    // An import note stays until dismissed; a units note can be undone from it.
+                    notice = note
+                    noticeStays = true
+                    noticeAction = unitsRestoreAction(report, imported: (append ? objects.filter { !existing.contains($0.id) } : objects).map(\.id))
+                }
+                modelAdvice = StudioModelAdvice.advice(for: append ? objects.filter { !existing.contains($0.id) } : objects)
+                // Imported source files can be temporary or security scoped; make
+                // Studio's owned copy durable before releasing that source.
+                workspace = .prepare
+                try await reloadSettings()
+                if !geometryOnly, let source = staged.printer { captureImportedPrinter(source) }
+                try await saveRecoveryNow()
+                imported = true
             }
-            if selectedPlate == nil, let entry = staged.recent { recent.add(entry) }
-            // Select what was just opened or imported, never an old object.
-            if append {
-                selectedObjectID = objects.first { !existing.contains($0.id) }?.id
-            } else {
-                selectFirstMemberOnActivePlate()
+        }
+        if !offerRecovery { await attemptImport(geometryOnly: false) }
+        if offerRecovery, !committed, !importStopped {
+            let question = StudioImportQuestion(file: name, kind: .recoverGeometry(append: append))
+            if await ask(question) == .geometryOnly, !importStopped, !Task.isCancelled {
+                await attemptImport(geometryOnly: true)
             }
-            prepareFramingRequest = StudioPrepareFramingRequest(objectIDs:
-                Set((append ? objects.filter { !existing.contains($0.id) } : objects).map(\.id)))
-            let report = response["import"] as? [String: Any]
-            if announceImport, let note = Self.importNote(report, file: url.lastPathComponent, missing: staged.missing) {
-                // An import note stays until dismissed; a units note can be undone from it.
-                notice = note
-                noticeStays = true
-                noticeAction = unitsRestoreAction(report, imported: (append ? objects.filter { !existing.contains($0.id) } : objects).map(\.id))
-            }
-            modelAdvice = StudioModelAdvice.advice(for: append ? objects.filter { !existing.contains($0.id) } : objects)
-            // Imported source files can be temporary or security scoped; make
-            // Studio's owned copy durable before releasing that source.
-            workspace = .prepare
-            try await reloadSettings()
-            if let source = staged.printer { captureImportedPrinter(source) }
-            try await saveRecoveryNow()
-            imported = true
         }
         if imported {
             if append { printerSync.projectDidLoad() }
@@ -4305,7 +4362,7 @@ private enum StudioRecoveryProject {
 
     /// Desktop's TextureImportDialog adds a filament for each colour that has
     /// none in the project (a copy of the last filament, in that colour, up to
-    /// 32), as one undo step before the import, like `addFilaments(for:)`.
+    /// 32), as one undo step before the coloured mesh import.
     /// The 1-based filament for each colour, or nil when they couldn't be added.
     private func colorFilaments(_ choices: [StudioImportColorChoice], palette: [String]) async -> [Int]? {
         let have = selection.filaments.count
@@ -4372,10 +4429,10 @@ private enum StudioRecoveryProject {
     /// A 3MF project with more filaments than this project: add the rest
     /// (its own presets where this printer has them, else a copy of the
     /// last filament) with the file's colours, up to 32. One undo step.
-    private func addFilaments(for url: URL) async {
-        guard hasObjects, let file = StudioImportFile.projectFilaments(url) else { return }
+    private func proposedAppendPalette(_ file: (names: [String], colors: [String]))
+        -> (selection: [String: Any], hasColors: Bool, added: Int)? {
         let have = selection.filaments.count, want = min(file.names.count, 32)
-        guard want > have else { return }
+        guard want > have else { return nil }
         var proposed = selection
         var colors = effectiveSettings["filament_colour"].flatMap(StudioSettingStringVectorCodec.decode)
         if colors?.count != have || colors?.allSatisfy({ StudioPrinterSync.normalizedColor($0) != nil }) != true { colors = nil }
@@ -4387,11 +4444,12 @@ private enum StudioRecoveryProject {
                 colors?[index] = String(color.prefix(7))
             }
         }
-        if await selectProfiles(proposed, expectedRevision: revision, materialColors: colors) {
-            // Part of the import's note: it stays until dismissed.
-            notice = "Added \(want - have) \(want - have == 1 ? "filament" : "filaments") for \(url.lastPathComponent)."
-            noticeStays = true
+        var values = proposed.commandValue
+        if let colors {
+            values["overrides"] = ["filament_colour": StudioSettingStringVectorCodec.encode(colors),
+                                   "curr_bed_type": proposed.bedType]
         }
+        return (values, colors != nil, want - have)
     }
 
     /// What an import changed beyond adding models, in plain words: units
@@ -5157,6 +5215,15 @@ private enum StudioRecoveryProject {
             table = (response["flush_matrix"] as? [String: Any]).flatMap(StudioFlushMatrix.init(json:))
         }
         return table
+    }
+
+    /// Recheck the current printer after any earlier queued edits finish.
+    func applyFlushMatrix(_ table: StudioFlushMatrix, revision expected: UInt64,
+                          device: StudioDeviceStore, binding: StudioH2CObservationBinding?) async {
+        _ = await updateSettings(table.settingValues, validate: {
+            let current = StudioFlushCapability.current(model: self, device: device)
+            return self.documentRevision == expected && table.problem(largeManual: current.allowsLargeManual(for: binding)) == nil
+        }, acknowledge: nil)
     }
 
     // MARK: Layer markers (desktop layer slider: pause, filament change, G-code)

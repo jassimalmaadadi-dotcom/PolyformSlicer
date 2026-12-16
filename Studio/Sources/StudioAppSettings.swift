@@ -89,7 +89,7 @@ private struct StudioAboutNotice: ViewModifier {
     @Environment(\.openURL) private var openURL
 
     @State private var showsSource = false
-    private let bundledSource = Bundle.main.url(forResource: "Polyform-Slicer-iOS-1.1.4-124.79-source.tar", withExtension: "gz")
+    private let bundledSource = Bundle.main.url(forResource: "Polyform-Slicer-iOS-1.1.5-124.81-source.tar", withExtension: "gz")
 
     func body(content: Content) -> some View {
         content.alert("About Polyform Slicer", isPresented: $isPresented) {
@@ -97,7 +97,7 @@ private struct StudioAboutNotice: ViewModifier {
                 Button("Save or share source code") { showsSource = true }
             } else {
                 Button("Download source code") {
-                    if let source = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.4-beta.12479/Polyform-Slicer-iOS-1.1.4-124.79-source.tar.gz") {
+                    if let source = URL(string: "https://github.com/jassimalmaadadi-dotcom/PolyformSlicer/releases/download/v1.1.5-beta.12481/Polyform-Slicer-iOS-1.1.5-124.81-source.tar.gz") {
                         openURL(source)
                     }
                 }

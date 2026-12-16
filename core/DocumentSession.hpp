@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include <nlohmann/json_fwd.hpp>
@@ -22,6 +23,10 @@ struct DocumentProgress {
     std::uint64_t revision = 0;
 };
 using DocumentProgressCallback = std::function<void(const DocumentProgress&)>;
+
+struct ImportSettingsError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 // How a model file is imported (Engine "open"/"append" "options").
 struct DocumentImportOptions {
@@ -40,6 +45,10 @@ struct DocumentImportOptions {
     // given, a file whose colours no longer match is refused. Empty = unchecked.
     std::vector<std::string> color_palette;
     int source_plate = 0; // Authored Bambu plate ID; 0 opens the whole project.
+    bool geometry_only = false; // Explicit recovery without vendor settings or slice data.
+    bool validate_append = false; // Check before offering to extend the current material list.
+    struct Palette;
+    std::shared_ptr<const Palette> append_palette; // Private candidate, committed only with the imported model.
 };
 
 struct DocumentSliceResult {
@@ -179,7 +188,7 @@ public:
                             bool repair_invalid_routing = false, std::uint64_t expected_revision = UINT64_MAX,
                             bool apply_filament_colors = false, int removed_filament = 0,
                             int replace_filament = 0, int edit_single_color = 0, const std::vector<int>& synced_color_indices = {},
-                            std::pair<int, int> replace_on_model = {0, 0});
+                            std::pair<int, int> replace_on_model = {0, 0}, DocumentImportOptions* stage_append = nullptr);
     // Nozzle-group IDs use desktop's project-level field. An explicit group edit
     // changes that field atomically with active-plate routing, validates every
     // plate, and refuses to alter another plate already using Nozzle Manual.

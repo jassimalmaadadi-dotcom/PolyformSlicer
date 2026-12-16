@@ -6,6 +6,7 @@ struct StudioPreviewDetailManifest: Decodable, Sendable {
     let revision: UInt64
     let layer_z: [Double]
     let layers: [[Part]]
+    var move_info: StudioPreviewMoveInfo? = nil
 }
 
 enum StudioPreviewDetailReader {
@@ -32,7 +33,7 @@ enum StudioPreviewDetailReader {
     }
     static func decode(_ data: Data, manifest: StudioPreviewDetailManifest, layer: Int, part: Int, ranges: [StudioPreviewColorMode: ClosedRange<Float>]? = nil) throws -> SlicePreview {
         let rows = try validatedRows(data, manifest: manifest, layer: layer, part: part)
-        return SlicePreview(layerHeights: manifest.layer_z, segments: rows.segments, sampled: false, markers: rows.markers, rangesOverride: ranges)
+        return SlicePreview(layerHeights: manifest.layer_z, segments: rows.segments, sampled: false, markers: rows.markers, rangesOverride: ranges, moveInfo: manifest.move_info)
     }
     struct ValidatedRows: Sendable {
         let segments: StudioPreviewRows

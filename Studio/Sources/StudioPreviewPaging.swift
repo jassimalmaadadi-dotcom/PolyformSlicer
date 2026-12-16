@@ -69,7 +69,7 @@ enum StudioPreviewPreparation {
         let worker = Task.detached(priority: .userInitiated) {
             let segments = reduceForUITest ? StudioPreviewRows(loaded.segments.enumerated().compactMap { $0.offset.isMultiple(of: 4) ? $0.element : nil }) : loaded.segments
             return SlicePreview(layerHeights: loaded.layerHeights, segments: segments, sampled: loaded.sampled || reduceForUITest,
-                markers: loaded.markers, detailArchive: detail, detailRevision: loaded.revision)
+                markers: loaded.markers, detailArchive: detail, detailRevision: loaded.revision, moveInfo: loaded.moveInfo)
         }
         let result = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
         try Task.checkCancellation()

@@ -1445,9 +1445,11 @@ import PrinterFileTransfer
     }
 
     var phoneAlertResponses: [StudioPhoneAlertResponse] {
+        // A version reply can invalidate the catalog without changing the job or
+        // warning. Recheck the latest identity here, including at command dispatch.
         guard let evidence = currentPhoneAlert, let snapshot = newestReduced,
               let model = StudioPrinterErrorPresentation(printError: evidence.binding.error,
-                                                         dictionary: .bundled) else { return [] }
+                  dictionary: alertDictionary(forCurrentReport: snapshot)), model.canRespond else { return [] }
         return StudioPhoneAlertResponse.supported(by: model, snapshot: snapshot)
     }
 

@@ -453,18 +453,43 @@ final class StudioPartsTests: XCTestCase {
         await model.addShape(.cube, size: 20)
         let cube = try XCTUnwrap(model.objects.first)
         await model.addVolume(.part, shape: .cube, to: cube)
-        let object = try XCTUnwrap(model.objects.first)
-        XCTAssertEqual(object.volumes.count, 2)
-        let first = object.volumes[0], second = object.volumes[1]
-        await model.meshBoolean("union", first, second, of: object)
-        XCTAssertNil(model.error)
-        let united = try XCTUnwrap(model.objects.first)
-        XCTAssertEqual(united.volumes.count, 1, "One part is left")
-        // The cubes touch, so their union is one shell (fewer than 2 × 12 triangles).
-        XCTAssertGreaterThan(united.volumes.first?.triangleCount ?? 0, 12, "Both cubes' outer surface")
-        XCTAssertEqual(model.undoHistory.undoTitle, "Undo Unite Parts")
-        await model.undo()
-        XCTAssertEqual(model.objects.first?.volumes.count, 2, "One undo separates them")
+        // The smaller cube covers only a portion of the default part's
+        // left face. A mesh missing either shell must not count as a union.
+        let pair = try XCTUnwrap(model.objects.first).volumes
+        XCTAssertEqual(pair.count, 2)
+        guard pair.count == 2 else { return }
+        XCTAssertNotEqual(pair[0].size[0], pair[1].size[0])
+        for reverse in [false, true] {
+            for operation in ["union", "difference", "intersection"] {
+                let object = try XCTUnwrap(model.objects.first)
+                guard object.volumes.count == 2 else { return XCTFail("Undo must restore both parts") }
+                let first = object.volumes[reverse ? 1 : 0], second = object.volumes[reverse ? 0 : 1]
+                let before = model.undoHistory.undoTitle
+                await model.meshBoolean(operation, first, second, of: object)
+                if operation == "intersection" {
+                    XCTAssertNotNil(model.error, "A shared plane has no solid intersection")
+                    XCTAssertEqual(model.objects.first?.volumes, object.volumes)
+                    XCTAssertEqual(model.undoHistory.undoTitle, before)
+                    model.error = nil
+                    continue
+                }
+                XCTAssertNil(model.error)
+                let result = try XCTUnwrap(model.objects.first)
+                XCTAssertEqual(result.volumes.count, 1)
+                XCTAssertFalse(result.hasMeshErrors)
+                let part = try XCTUnwrap(result.volumes.first)
+                if operation == "union" {
+                    XCTAssertGreaterThan(part.triangleCount, 12)
+                    XCTAssertEqual(part.size[0], first.size[0] + second.size[0], accuracy: 0.001)
+                    XCTAssertEqual(model.undoHistory.undoTitle, "Undo Unite Parts")
+                } else {
+                    XCTAssertEqual(part.size, first.size, "Subtracting face contact keeps the first solid")
+                    XCTAssertEqual(part.triangleCount, first.triangleCount)
+                }
+                await model.undo()
+                XCTAssertEqual(model.objects.first?.volumes.map(\.size), pair.map(\.size))
+            }
+        }
     }
 
     /// Desktop's Text: an iOS font rebuilt as a font file, embossed by the

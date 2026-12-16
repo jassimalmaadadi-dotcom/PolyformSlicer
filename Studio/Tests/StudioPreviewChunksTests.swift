@@ -71,6 +71,45 @@ final class StudioPreviewChunksTests: XCTestCase {
     }
 
     @MainActor
+    func testObjectColorsAndToolInfoSurviveArcSplitsStreamReopenAndDetail() async throws {
+        let root = try root()
+        let rows = [row(0, move: big), row(1, move: big), row(2, move: big + 1), row(3, move: big + 2)]
+        let parts = [[Part(segments: [rows[0]]), Part(segments: Array(rows.dropFirst()))]]
+        let info: [String: Any] = ["schema_version": 1, "objects": [[big, big, 400], [big + 2, big + 2, 2]],
+                                    "filaments": [["slot": 0, "extruder": 1, "group": 0, "extrusion_s": 9]]]
+        let (archive, heights, _) = try fixture(parts, in: root, mutateManifest: { data in
+            var manifest = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+            manifest["move_info"] = info
+            data = try! JSONSerialization.data(withJSONObject: manifest)
+        })
+        let destination = root.appendingPathComponent("prepared")
+        let prepared = try await StudioPreviewChunkPreparation.prepare(archive: archive, heights: heights, revision: revision, destination: destination)
+        let source = try await StudioPreviewStreamSource.open(prepared)
+        let reopened = try await StudioPreviewStreamSource.reopen(source.artifact, heights: heights, revision: revision)
+        let preview = SlicePreview(stream: reopened)
+        let details = try XCTUnwrap(preview.moveInfo)
+        XCTAssertEqual(details.labels, [2, 400])
+        XCTAssertTrue(StudioPreviewScheme.available(in: preview, printerModel: nil).contains(.object))
+        let resident = SlicePreview(layerHeights: heights, segments: StudioPreviewRows(rows), sampled: false, moveInfo: details)
+        let draw = try XCTUnwrap(resident.preparedDraw)
+        XCTAssertEqual(draw.segments[0].start.w, draw.segments[1].start.w)
+        XCTAssertEqual(draw.segments[2].start.w, Float(StudioPreviewMoveInfo.neutral))
+        XCTAssertNotEqual(draw.segments[0].start.w, draw.segments[3].start.w)
+        var gpu = Data()
+        for chunk in prepared.index.segmentChunks { gpu.append(try read(chunk.gpu, in: destination)) }
+        XCTAssertEqual(gpu, bytes(draw.segments))
+        let (part, _) = try await reopened.layerPart(layer: 0, part: 1, ranges: [:])
+        XCTAssertEqual(part.preparedDraw?.segments.first?.start.w, draw.segments[0].start.w)
+        XCTAssertEqual(part.moveInfo?.filament(0)?.extrusion_s, 9)
+        let exported = StudioToolpathExportRequest(colorMode: .object, materialPalette: [], preview: preview, layer: 0,
+            lowestLayer: nil, hiddenRoles: [], hiddenTools: [], moveFraction: nil, currentMoveRow: nil)
+        XCTAssertEqual(exported.objectLabels, [2, 400])
+        XCTAssertEqual(exported.palette.count, 3)
+        XCTAssertEqual(exported.mode, "object")
+        XCTAssertFalse(StudioPreviewScheme.available(in: SlicePreview(layerHeights: heights, segments: rows, sampled: false), printerModel: nil).contains(.object))
+    }
+
+    @MainActor
     func testEveryPartMatchesWholePreparationBytesMetadataAndExactTimelineMapping() async throws {
         let root = try self.root()
         let custom = row(-1000, move: big + 1, role: 19, width: 9)

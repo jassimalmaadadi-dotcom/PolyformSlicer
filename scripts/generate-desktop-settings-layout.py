@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import re
 
-from native_inputs import REPO, UPSTREAM_COMMIT, upstream_source, verify_upstream
+from native_inputs import REPO, UPSTREAM_COMMIT, reviewed_stack, upstream_source, verify_upstream
 
 SOURCE = upstream_source()
 TAB = SOURCE / "src/slic3r/GUI/Tab.cpp"
@@ -22,6 +22,13 @@ CONFIG = SOURCE / "src/libslic3r/PrintConfig.cpp"
 DEFAULT_SCHEMA = REPO / "core/generated/settings-schema.json"
 DEFAULT_OUTPUT = REPO / "Studio/Resources/DesktopSettingsLayout.json"
 PIN = UPSTREAM_COMMIT
+# The engine patch adds just these two options. Preserve all base Tab.cpp
+# positions and cite the desktop revision and lines for the inserted rows.
+BACKPORT_REVISION = "7aff212e8ab491fb29065973e65de5e5fe0918b8"
+BACKPORT_ROWS = {
+    "process.quality.seam_placement_away_from_overhangs": ("seam_embedded_headroom", 3125),
+    "process.strength.bottom_color_penetration_layers": ("cross_part_color_penetration", 3211),
+}
 STRING = r'"(?:\\.|[^"\\])*"'
 TOKEN = re.compile(STRING + r"|'(?:\\.|[^'\\])*'|//[^\n]*|/\*[\s\S]*?\*/")
 
@@ -187,6 +194,10 @@ class Extractor:
                "subline": subline, "kind": kind, "source_line": line,
                "conditions": conditions or [], "conditions_status": "runtime_not_evaluated", "fallback": False}
         self.group["rows"].append(row)
+        if ident in BACKPORT_ROWS:
+            key, source_line = BACKPORT_ROWS[ident]
+            added = self.append_row([self.option(key)], source_line)
+            added["source_commit"] = BACKPORT_REVISION
         return row
 
     def parse_option(self, expression, bindings):
@@ -529,6 +540,9 @@ def validate_layout(result, schema):
     for scope, titles in expected.items():
         assert [p["title"] for p in pages if p["scope"] == scope and not p["fallback"]] == titles
     rows = {r["id"]: r for p in pages for g in p["groups"] for r in g["rows"]}
+    for anchor, (key, line) in BACKPORT_ROWS.items():
+        page = anchor.rsplit(".", 1)[0]
+        assert rows[page + "." + key]["source_line"] == line
     temperature = rows["filament.filament.nozzle_temperature_initial_layer+nozzle_temperature"]
     assert temperature["label"] == "Nozzle"
     assert [o["label"] for o in temperature["options"]] == ["Initial layer", "Other layers"]
@@ -546,10 +560,16 @@ def build(schema_path):
         raise ValueError("Schema provenance differs from the pinned upstream commit")
     if pin["settings_schema_sha256"] != hashlib.sha256(schema_path.read_bytes()).hexdigest():
         raise ValueError("Schema artifact hash differs from its source pin")
+    _, overlays = reviewed_stack()
+    expected = {f"src/libslic3r/{name}" for name in ("PrintConfig.cpp", "PrintConfig.hpp", "Config.cpp", "Config.hpp", "Preset.cpp", "Preset.hpp")}
+    if set(pin["source_files_sha256"]) != expected or set(pin["producer_files_sha256"]) != expected:
+        raise ValueError("Incomplete settings schema producer list")
     for relative, digest in pin["source_files_sha256"].items():
-        if relative.rsplit("/", 1)[-1] in ("PrintConfig.cpp", "PrintConfig.hpp", "Config.cpp", "Config.hpp", "Preset.cpp", "Preset.hpp"):
-            if hashlib.sha256((SOURCE / relative).read_bytes()).hexdigest() != digest:
-                raise ValueError("Schema metadata source changed; requalify schema before layout generation: " + relative)
+        overlay = overlays.get(relative)
+        if hashlib.sha256((SOURCE / relative).read_bytes()).hexdigest() != digest or (overlay and overlay["before"] != digest):
+            raise ValueError("Schema metadata source changed; requalify schema before layout generation: " + relative)
+        if pin["producer_files_sha256"][relative] != (overlay["sha256"] if overlay else digest):
+            raise ValueError("Patched settings producer changed; requalify schema before layout generation: " + relative)
     extractor = Extractor(schema)
     pages, coverage = extractor.generate()
     names, name_inputs = extruder_titles()

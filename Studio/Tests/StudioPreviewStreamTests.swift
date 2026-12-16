@@ -20,7 +20,7 @@ import simd
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }; return url
     }
-    private func fixture(manyLayers: Bool = false, differentRoles: Bool = false) async throws -> Fixture {
+    private func fixture(manyLayers: Bool = false, differentRoles: Bool = false, objectLabels: Bool = false) async throws -> Fixture {
         let root = try self.root(), big = 1 << 40
         func row(_ y: Double, layer: Int, move: Int, type: Double = 10, tool: Double = 0, role: Double = 2) -> [Double] {
             [-1, y, (manyLayers ? 0.2 + Double(layer) * 0.001 : Double(layer + 1) * 0.2), 1, y, (manyLayers ? 0.2 + Double(layer) * 0.001 : Double(layer + 1) * 0.2),
@@ -52,8 +52,12 @@ import simd
                 files.append(("layers/\(layer)/\(part).bin", data, false))
             }
         }
-        let manifest: [String: Any] = ["schema_version": 1, "revision": revision, "layer_z": heights,
+        var manifest: [String: Any] = ["schema_version": 1, "revision": revision, "layer_z": heights,
             "layers": layers.map { $0.map { ["segments": $0.segments.count, "markers": $0.markers.count] } }]
+        if objectLabels {
+            manifest["move_info"] = ["schema_version": 1, "filaments": [],
+                "objects": [[big, big + 1, 400], [big + 4, big + 6, 2]]] as [String: Any]
+        }
         files.append(("manifest.json", try JSONSerialization.data(withJSONObject: manifest), false))
         let archive = root.appendingPathComponent("preview-layers.zip")
         try StudioStorageZip.archive(files).write(to: archive)
@@ -1078,7 +1082,7 @@ import simd
     }
 
     func testRealGPUWholeHeightCutsMovesAndMarkersMatchOneBufferBaselineAtOneAndFourSamples() async throws {
-        let fixture = try await self.fixture(), source = try await StudioPreviewStreamSource.open(fixture.prepared)
+        let fixture = try await self.fixture(objectLabels: true), source = try await StudioPreviewStreamSource.open(fixture.prepared)
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice()), owner = StudioPreviewStreamRenderer.Owner(project: UUID(), preview: UUID(), revision: revision)
         for samples in [1, 4] {
             let renderer = try StudioPreviewStreamRenderer(device: device, samples: samples)
@@ -1825,7 +1829,8 @@ import simd
     /// one render pass and the existing range/marker-prefix functions.
     private func reference(device: MTLDevice, fixture: Fixture, style: StudioPreviewStreamStyle, samples: Int,
                            exactWholeBuffer: MTLBuffer? = nil, exactWholeCount: Int? = nil) throws -> [UInt8] {
-        let draw = try XCTUnwrap(Draw.prepare(segments: fixture.rows, markers: fixture.markers))
+        let draw = try XCTUnwrap(Draw.prepare(segments: StudioPreviewRows(fixture.rows), markers: StudioPreviewRows(fixture.markers),
+                                               moveInfo: fixture.prepared.index.moveInfo))
         let library = try device.makeLibrary(source: StudioViewport.Coordinator.previewStreamShaderSource, options: nil)
         func pipeline(_ vertex: String, _ fragment: String) throws -> MTLRenderPipelineState {
             let p = MTLRenderPipelineDescriptor(); p.vertexFunction = try XCTUnwrap(library.makeFunction(name: vertex)); p.fragmentFunction = try XCTUnwrap(library.makeFunction(name: fragment))

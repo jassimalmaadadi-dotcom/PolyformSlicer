@@ -16,6 +16,35 @@ struct StudioImportQuestionSheet: View {
                 StudioColorsImportSheet(model: model, file: question.file, palette: palette) { model.answerImport($0, to: question.id) }
             case .plate(let plates):
                 StudioSinglePlateImportSheet(file: question.file, plates: plates) { model.answerImport($0, to: question.id) }
+            case .recoverGeometry(let append):
+                NavigationStack {
+                    Form {
+                        Section {
+                            Text(question.file).studioFont(.rowLabel)
+                            Text("The project settings couldn’t be read. You can try importing just the geometry using your current print settings.")
+                            Text("Only solid model parts can be recovered onto one plate. Files with modifiers or negative parts can’t be recovered this way. Paint, saved settings and previews will be discarded. Check the parts and slice again.")
+                            if !append {
+                                Text("The recovered model will open as a new project. Your original file will stay unchanged.")
+                            }
+                            Button("Import geometry only") { model.answerImport(.geometryOnly, to: question.id) }
+                                .buttonStyle(StudioCapsuleButtonStyle(kind: .primary, height: 44))
+                                .accessibilityIdentifier("import.geometry.confirm")
+                        }
+                        .studioFormRow()
+                    }
+                    .studioFormSheet()
+                    .navigationTitle("Recover 3MF").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { model.answerImport(.cancel, to: question.id) }
+                                .buttonStyle(.studioQuiet)
+                                .accessibilityIdentifier("import.geometry.cancel")
+                        }
+                        .sharedBackgroundVisibility(.hidden)
+                    }
+                }
+                .presentationDetents([.large])
+                .presentationBackground(StudioColor.surface)
             }
         }
         // Neutral tint: green is only each sheet's Import button.

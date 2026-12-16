@@ -2827,6 +2827,9 @@ import Foundation
         if request.kind == .print {
             printOperationState = .submitting; printExplanation = nil
             pendingSupervisedUsage = printUsage.enabled ? (request.id, Date(), api.printSubmissionRoute) : nil
+            if let pending = pendingSupervisedUsage {
+                printUsage.printMilestone(.printAttempt, jobKey: request.id.uuidString, startedAt: pending.startedAt)
+            }
             // This connection may consume its preparation only once. The
             // durable attempt preserves reconciliation across restart.
             preparedPrintBinding = nil
@@ -2844,7 +2847,7 @@ import Foundation
                 do { try persist() } catch { persistenceBroken = true }
                 if request.kind == .print {
                     printOperationState = .notSent; printExplanation = "Your computer rejected this request. Nothing was sent."
-                    finishSupervisedUsage(request.id, .printFailed)
+                    finishSupervisedUsage(request.id, .printFailed, reason: .printCommandFailed)
                 }
                 throw error
             }
@@ -3190,17 +3193,18 @@ import Foundation
             job.print_resolution?.fields["kind"] == .string("connect_terminal_after_start") {
             finishSupervisedUsage(job.id, .printStarted)
         } else if job.state == .failed || job.print_observation?.phase == "failed" {
-            finishSupervisedUsage(job.id, .printFailed)
+            finishSupervisedUsage(job.id, .printFailed, reason: job.print_observation?.phase == "failed" ? .printPrinterFailed : nil)
         } else if job.print_resolution != nil || ["cancelled", "finished"].contains(job.print_observation?.phase ?? "") {
             finishSupervisedUsage(job.id, .printUnconfirmed)
         }
     }
 
-    private func finishSupervisedUsage(_ id: UUID, _ event: StudioUsageSharing.Event) {
+    private func finishSupervisedUsage(_ id: UUID, _ event: StudioUsageSharing.Event,
+                                       reason: StudioUsageSharing.PrintMetric? = nil) {
         guard let pending = pendingSupervisedUsage, pending.id == id else { return }
         pendingSupervisedUsage = nil
         if printUsage.enabled {
-            printUsage.printOutcome(event, route: pending.route, jobKey: id.uuidString, startedAt: pending.startedAt)
+            printUsage.printOutcome(event, route: pending.route, jobKey: id.uuidString, startedAt: pending.startedAt, reason: reason)
         }
     }
 

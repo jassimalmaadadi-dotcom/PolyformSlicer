@@ -1,0 +1,415 @@
+{
+  "revision": "56a57d00a591360cf41bf21383915ee5bf357be5",
+  "patches": [
+    {
+      "path": "core/native-build/patches/core-platform.patch",
+      "sha256": "3110cb3317be94fa8bfd4e98b88364429c2b3a5185b391fccbbe22640573929a"
+    },
+    {
+      "path": "core/patches/assimp-model-folder-io.patch",
+      "sha256": "ce54f42b1bf874ac88d451c3212770ec7947f21ca5e943c69e3043799bb89311"
+    },
+    {
+      "path": "core/patches/gcode-result-move.patch",
+      "sha256": "9ab0ce4ec91f5bd2ae9ea10f20a2e49db6859ae4b7ce82ac28424d0e7d7e6f5d"
+    },
+    {
+      "path": "core/patches/gcodeprocessor-arc-points.patch",
+      "sha256": "a1e3e6d68a0a4095c5b63d2fa76411bbc9f6901dd189ca55912ae21a066588c4"
+    },
+    {
+      "path": "core/patches/infill-islands.patch",
+      "sha256": "6185980e2efaebd563a0b8e0c2d7be7c7dd7f834cbd208505adbc4adde7b583b"
+    },
+    {
+      "path": "core/patches/package-gcode-pieces.patch",
+      "sha256": "b3093ac5b63f3d0cba66b1ae019d54c481e01d61b098dc74c0bf4fec76be3432"
+    },
+    {
+      "path": "core/patches/retract-wall-distance.patch",
+      "sha256": "da9ceab5e3bf4875331ad362f74d2547c36d7f249eaefa1ec2e533e7ef35efff"
+    },
+    {
+      "path": "core/patches/support-cooldown-overlap.patch",
+      "sha256": "691bc716ad5526f97d8f0ba5f4b3c87110351117273d189a510c9282d262aaba"
+    },
+    {
+      "path": "core/patches/z-maintenance.patch",
+      "sha256": "cca37ea3f6b7757bd8ac86280d55cab16ed8347ced41088aad2f3bbf55d23b2f"
+    }
+  ],
+  "files": {
+    "src/admesh/stlinit.cpp": {
+      "before": "fe2c6fea45773d3157357372d5c030327edce1280836e97ed4726a74400e3f31",
+      "sha256": "c292c7e8d3a50270e379d819571c5dda5b4c28849646f72b24bec164c35d6957",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/AABBTreeLines.hpp": {
+      "before": "208348b29626c6bfbbeb0ab320fd6e897e5de12427dc21c1d60b985f2933adb4",
+      "sha256": "232f9a6b9094a4d8d1468f5860badc546d0d49b10a19c8f03c12517dedbef79f",
+      "patches": [
+        "core/patches/retract-wall-distance.patch"
+      ]
+    },
+    "src/libslic3r/ClipperZUtils.hpp": {
+      "before": "bd64cfb2cfa2b3c2b1b0865d0cb185643ef51093694326e606c794311e472695",
+      "sha256": "00008d18b28957802d4774a9d66d14292d3d91f965ed7495ca1d1c974c61290e",
+      "patches": [
+        "core/native-build/patches/core-platform.patch"
+      ]
+    },
+    "src/libslic3r/CutUtils.cpp": {
+      "before": "e20258cc7a13c8ba318fe24d0c9f65bbb7bf3e78737a22965399b049b6517692",
+      "sha256": "9ab37d3dde7c9a85c6135661b1741370eb44cae3e2f3cb2811bb92cb1f618465",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Fill/Fill.cpp": {
+      "before": "e6a4785de13b7917d909088f90f0dc6624ae56fc82b7bb9839b3bd95ad5c6aa0",
+      "sha256": "bba64041595a8ba0bd840c52fac5bcc3fe84c03159ec211cccbd03f504c29aa3",
+      "patches": [
+        "core/patches/infill-islands.patch"
+      ]
+    },
+    "src/libslic3r/Format/AssimpImport.cpp": {
+      "before": "7548272347d32775d861539a8bafaefe9b752bb9ced7e4e1ea21151cddfb6dd0",
+      "sha256": "e259f20cc15c439ddc0da20c531dea6312f37c43fd3988366abe3cb44e8d7c3f",
+      "patches": [
+        "core/patches/assimp-model-folder-io.patch"
+      ]
+    },
+    "src/libslic3r/Format/OBJ.cpp": {
+      "before": "7840be2ce3f0b587c10599b4d0033fcad7fc98daa5ad072668188057fe62ee53",
+      "sha256": "eba52776d3d5a555b4bdca8f042e80afda2f8b2a595918648a4d34bd46f76bb0",
+      "patches": [
+        "core/patches/assimp-model-folder-io.patch"
+      ]
+    },
+    "src/libslic3r/Format/ResourcePathUtils.hpp": {
+      "before": "cef1d2742b22a38dfc1a589fffac29bb8b564d43c984fcc05ae860dfc6ff3340",
+      "sha256": "ebe9c52a13d71bd946c254c167f963a261836833bf118f1b119f26640cb58c90",
+      "patches": [
+        "core/patches/assimp-model-folder-io.patch"
+      ]
+    },
+    "src/libslic3r/Format/bbs_3mf.cpp": {
+      "before": "1d6f4a20f502b7b27193566e2c9bbde699fc6dc0cf8b9cae95eb8c5ccf27ce3d",
+      "sha256": "585960eab5c74a4901cec4e611979dfecae7fd2d6fc957d55b4c7270ab7d4568",
+      "patches": [
+        "core/patches/package-gcode-pieces.patch"
+      ]
+    },
+    "src/libslic3r/GCode.cpp": {
+      "before": "8f39b0f2e8452651c3f40f65ee2d1184ee33889bed1699bad88ea747d5614f7d",
+      "sha256": "2cfb264477e35df83f40a96addbe3865b43a3714d3bc638bb383d636cc25d3de",
+      "patches": [
+        "core/patches/gcode-result-move.patch",
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/GCode.hpp": {
+      "before": "54e50229b4e74e3967cdab55abffc9e6e05fcd2e23569699ddad8457ebc5a628",
+      "sha256": "f17c0c2132fa8e9e801d7429728d722750749e6fb8ae206fa6955c16e22db172",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/GCode/ConflictChecker.cpp": {
+      "before": "b3692654204fdaae918129a2ad68c32a2cd9a40a9531ad30745e696058d02907",
+      "sha256": "a41d9797824c8f1b6703aad4f3cad42d332f8dad3f63de15042366e6da8d5c04",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/GCode/GCodeEditor.cpp": {
+      "before": "7b35beff09b90c86bcb0fb923e50645a139cdbcf226dcd8fa97c1e3b7f82a41b",
+      "sha256": "50c5341c6ad9cb7d3ceec13bad74108bc467c090b862f54aa6d082bb8a42e33b",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/GCode/GCodeProcessor.cpp": {
+      "before": "24e73b5e150a652faac79b9e26ea1ce9dfc9848388fe88db217fe489827971df",
+      "sha256": "348815371f4b0c842ec2748a2168602895f84c1839057243e3c62cdd47d19845",
+      "patches": [
+        "core/patches/gcodeprocessor-arc-points.patch"
+      ]
+    },
+    "src/libslic3r/GCode/PostProcessor.cpp": {
+      "before": "55fcda23c29e7694c05983528cf4953cae36494075c43103904afdb48dfad894",
+      "sha256": "95a6570713397751ead3a12520c33e7a4c65c99158501b682f70c286d97cc49d",
+      "patches": [
+        "core/native-build/patches/core-platform.patch"
+      ]
+    },
+    "src/libslic3r/GCode/RetractWhenCrossingPerimeters.cpp": {
+      "before": "46bf9880773887d71df72e85f647e4981bb2870632c8d571e6034723b4f01f2d",
+      "sha256": "1a58c190c64287b959067192cba940f38a2461c2e8ecd2c585f6aa33b553cb85",
+      "patches": [
+        "core/patches/retract-wall-distance.patch"
+      ]
+    },
+    "src/libslic3r/GCode/SeamPlacer.cpp": {
+      "before": "0da6d34f886ae1f47c8a4ce17f1318494d099236b4865cf6fbf966e11a277609",
+      "sha256": "0f12c414f9b3e2a3781aff27493f2e68c47c13283a0467f116d79ebbe058c8f2",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/GCode/SeamPlacer.hpp": {
+      "before": "732e6a47d0b5f91ccf3caeb4cb173f51cec3957ae0a4d12ae2b5fda847fcb350",
+      "sha256": "059bd9caa5f790cea907bd3f6ffc991d2583b6e8323e1757811d7883ab9698f4",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/GCode/ToolOrdering.cpp": {
+      "before": "a72c7e0a07dc4a72574fa6cba2e60d0500791e460c4fc8df9ab0d4bc1278bc4f",
+      "sha256": "a097f8692c084377e656a8a4f34df9dff8e639fe0be32866dcc35352bf5694e1",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/GCode/ToolOrdering.hpp": {
+      "before": "c224220a649ad850a56fd44a9f8a0a5f19f4b9b11fd08a2930f9ea6a9c1a97c4",
+      "sha256": "6c19cf74aec8d9b52085717a75757fcaabd42948a86e0cd8799b68d8a6c5d95c",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/GCode/WipeTower.cpp": {
+      "before": "21dec5f1bd468abb65b3b8681aeecc9c8dd7c6843451b769f0fc3ce51c49cb4d",
+      "sha256": "091117ad2fa09156426c60aaaf4badd0593d7065345eb14df5c6334f9d047f07",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/GCode/WipeTower.hpp": {
+      "before": "cea22404e7e5f3728b5a2833b709f5988bb580ced53185efd993c7804b041503",
+      "sha256": "cb0c8293ff0d837a378ff26a3d10a79ff97ab1931134714bedba098d57d167c3",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Layer.cpp": {
+      "before": "a10db81f75cef2c8745071789c0ca10999d34dc3950d4bc736c028ed2e457845",
+      "sha256": "77ae8f273a44e73b7b4eefabfe70ddbdc89cf73a5e6d15755b058a0bf55cb3c1",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Layer.hpp": {
+      "before": "48d31428470a48715fba3088a87014ca32692e1ea9c10ea5bb065c45e591acdb",
+      "sha256": "497dc13d1f7314348f937ce3a58e5b10a16afab34aea0ebb45919ff453511479",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/LocalesUtils.cpp": {
+      "before": "5a6c65ee9181ee6e9fc53ad9809a6029555728b1ad2e71b7bdc8a7075a42a111",
+      "sha256": "29cbc4068722f38ff0947b5072de22e74ccbb19f381e149f0c2e14aaa3c11537",
+      "patches": [
+        "core/native-build/patches/core-platform.patch"
+      ]
+    },
+    "src/libslic3r/LogSink.cpp": {
+      "before": "65e0945cbc7732451bd3e532d14b234c2891b4d0d73e3a8724816165e5895dd8",
+      "sha256": "52186b32ce464a8ee9114e6b4705872bd5d732303eae8ded5a1352a9be481359",
+      "patches": [
+        "core/native-build/patches/core-platform.patch"
+      ]
+    },
+    "src/libslic3r/MacUtils.mm": {
+      "before": "96b34f9d57f03338908fbde1ffc47df203eb66e45da5e9a596ff27fca0da70c8",
+      "sha256": "30a40505302d8f2dca181967b088da1c638c51396529d97b12cca049815b03fa",
+      "patches": [
+        "core/native-build/patches/core-platform.patch"
+      ]
+    },
+    "src/libslic3r/MeshDiagnostics.hpp": {
+      "before": "3746a1b9ec034c5d4e4e28e496de7df288f6eec5878e3b6456bbcefb5d0020e1",
+      "sha256": "b166fee64fe9120b7255b3c43ef925b04d99d454b3246fee6077bdc2e1f22f68",
+      "patches": [
+        "core/native-build/patches/core-platform.patch"
+      ]
+    },
+    "src/libslic3r/MinimumSpanningTree.cpp": {
+      "before": "7dad43fa5545c4fd526f4fee467894a8b1fc78fa8db0ae7cb4e50f9a648c5d56",
+      "sha256": "c13a83c9ffa97be272b671b00dcc7b0e6443344465ea5d399b8cd16aca126dc5",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Model.cpp": {
+      "before": "7307564b080923e4e2194d3b0dfc725b274416947981f67d19dd7196bbacbcb9",
+      "sha256": "817c3907cca144b326fcd485d9f3ab3a787f068aa788e0f2f7789a0a715c4285",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/MultiMaterialSegmentation.cpp": {
+      "before": "b49c7a3a7bc76bd0a948eb689dffe5cc0799b16a3eca8c5ac6ea40d7fc94d79e",
+      "sha256": "93d76fd746db8be704335cc4de0589cdf820a919d7b1d6823a8cfcebd71433c1",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Platform.cpp": {
+      "before": "6b69d38785793014dab9b35330af5f742a388aec412e5d58b184df3a92bdddb9",
+      "sha256": "29e13226e91e0de69804f80195a335df88bfe3a2ce8fa15c28ca1aafb455253d",
+      "patches": [
+        "core/native-build/patches/core-platform.patch"
+      ]
+    },
+    "src/libslic3r/Platform.hpp": {
+      "before": "68fb47c4d0aba7785f94a71c90f936ce1ff669fd9756c9c4239ab81833331167",
+      "sha256": "3e51b97d9b5212edfeb4146cf10e5be514ab74c71b80c50d03ed0e8715211180",
+      "patches": [
+        "core/native-build/patches/core-platform.patch"
+      ]
+    },
+    "src/libslic3r/Preset.cpp": {
+      "before": "3a1b6a99f32cae8616289a8f087d964585e401e03c9ed0bda4d10a93c91141b1",
+      "sha256": "198909c8627d8a443907d9a557d2fbf42acae0bb6168d128792a9da1f9874325",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/PresetBundle.cpp": {
+      "before": "9b16190455cefc7cf1abd16e1b8e65c94235e51d5f3aa3dd1ca19de24c472624",
+      "sha256": "11b1f610b7f36299b1a4e3db0f48825a690a2ef310d535929d9b23e3701d9c74",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Print.cpp": {
+      "before": "35169a73cdbe7d99689f17bf5f4187b03c8934d1730b823812591a68f58be0ba",
+      "sha256": "d5dfb2006095cd771802abb37cd7ac0ccd1b8418e3fe181a535896b750c9b331",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Print.hpp": {
+      "before": "c0d67dd03097ff0656071a475aac27e0ad9531d6c34d596db702355a8001be3e",
+      "sha256": "c559717e5bd799356aea1fc4cd2b308a97e1a7e18feb7b7012af52e13cf698d1",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/PrintBase.hpp": {
+      "before": "7c2517a93ace4bc62f111e07e156b5a2f88b1f43d928e34b9d79ebe631156da3",
+      "sha256": "b0416675254bf30b1549ae7f05b55160314be79746141aa5bfce9045f2c2d52f",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/PrintConfig.cpp": {
+      "before": "aa1efa0428991a018f0b4b5bb8709a7d92563aeb505eec8860aca7b2815c17cd",
+      "sha256": "731b49033a05f67bd70460e2abb75ca508411b3c6a51e4cae8f909af0ab7a5ae",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/PrintConfig.hpp": {
+      "before": "93a8cd2a40ea394553981dce7656e2fd0f491eb59db2717316ea24499e5d4728",
+      "sha256": "315a9f9f4c2e81a35b07f00c6c4de089add2336625615de844ba361f10432189",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/PrintObject.cpp": {
+      "before": "2a799d745de3782157309490e146cc5e89fffdbdd43c86bb83efd8cec2c18a6d",
+      "sha256": "12e1da15817e6fe10c6a8dcdc798378ce884ad2dff890a6a43517a115cc062d1",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/PrintObjectSlice.cpp": {
+      "before": "81f12100a898bf43fcd3a6fe89e957099840c3964459542208ad18fcbfb8d67a",
+      "sha256": "78ebde82f1cc94b0ddc250b66c25e916657424a453c63efd7c209c708b9d75c7",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Slicing.cpp": {
+      "before": "0e57e4e3cd33860aae53fd8b609bd4282538018fba5c32089a7ab2a51c2ef258",
+      "sha256": "37692c19646cb2b1b99b96b9978cc8b728a2d1efcd916bb0e9a94944181271c7",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Support/SupportCommon.cpp": {
+      "before": "e3611b729e9ff4a86e5ef89aea842bf6031afb1bece8322f49eb88075773af6d",
+      "sha256": "c8ecacf8805801558f2f17da0bb3afd70790c44313bc31ba74301fd4b454e180",
+      "patches": [
+        "core/patches/support-cooldown-overlap.patch"
+      ]
+    },
+    "src/libslic3r/Support/SupportMaterial.cpp": {
+      "before": "c71fe8461f2799e59010746d71814066964b51732930791bf2b703a634299306",
+      "sha256": "c8801f71a38035f6f7db06a543ae1016ec77b334fa04f3f082f2c8444649b9ed",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Support/TreeSupport.cpp": {
+      "before": "868e8196711421028e6fb3c2cddc8a5080cbeaf896b93aeaabede9e132adea57",
+      "sha256": "1f08d36925cba25584fdc4a1b910e39398464b4cfeb92873f76aa6d290fe702c",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Support/TreeSupport3D.cpp": {
+      "before": "0f6f50e3692c9ee9d7ee58923e292ab0cc082afb8dbc9e4c10d128a941ce5845",
+      "sha256": "faf429d08b2af4587e52fdf0d9e4e93f8afa5312f23978c739c13f1153652f29",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/Support/TreeSupportCommon.hpp": {
+      "before": "383edd72b157470399b053f95ad5c7c65468dae44eee8f86572c324fbc992d3e",
+      "sha256": "e67e695db18d3231f5c7ee32764f8941a1b0af9817490e7584865c9cd6ad9350",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/SupportRecommendedParams.cpp": {
+      "before": "5cc4f3ce6c2ad01640d8e4606f501e3ee916c6990a171e354948fa6257f3d942",
+      "sha256": "f0af48762e430f30ca8318a79b2e85031d03a6983966b014ad33149b887680f5",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/SupportRecommendedParams.hpp": {
+      "before": "797296d10ef52831145d062534d750eb67ff2e9a734e7acf717cea90cdf559f8",
+      "sha256": "18681ccbce5cd9cfa381003f667b8d72861b2e50a8d1bc6f8627516399ce90f9",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/TriangleSelector.cpp": {
+      "before": "e5d7fb5f744eaac9b3e4fd0412f9a8d6df0879a7c4df62186cb43fdf28e202f5",
+      "sha256": "b1df1b8cfb534223ce15ee52f6e549e40657a94c217aa357ed81bb86c9d91b5f",
+      "patches": [
+        "core/patches/z-maintenance.patch"
+      ]
+    },
+    "src/libslic3r/utils.cpp": {
+      "before": "e3d3d1867ad977499095048d0c6e6aaec62fff3144eb27f03dbc545bf9896f3b",
+      "sha256": "ea326e911a5d7aa0e879a6a7c036941b8a96169b7bac41466573fd0d17d671a6",
+      "patches": [
+        "core/native-build/patches/core-platform.patch"
+      ]
+    },
+    "src/slic3r/Utils/ColorSpaceConvert.cpp": {
+      "before": "f6e01dbc7c086220c49b0d3babf5dd7f339c873f5c915bad6fd4a5c93b9cc85d",
+      "sha256": "d13a7b1a8a07aefb9095fedfd00f76cd7d4251f314d2ff1c46312c894d77af76",
+      "patches": [
+        "core/native-build/patches/core-platform.patch"
+      ]
+    }
+  }
+}
